@@ -158,8 +158,8 @@ func TestResultRecorderUsesExactCASJournalAndTaskOwner(t *testing.T) {
 	}
 }
 
-func TestResearchProjectionPreservesLocalEvidenceCounter(t *testing.T) {
-	result := c.Result{RunID: "research-local", Status: "succeeded", Counts: c.Counts{DocumentsFetched: 2, LocalDocumentsReused: 1}}
+func TestResearchProjectionPreservesDistinctLocalEvidenceCounters(t *testing.T) {
+	result := c.Result{RunID: "research-local", Status: "succeeded", Counts: c.Counts{DocumentsFetched: 4, LocalDocumentsReused: 1, LocalMaterialsAcquired: 2}}
 	projection := researchProjection(c.Envelope{}, result, "digest", "ref")
 	encoded, err := json.Marshal(projection)
 	if err != nil {
@@ -169,8 +169,19 @@ func TestResearchProjectionPreservesLocalEvidenceCounter(t *testing.T) {
 	if err := json.Unmarshal(encoded, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if decoded.Counts.LocalDocumentsReused != 1 || decoded.Counts.DocumentsFetched != 2 || !strings.Contains(decoded.TaskSummary(), "external_documents_acquired=1") {
-		t.Fatalf("Task projection lost local/external acquisition separation: %s", encoded)
+	var storedCounts struct {
+		Counts map[string]int `json:"counts"`
+	}
+	if err := json.Unmarshal(encoded, &storedCounts); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Counts.LocalDocumentsReused != 1 || storedCounts.Counts["local_materials_acquired"] != 2 || decoded.Counts.DocumentsFetched != 4 {
+		t.Fatalf("Task projection lost one of the distinct local evidence counters: %s", encoded)
+	}
+	for _, fact := range []string{"local_documents_reused=1", "local_materials_acquired=2", "external_documents_acquired=1"} {
+		if !strings.Contains(decoded.TaskSummary(), fact) {
+			t.Fatalf("Task projection summary lost count %q: %s", fact, encoded)
+		}
 	}
 }
 

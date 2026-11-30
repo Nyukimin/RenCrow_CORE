@@ -1,6 +1,7 @@
 package task
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +43,102 @@ func TestResearchResultTaskSummaryIsDeterministicAndContainsOnlyMachineFacts(t *
 		if strings.Contains(summary, forbidden) {
 			t.Errorf("Research summary contains non-fact data %q: %s", forbidden, summary)
 		}
+	}
+}
+
+func TestResearchResultSummarySeparatesReusedAcquiredAndExternalDocuments(t *testing.T) {
+	task := Task{TaskID: modulecore.NewTaskID()}
+	tests := []struct {
+		name       string
+		countsJSON string
+		want       []string
+		avoid      []string
+	}{
+		{
+			name:       "zero local counts keep the canonical summary",
+			countsJSON: `{"documents_fetched":2}`,
+			avoid:      []string{"local_documents_reused=", "local_materials_acquired=", "external_documents_acquired="},
+		},
+		{
+			name:       "reused only",
+			countsJSON: `{"documents_fetched":2,"local_documents_reused":1}`,
+			want:       []string{"local_documents_reused=1", "local_materials_acquired=0", "external_documents_acquired=1"},
+		},
+		{
+			name:       "acquired only",
+			countsJSON: `{"documents_fetched":2,"local_materials_acquired":1}`,
+			want:       []string{"local_documents_reused=0", "local_materials_acquired=1", "external_documents_acquired=1"},
+		},
+		{
+			name:       "mixed local evidence",
+			countsJSON: `{"documents_fetched":4,"local_documents_reused":1,"local_materials_acquired":2}`,
+			want:       []string{"local_documents_reused=1", "local_materials_acquired=2", "external_documents_acquired=1"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			projection := validResearchProjection(task)
+			if err := json.Unmarshal([]byte(test.countsJSON), &projection.Counts); err != nil {
+				t.Fatal(err)
+			}
+			summary := projection.TaskSummary()
+			for _, fact := range test.want {
+				if !strings.Contains(summary, fact) {
+					t.Errorf("summary %q missing fact %q", summary, fact)
+				}
+			}
+			for _, fact := range test.avoid {
+				if strings.Contains(summary, fact) {
+					t.Errorf("summary %q contains zero-count local fact %q", summary, fact)
+				}
+			}
+		})
+	}
+}
+
+func TestResearchResultCountsOmitZeroLocalFields(t *testing.T) {
+	encoded, err := json.Marshal(ResearchResultCounts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var counts map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &counts); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"local_documents_reused", "local_materials_acquired"} {
+		if _, ok := counts[field]; ok {
+			t.Errorf("zero count field %q was serialized: %s", field, encoded)
+		}
+	}
+}
+
+func TestResearchResultRejectsInvalidLocalAcquisitionCounts(t *testing.T) {
+	task := Task{TaskID: modulecore.NewTaskID()}
+	maxInt := int(^uint(0) >> 1)
+	tooLargeTotal, err := json.Marshal(map[string]any{
+		"documents_fetched": maxInt, "local_documents_reused": maxInt, "local_materials_acquired": 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalidCounts := []struct {
+		name string
+		json []byte
+	}{
+		{name: "negative acquisition", json: []byte(`{"documents_fetched":2,"local_materials_acquired":-1}`)},
+		{name: "local total exceeds fetched", json: []byte(`{"documents_fetched":3,"local_documents_reused":2,"local_materials_acquired":2}`)},
+		{name: "local total exceeds fetched without addition overflow", json: tooLargeTotal},
+	}
+	for _, test := range invalidCounts {
+		t.Run(test.name, func(t *testing.T) {
+			projection := validResearchProjection(task)
+			if err := json.Unmarshal(test.json, &projection.Counts); err != nil {
+				t.Fatal(err)
+			}
+			if err := projection.Validate(task); err == nil {
+				t.Fatalf("invalid local acquisition counts were accepted: %s", test.json)
+			}
+		})
 	}
 }
 

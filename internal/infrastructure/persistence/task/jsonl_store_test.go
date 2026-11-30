@@ -20,6 +20,67 @@ import (
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
 )
 
+func researchTaskStoreFixture() domaintask.Task {
+	now := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	task := domaintask.Task{
+		TaskID: modulecore.NewTaskID(), Title: "research count persistence", Route: domaintask.RouteResearch,
+		Status: domaintask.StatusQueued, Priority: domaintask.PriorityNormal,
+		InterruptPolicy: domaintask.InterruptNotifyDoneOrBlocked, CreatedAt: now, UpdatedAt: now,
+	}
+	task.ResearchResult = &domaintask.ResearchResultProjection{
+		SchemaVersion: domaintask.ResearchResultSchema, TaskID: task.TaskID, ExecutionRunID: modulecore.NewRunID(),
+		ResearchRunID: "research-run-persisted-count", ActorID: "mio", DataScope: "public",
+		ResultDigest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", Status: "succeeded",
+		Counts:       domaintask.ResearchResultCounts{DocumentsFetched: 2, LocalDocumentsReused: 1},
+		ReceiptState: "none", RequiredReceiptsComplete: true,
+	}
+	return task
+}
+
+func rewriteResearchTaskCountsRecord(t *testing.T, record []byte, update func(map[string]json.RawMessage)) []byte {
+	t.Helper()
+	var taskFields map[string]json.RawMessage
+	if err := json.Unmarshal(record, &taskFields); err != nil {
+		t.Fatal(err)
+	}
+	var researchFields map[string]json.RawMessage
+	if err := json.Unmarshal(taskFields["research_result"], &researchFields); err != nil {
+		t.Fatal(err)
+	}
+	var counts map[string]json.RawMessage
+	if err := json.Unmarshal(researchFields["counts"], &counts); err != nil {
+		t.Fatal(err)
+	}
+	update(counts)
+	encodedCounts, err := json.Marshal(counts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	researchFields["counts"] = encodedCounts
+	encodedResearch, err := json.Marshal(researchFields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskFields["research_result"] = encodedResearch
+	encodedTask, err := json.Marshal(taskFields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encodedTask
+}
+
+func putJSONLTaskRecord(t *testing.T, store *JSONLStore, task domaintask.Task) []byte {
+	t.Helper()
+	if err := store.SaveTask(context.Background(), task); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(store.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []byte(strings.TrimSpace(string(contents)))
+}
+
 func TestJSONLStoreKeepsLatestCanonicalTaskState(t *testing.T) {
 	root := t.TempDir()
 	store, err := NewJSONLStore(root)
@@ -86,6 +147,96 @@ func TestJSONLStoreRejectsLegacyFilesAndUnknownAliases(t *testing.T) {
 	}
 	if _, err := store.ListTasks(context.Background(), domaintask.Filter{}); err == nil {
 		t.Fatal("legacy JSON alias was accepted")
+	}
+}
+
+func TestJSONLStoreAcceptsPersistedResearchLocalMaterialsAcquiredCount(t *testing.T) {
+	store, err := NewJSONLStoreWithOptions(t.TempDir(), OpenOptions{})
+	t.Cleanup(func() {
+		if store != nil {
+			_ = store.Close()
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := researchTaskStoreFixture()
+	record := putJSONLTaskRecord(t, store, task)
+	record = rewriteResearchTaskCountsRecord(t, record, func(counts map[string]json.RawMessage) {
+		counts["local_materials_acquired"] = json.RawMessage("1")
+	})
+	if err := os.WriteFile(store.statePath, append(record, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := store.GetTask(context.Background(), task.TaskID)
+	if err != nil {
+		t.Fatalf("persisted Research local-material count was rejected: %v", err)
+	}
+	if loaded.ResearchResult == nil {
+		t.Fatal("persisted Research result was lost")
+	}
+	for _, fact := range []string{"local_documents_reused=1", "local_materials_acquired=1", "external_documents_acquired=0"} {
+		if !strings.Contains(loaded.ResearchResult.TaskSummary(), fact) {
+			t.Errorf("stored Task summary %q is missing %q", loaded.ResearchResult.TaskSummary(), fact)
+		}
+	}
+	encoded, err := json.Marshal(loaded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roundTrip struct {
+		ResearchResult struct {
+			Counts map[string]int `json:"counts"`
+		} `json:"research_result"`
+	}
+	if err := json.Unmarshal(encoded, &roundTrip); err != nil {
+		t.Fatal(err)
+	}
+	if roundTrip.ResearchResult.Counts["local_materials_acquired"] != 1 {
+		t.Fatalf("storage round-trip lost local_materials_acquired: %s", encoded)
+	}
+}
+
+func TestJSONLStoreStillRejectsUnknownResearchCountAndTrailingValue(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(t *testing.T, record []byte) []byte
+	}{
+		{
+			name: "unknown nested count",
+			mutate: func(t *testing.T, record []byte) []byte {
+				return rewriteResearchTaskCountsRecord(t, record, func(counts map[string]json.RawMessage) {
+					counts["unrecognized_count"] = json.RawMessage("1")
+				})
+			},
+		},
+		{
+			name: "trailing JSON value",
+			mutate: func(_ *testing.T, record []byte) []byte {
+				return append(record, []byte(` {}`)...)
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			store, err := NewJSONLStoreWithOptions(t.TempDir(), OpenOptions{})
+			t.Cleanup(func() {
+				if store != nil {
+					_ = store.Close()
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			task := researchTaskStoreFixture()
+			record := test.mutate(t, putJSONLTaskRecord(t, store, task))
+			if err := os.WriteFile(store.statePath, append(record, '\n'), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.GetTask(context.Background(), task.TaskID); err == nil {
+				t.Fatal("strict Task JSONL decoder accepted an unknown field or trailing value")
+			}
+		})
 	}
 }
 
