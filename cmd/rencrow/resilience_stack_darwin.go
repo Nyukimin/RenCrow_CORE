@@ -23,6 +23,7 @@ const resilienceStackLaunchctlPath = "/bin/launchctl"
 const resilienceStackInspectionCommandTimeout = 10 * time.Second
 const resilienceStackOperationCommandTimeout = 60 * time.Second
 const resilienceStackUnloadWaitTimeout = 75 * time.Second
+const resilienceStackHTTPReadinessTimeout = 5 * time.Second
 
 type darwinResilienceStackOperator struct{}
 
@@ -157,7 +158,7 @@ func (darwinResilienceStackOperator) Readiness(ctx context.Context, service resi
 			return err
 		}
 		client := http.Client{
-			Timeout: 2 * time.Second,
+			Timeout: resilienceStackHTTPReadinessTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},

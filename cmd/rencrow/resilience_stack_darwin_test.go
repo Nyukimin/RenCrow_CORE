@@ -5,7 +5,11 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -170,5 +174,97 @@ func TestResilienceStackCommandTimeoutBudgets(t *testing.T) {
 	}
 	if resilienceStackOperationCommandTimeout != 60*time.Second {
 		t.Fatalf("operation timeout = %s, want 60s", resilienceStackOperationCommandTimeout)
+	}
+}
+
+func resilienceStackHTTPReadinessTestService(t *testing.T, server *httptest.Server, path string) resilienceStackService {
+	t.Helper()
+
+	endpoint, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatalf("parse test server URL: %v", err)
+	}
+	return resilienceStackService{
+		Label:  "com.rencrow.portal",
+		Domain: resilienceStackDomain,
+		Readiness: resilienceStackReadiness{
+			Kind:           "http",
+			Address:        endpoint.Host,
+			Path:           path,
+			TimeoutSeconds: 10,
+		},
+	}
+}
+
+func TestDarwinResilienceStackHTTPReadinessTimeoutAllowsSlowHealthyResponse(t *testing.T) {
+	const responseDelay = 2100 * time.Millisecond
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(responseDelay)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	started := time.Now()
+	err := (darwinResilienceStackOperator{}).Readiness(context.Background(), resilienceStackHTTPReadinessTestService(t, server, "/health/ready"))
+	if err != nil {
+		t.Fatalf("healthy readiness response after %s was rejected: %v", responseDelay, err)
+	}
+	if elapsed := time.Since(started); elapsed < responseDelay {
+		t.Fatalf("readiness returned after %s, before delayed HTTP response", elapsed)
+	}
+}
+
+func TestDarwinResilienceStackHTTPReadinessRejectsUnavailableAndRedirect(t *testing.T) {
+	var redirectTargetRequests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/unavailable":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/redirect":
+			http.Redirect(w, r, "/ready", http.StatusFound)
+		case "/ready":
+			redirectTargetRequests.Add(1)
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	for _, test := range []struct {
+		name      string
+		path      string
+		wantError string
+	}{
+		{name: "503", path: "/unavailable", wantError: "HTTP readiness returned 503"},
+		{name: "302", path: "/redirect", wantError: "HTTP readiness returned 302"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := (darwinResilienceStackOperator{}).Readiness(context.Background(), resilienceStackHTTPReadinessTestService(t, server, test.path))
+			if err == nil || err.Error() != test.wantError {
+				t.Fatalf("readiness error = %v, want %q", err, test.wantError)
+			}
+		})
+	}
+	if got := redirectTargetRequests.Load(); got != 0 {
+		t.Fatalf("HTTP client followed redirect %d times, want zero", got)
+	}
+}
+
+func TestDarwinResilienceStackHTTPReadinessHonorsEarlierCallerDeadline(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	err := (darwinResilienceStackOperator{}).Readiness(ctx, resilienceStackHTTPReadinessTestService(t, server, "/health/ready"))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("readiness error = %v, want caller deadline exceeded", err)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("readiness took %s to honor earlier caller deadline", elapsed)
 	}
 }

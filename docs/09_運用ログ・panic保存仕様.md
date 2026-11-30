@@ -214,6 +214,13 @@ recipient=mio
 
 依存を含む総合状態は従来どおり`GET /health`、受付可能状態は`GET /ready`を使います。外部LLM停止を理由にCOREを再起動してはいけません。
 
+### Darwin launchd stack monitor readiness
+
+- Failure / Problem: healthy PORTAL readiness taking about 2.1 seconds exceeded the monitor's 2-second HTTP request timeout; the durable start cursor stayed at PORTAL while CORE and 32 of 36 services were running.
+- Cause: the per-request timeout was shorter than CORE's 3-second handler budget; manifest `timeout_seconds` bounds the outer readiness wait and does not replace this request timeout.
+- Lesson / Invariant: Darwin HTTP readiness uses a named 5-second request timeout, still honors an earlier caller context, accepts only HTTP 200, and rejects redirects. TCP readiness remains capped at 2 seconds.
+- Enforcement / Tests: `resilience_stack_darwin_test.go` covers a healthy 2.1-second response, HTTP 503, redirect rejection, and an earlier 40-millisecond caller deadline.
+
 `GET /health`の`checks`にはAction storeの`action_store`も出ます（layout、segment数と書込み先、snapshotの件数・構築時間・作り直しの回数と理由。[設定リファレンス](05_設定リファレンス.md#action-storeのsnapshotaction_store)）。このcheckの`status`は常に`ok`で、`/ready`を落としません。backupの再開後の確認や起動確認で`/health/ready`が`ready=true`にならない原因を、このcheckに求めないでください。`details.attention`が空でなければ、`rencrow actions verify`をコピーに対して実行します。
 
 ## 事故台帳
