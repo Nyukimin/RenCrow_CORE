@@ -77,7 +77,8 @@ jobs:
           GIT_TERMINAL_PROMPT: '0'
         run: |
           $cacheRoot = Join-Path $PWD 'Tmp/test-runtime/_cache'
-          $goTemp = Join-Path $cacheRoot 'go-tmp'
+          $buildTempRoot = Join-Path (Join-Path $env:RUNNER_TEMP 'RenCrow_CORE') 'build-identity-ci'
+          $goTemp = Join-Path $buildTempRoot 'go'
           $cachePaths = @($env:GOCACHE, $env:GOMODCACHE, $goTemp)
           New-Item -ItemType Directory -Force -Path $cachePaths -ErrorAction Stop | Out-Null
           $bootstrapRoot = Join-Path $PWD 'Tmp/test-runtime/_bootstrap'
@@ -128,6 +129,9 @@ jobs:
           ]
           goos = subprocess.check_output(["go", "env", "GOOS"], cwd=repo, text=True).strip()
           goarch = subprocess.check_output(["go", "env", "GOARCH"], cwd=repo, text=True).strip()
+          temp_root = Path(os.environ["RUNNER_TEMP"]).resolve() / "RenCrow_CORE" / "build-identity-ci"
+          if temp_root.is_relative_to(repo.resolve()):
+              raise SystemExit("build temporary directory must be outside the Git worktree")
           os.environ["GOWORK"] = "off"
           output_dir = Path("Tmp") / "build-identity"
           (repo / output_dir).mkdir(parents=True, exist_ok=True)
@@ -144,6 +148,7 @@ jobs:
                   "--package", binary["main_package"],
                   "--identity-package", module + "/internal/buildinfo",
                   "--output", output.as_posix(),
+                  "--temp-dir", str(temp_root / "helper"),
                   "--goos", goos,
                   "--goarch", goarch,
                   "--version", version,
