@@ -1,0 +1,194 @@
+name: Build Identity Candidate Artifacts
+
+on:
+  workflow_call:
+    secrets:
+      RENCROW_TOOLS_READ_TOKEN:
+        required: false
+      RENCROW_TOOLS_READ_SSH_KEY:
+        required: false
+
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Build all configured targets or only native Apple Silicon.
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - darwin-arm64
+permissions:
+  contents: read
+
+env:
+  BUILD_TOOLS_REF: df02da22f4f6d44d61a998005e8c858639c222e4
+
+jobs:
+  native-candidates:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    name: Native catalog artifacts (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ github.event_name == 'workflow_dispatch' && inputs.target == 'darwin-arm64' && fromJSON('["macos-15"]') || fromJSON('["ubuntu-latest","windows-latest","macos-latest"]') }}
+    permissions:
+      contents: read
+    env:
+      GOCACHE: ${{ github.workspace }}/source/Tmp/test-runtime/_cache/go-build
+      GOMODCACHE: ${{ github.workspace }}/source/Tmp/test-runtime/_cache/go-mod
+      GOPRIVATE: github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine
+    steps:
+      - name: Source commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          path: source
+          persist-credentials: false
+
+      - name: Checkout pinned RenCrow_Tools helper
+        uses: actions/checkout@v4
+        with:
+          repository: Nyukimin/RenCrow_Tools
+          ref: ${{ env.BUILD_TOOLS_REF }}
+          ssh-key: ${{ secrets.RENCROW_TOOLS_READ_SSH_KEY }}
+          token: ${{ secrets.RENCROW_TOOLS_READ_TOKEN || github.token }}
+          path: Tools
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: source/go.mod
+          cache: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download private Go module dependencies
+        shell: pwsh
+        working-directory: source
+        env:
+          GH_TOKEN: ${{ secrets.RENCROW_TOOLS_READ_TOKEN }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          $cacheRoot = Join-Path $PWD 'Tmp/test-runtime/_cache'
+          $goTemp = Join-Path $cacheRoot 'go-tmp'
+          $cachePaths = @($env:GOCACHE, $env:GOMODCACHE, $goTemp)
+          New-Item -ItemType Directory -Force -Path $cachePaths -ErrorAction Stop | Out-Null
+          $bootstrapRoot = Join-Path $PWD 'Tmp/test-runtime/_bootstrap'
+          New-Item -ItemType Directory -Force -Path $bootstrapRoot -ErrorAction Stop | Out-Null
+          $env:GOTMPDIR = $goTemp
+          $env:TMPDIR = $goTemp
+          $env:TEMP = $goTemp
+          $env:TMP = $goTemp
+          "GOTMPDIR=$goTemp" >> $env:GITHUB_ENV
+          "TMPDIR=$goTemp" >> $env:GITHUB_ENV
+          "TEMP=$goTemp" >> $env:GITHUB_ENV
+          "TMP=$goTemp" >> $env:GITHUB_ENV
+          $env:GIT_CONFIG_GLOBAL = Join-Path $bootstrapRoot 'private-go.gitconfig'
+          try {
+            gh auth setup-git --hostname github.com
+            if ($LASTEXITCODE -ne 0) { throw 'GitHub credential helper setup failed' }
+            go mod download
+            if ($LASTEXITCODE -ne 0) { throw 'Go module download failed' }
+          }
+          finally {
+            if (Test-Path -LiteralPath $env:GIT_CONFIG_GLOBAL) {
+              Remove-Item -LiteralPath $env:GIT_CONFIG_GLOBAL -Force -ErrorAction Stop
+            }
+            if (Test-Path -LiteralPath $env:GIT_CONFIG_GLOBAL) { throw 'Temporary Git configuration cleanup failed' }
+            Remove-Item Env:GIT_CONFIG_GLOBAL -ErrorAction SilentlyContinue
+            Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+          }
+
+      - name: Build and stamp catalog binaries
+        id: build
+        shell: pwsh
+        run: |
+          @'
+          import os
+          import subprocess
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          workspace = Path(os.environ["GITHUB_WORKSPACE"])
+          repo = workspace / "source"
+          helper = workspace / "Tools" / "tools" / "observability" / "build_identity" / "build_identity.py"
+          module = "github.com/Nyukimin/RenCrow_CORE"
+          binaries = [
+              {"main_package": "github.com/Nyukimin/RenCrow_CORE/cmd/rencrow", "artifact_name": "rencrow"},
+              {"main_package": "github.com/Nyukimin/RenCrow_CORE/cmd/rencrow-core-verify", "artifact_name": "rencrow-core-verify"},
+              {"main_package": "github.com/Nyukimin/RenCrow_CORE/cmd/rencrow-core-migration-package", "artifact_name": "rencrow-core-migration-package"},
+              {"main_package": "github.com/Nyukimin/RenCrow_CORE/cmd/rencrow-board-studio", "artifact_name": "rencrow-board-studio"},
+          ]
+          goos = subprocess.check_output(["go", "env", "GOOS"], cwd=repo, text=True).strip()
+          goarch = subprocess.check_output(["go", "env", "GOARCH"], cwd=repo, text=True).strip()
+          os.environ["GOWORK"] = "off"
+          output_dir = Path("Tmp") / "build-identity"
+          (repo / output_dir).mkdir(parents=True, exist_ok=True)
+          version = subprocess.check_output(["git", "describe", "--tags", "--always", "--dirty"], cwd=repo, text=True).strip()
+          commit = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], cwd=repo, text=True).strip()
+          executable_suffix = ".exe" if goos == "windows" else ""
+          for binary in binaries:
+              built_at = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+              output = output_dir / f"{binary['artifact_name']}-{goos}-{goarch}{executable_suffix}"
+              command = [
+                  "python", str(helper), "build",
+                  "--repo", str(repo),
+                  "--component", "core",
+                  "--package", binary["main_package"],
+                  "--identity-package", module + "/internal/buildinfo",
+                  "--output", output.as_posix(),
+                  "--goos", goos,
+                  "--goarch", goarch,
+                  "--version", version,
+                  "--built-at", built_at,
+              ]
+              if binary["artifact_name"] == "rencrow":
+                  command.extend(["--ldflags", f"-X main.Version={version} -X main.Commit={commit} -X main.BuildDate={built_at}"])
+              subprocess.run(command, cwd=repo, env=os.environ.copy(), check=True)
+          output_file = Path(os.environ["GITHUB_OUTPUT"])
+          with output_file.open("a", encoding="utf-8") as stream:
+              stream.write(f"goos={goos}\ngoarch={goarch}\ntarget={goos}-{goarch}\nexe={executable_suffix}\n")
+          '@ | python -
+
+      - name: Upload rencrow candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-rencrow-${{ steps.build.outputs.goos }}-${{ steps.build.outputs.goarch }}
+          path: |
+            source/Tmp/build-identity/rencrow-${{ steps.build.outputs.target }}${{ steps.build.outputs.exe }}
+            source/Tmp/build-identity/rencrow-${{ steps.build.outputs.target }}${{ steps.build.outputs.exe }}.build.json
+          if-no-files-found: error
+
+      - name: Upload rencrow-core-verify candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-rencrow-core-verify-${{ steps.build.outputs.goos }}-${{ steps.build.outputs.goarch }}
+          path: |
+            source/Tmp/build-identity/rencrow-core-verify-${{ steps.build.outputs.target }}${{ steps.build.outputs.exe }}
+            source/Tmp/build-identity/rencrow-core-verify-${{ steps.build.outputs.target }}${{ steps.build.outputs.exe }}.build.json
+          if-no-files-found: error
+
+      - name: Upload rencrow-core-migration-package candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-rencrow-core-migration-package-${{ steps.build.outputs.goos }}-${{ steps.build.outputs.goarch }}
+          path: |
+            source/Tmp/build-identity/rencrow-core-migration-package-${{ steps.build.outputs.target }}${{ steps.build.outputs.exe }}
+            source/Tmp/build-identity/rencrow-core-migration-package-${{ steps.build.outputs.target }}${{ steps.build.outputs.exe }}.build.json
+          if-no-files-found: error
+
+      - name: Upload rencrow-board-studio candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-rencrow-board-studio-${{ steps.build.outputs.goos }}-${{ steps.build.outputs.goarch }}
+          path: |
+            source/Tmp/build-identity/rencrow-board-studio-${{ steps.build.outputs.target }}${{ steps.build.outputs.exe }}
+            source/Tmp/build-identity/rencrow-board-studio-${{ steps.build.outputs.target }}${{ steps.build.outputs.exe }}.build.json
+          if-no-files-found: error

@@ -54,6 +54,7 @@ jobs:
       contents: write
       packages: write
     env:
+      BUILD_TOOLS_REF: df02da22f4f6d44d61a998005e8c858639c222e4
       GOCACHE: ${{ github.workspace }}/Tmp/test-runtime/_cache/go-build
       GOMODCACHE: ${{ github.workspace }}/Tmp/test-runtime/_cache/go-mod
     steps:
@@ -63,6 +64,20 @@ jobs:
           fetch-depth: 0
           ref: ${{ inputs.tag }}
           persist-credentials: false
+
+      - name: Checkout pinned RenCrow_Tools helper
+        uses: actions/checkout@v4
+        with:
+          repository: Nyukimin/RenCrow_Tools
+          ref: ${{ env.BUILD_TOOLS_REF }}
+          token: ${{ secrets.RENCROW_TOOLS_READ_TOKEN }}
+          path: Tmp/build-identity-tools
+          persist-credentials: false
+
+      - name: Setup Python for build identity capture
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
       - name: Setup Go from go.mod
         uses: actions/setup-go@v5
@@ -119,7 +134,7 @@ jobs:
         uses: goreleaser/goreleaser-action@v6
         with:
           distribution: goreleaser
-          version: ~> v2
+          version: '>=2.12.0 <3.0.0'
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -10,6 +10,7 @@ docs/09_運用ログ・panic保存仕様.md
 docs/10_ログ仕様.md
 docs/10_保存host・物理ディスク移動Runbook.md
 docs/README.md
+docs/build-identity.md
 docs/RenCrow_Atlas_Backlog_Implementation_Lifecycle_仕様.md
 docs/agent-heartbeat.md
 docs/architecture/identity/IDENTITY_CANONICAL.md

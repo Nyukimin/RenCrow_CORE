@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Nyukimin/RenCrow_CORE/internal/buildinfo"
 )
 
 func loopback(raw string) bool {
@@ -106,16 +108,36 @@ func (s source) get(ctx context.Context, path string, dst any) error {
 func handler(src source, key []byte) http.Handler {
 	mux := http.NewServeMux()
 	secret := sha256.Sum256([]byte("Bearer " + string(key)))
-	mux.HandleFunc("GET /snapshot", func(w http.ResponseWriter, r *http.Request) {
+	authorize := func(w http.ResponseWriter, r *http.Request) bool {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if !loopback(r.RemoteAddr) || !loopback(r.Host) || r.Header.Get("Origin") != "" {
 			http.Error(w, "forbidden", http.StatusForbidden)
-			return
+			return false
 		}
 		presented := sha256.Sum256([]byte(r.Header.Get("Authorization")))
 		if len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare(presented[:], secret[:]) != 1 {
 			http.Error(w, "authorization required", http.StatusUnauthorized)
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, r *http.Request) {
+		if !authorize(w, r) {
+			return
+		}
+		payload := map[string]any{
+			"ok": true, "status": "live", "service": "rencrow-board-studio", "runtime": "go",
+		}
+		if wantsBuildInfo(r) {
+			payload["build"] = buildinfo.Snapshot()
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(payload)
+	})
+	mux.HandleFunc("GET /snapshot", func(w http.ResponseWriter, r *http.Request) {
+		if !authorize(w, r) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
@@ -129,6 +151,14 @@ func handler(src source, key []byte) http.Handler {
 		_ = json.NewEncoder(w).Encode(snapshot)
 	})
 	return mux
+}
+
+func wantsBuildInfo(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	values, ok := r.URL.Query()["include_build"]
+	return ok && len(values) == 1 && values[0] == "1"
 }
 
 func (s source) snapshot(ctx context.Context) (studioSnapshot, bool) {
@@ -237,6 +267,10 @@ func run() error {
 }
 
 func main() {
+	if buildInfoHandled, buildInfoExitCode := buildinfo.HandleBuildInfoFlag(os.Args[1:], os.Stdout, os.Stderr); buildInfoHandled {
+		os.Exit(buildInfoExitCode)
+	}
+
 	if err := run(); err != nil {
 		log.Fatal(err)
 	}

@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Nyukimin/RenCrow_CORE/internal/buildinfo"
 	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/routing/classifierlab"
 )
 
@@ -27,6 +28,10 @@ const defaultListenAddress = "127.0.0.1:18190"
 var sdkWorkerScript string
 
 func main() {
+	if buildInfoHandled, buildInfoExitCode := buildinfo.HandleBuildInfoFlag(os.Args[1:], os.Stdout, os.Stderr); buildInfoHandled {
+		os.Exit(buildInfoExitCode)
+	}
+
 	configPath := flag.String("config", "", "resolved routing classifier YAML (required)")
 	listenAddress := flag.String("listen", defaultListenAddress, "local server bind address")
 	flag.Parse()

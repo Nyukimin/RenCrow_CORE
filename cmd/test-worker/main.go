@@ -8,11 +8,16 @@ import (
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/config"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/service"
+	"github.com/Nyukimin/RenCrow_CORE/internal/buildinfo"
 	"github.com/Nyukimin/RenCrow_CORE/internal/domain/proposal"
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
 )
 
 func main() {
+	if buildInfoHandled, buildInfoExitCode := buildinfo.HandleBuildInfoFlag(os.Args[1:], os.Stdout, os.Stderr); buildInfoHandled {
+		os.Exit(buildInfoExitCode)
+	}
+
 	// コマンドライン引数でPatchファイルを受け取る
 	if len(os.Args) < 2 {
 		fmt.Println("Usage: test-worker <patch-file.json>")

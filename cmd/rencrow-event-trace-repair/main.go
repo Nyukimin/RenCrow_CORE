@@ -11,10 +11,15 @@ import (
 	"os"
 	"strings"
 
+	"github.com/Nyukimin/RenCrow_CORE/internal/buildinfo"
 	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/eventtracerepair"
 )
 
 func main() {
+	if buildInfoHandled, buildInfoExitCode := buildinfo.HandleBuildInfoFlag(os.Args[1:], os.Stdout, os.Stderr); buildInfoHandled {
+		os.Exit(buildInfoExitCode)
+	}
+
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "[NG] %v\n", err)
 		os.Exit(1)

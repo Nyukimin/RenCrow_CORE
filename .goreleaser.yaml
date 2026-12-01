@@ -4,6 +4,7 @@ version: 2
 
 before:
   hooks:
+    - python -c "import os,sys; names=('GITHUB_RUN_ID','GITHUB_RUN_ATTEMPT'); missing=[name for name in names if not os.environ.get(name, '').isdigit()]; print('GitHub Actions run ID and attempt are required to stamp release builds') if missing else None; sys.exit(1) if missing else None"
     - go mod tidy
     - go generate ./cmd/rencrow
 
@@ -24,6 +25,19 @@ builds:
       - mips64
       - arm
     main: ./cmd/rencrow
+    flags:
+      - -buildvcs=true
+    ldflags:
+      - -s -w
+      - -X main.Version={{ .Version }}
+      - -X main.Commit={{ .FullCommit }}
+      - -X main.BuildDate={{ .Date }}
+      - -X github.com/Nyukimin/RenCrow_CORE/internal/buildinfo.BuildID={{ .Version }}-{{ .FullCommit }}-{{ .Env.GITHUB_RUN_ID }}-{{ .Env.GITHUB_RUN_ATTEMPT }}-{{ .Target }}
+      - -X github.com/Nyukimin/RenCrow_CORE/internal/buildinfo.BuiltAt={{ .Date }}
+    hooks:
+      post:
+        - cmd: python Tmp/build-identity-tools/tools/observability/build_identity/build_identity.py capture --repo . --component core --binary "{{ .Path }}" --identity-package github.com/Nyukimin/RenCrow_CORE/internal/buildinfo
+          output: true
     ignore:
       - goos: windows
         goarch: arm
@@ -58,6 +72,15 @@ archives:
     format_overrides:
       - goos: windows
         formats: [zip]
+    files:
+      - license*
+      - LICENSE*
+      - readme*
+      - README*
+      - changelog*
+      - CHANGELOG*
+      - src: "{{ .ArtifactPath }}.build.json"
+        strip_parent: true
 
 changelog:
   sort: asc

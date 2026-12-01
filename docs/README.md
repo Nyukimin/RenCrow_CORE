@@ -19,6 +19,10 @@
 
 Development Methodology v1は別正本を持たず、上記Atlas仕様の第16章に統合します。
 
+## Owner integration notes
+
+- [Build identity wiring](build-identity.md) records the CORE endpoint, CLI, and catalog artifact connections. The shared schema remains in the [RenCrow_EcoSystem build identity specification](https://github.com/Nyukimin/RenCrow_EcoSystem/blob/main/docs/build-identity.md).
+
 ## 文書の位置づけ
 
 - `main` のこのREADMEと上記12仕様書だけを、Public向けか内部向けかを問わない現行の製品仕様正本とします。

@@ -5,10 +5,15 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/Nyukimin/RenCrow_CORE/internal/buildinfo"
 	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/tools"
 )
 
 func main() {
+	if buildInfoHandled, buildInfoExitCode := buildinfo.HandleBuildInfoFlag(os.Args[1:], os.Stdout, os.Stderr); buildInfoHandled {
+		os.Exit(buildInfoExitCode)
+	}
+
 	fmt.Println("=== Worker Search Test ===")
 
 	cfg := tools.ToolRunnerConfig{

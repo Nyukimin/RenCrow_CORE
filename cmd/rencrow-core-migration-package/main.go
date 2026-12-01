@@ -8,10 +8,15 @@ import (
 	"io"
 	"os"
 
+	"github.com/Nyukimin/RenCrow_CORE/internal/buildinfo"
 	"github.com/Nyukimin/RenCrow_CORE/internal/migrationpackage"
 )
 
 func main() {
+	if buildInfoHandled, buildInfoExitCode := buildinfo.HandleBuildInfoFlag(os.Args[1:], os.Stdout, os.Stderr); buildInfoHandled {
+		os.Exit(buildInfoExitCode)
+	}
+
 	if err := run(os.Args[1:], os.Stdout, os.Stderr, migrationpackage.Build); err != nil {
 		fmt.Fprintln(os.Stderr, "[NG] CORE migration package unavailable")
 		os.Exit(1)

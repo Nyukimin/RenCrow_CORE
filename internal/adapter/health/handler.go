@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Nyukimin/RenCrow_CORE/internal/buildinfo"
 	domainhealth "github.com/Nyukimin/RenCrow_CORE/internal/domain/health"
 )
 
@@ -36,12 +37,14 @@ func NewHandlerWithTimeout(service CheckRunner, timeout time.Duration) *Handler 
 
 // HandleLive はHTTPイベントループ自身の生存だけを返す。
 // LLMなどの外部依存を確認しないため、監視側は依存障害をCORE停止と誤判定しない。
-func (h *Handler) HandleLive(w http.ResponseWriter, _ *http.Request) {
+func (h *Handler) HandleLive(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	payload := map[string]any{
 		"ok": true, "status": "live", "service": "rencrow-core", "runtime": "go", "alive": true,
-	})
+	}
+	addBuildIdentity(r, payload)
+	_ = json.NewEncoder(w).Encode(payload)
 }
 
 // HandleHealth は /health エンドポイント（全チェック結果を返す）
@@ -61,12 +64,13 @@ func (h *Handler) HandleHealth(w http.ResponseWriter, r *http.Request) {
 		Details map[string]any `json:"details,omitempty"`
 	}
 	type reportJSON struct {
-		OK        bool        `json:"ok"`
-		Status    string      `json:"status"`
-		Service   string      `json:"service"`
-		Runtime   string      `json:"runtime"`
-		Checks    []checkJSON `json:"checks"`
-		Timestamp string      `json:"timestamp"`
+		OK        bool                `json:"ok"`
+		Status    string              `json:"status"`
+		Service   string              `json:"service"`
+		Runtime   string              `json:"runtime"`
+		Checks    []checkJSON         `json:"checks"`
+		Timestamp string              `json:"timestamp"`
+		Build     *buildinfo.Identity `json:"build,omitempty"`
 	}
 
 	out := reportJSON{
@@ -75,6 +79,10 @@ func (h *Handler) HandleHealth(w http.ResponseWriter, r *http.Request) {
 		Service:   "rencrow-core",
 		Runtime:   "go",
 		Timestamp: report.Timestamp.Format(time.RFC3339),
+	}
+	if includesBuildIdentity(r) {
+		identity := buildinfo.Snapshot()
+		out.Build = &identity
 	}
 	for _, c := range report.Checks {
 		out.Checks = append(out.Checks, checkJSON{
@@ -101,11 +109,42 @@ func (h *Handler) HandleReady(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	w.Header().Set("Content-Type", "application/json")
-	if h.service.IsReady(ctx) {
+	ready := h.service.IsReady(ctx)
+	if includesBuildIdentity(r) {
+		if ready {
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "status": "ready", "service": "rencrow-core", "runtime": "go", "ready": true,
+				"build": buildinfo.Snapshot(),
+			})
+		} else {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": false, "status": "unavailable", "service": "rencrow-core", "runtime": "go", "ready": false,
+				"error_code": "CORE_NOT_READY", "build": buildinfo.Snapshot(),
+			})
+		}
+		return
+	}
+	if ready {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"ok":true,"status":"ready","service":"rencrow-core","runtime":"go","ready":true}`))
 	} else {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte(`{"ok":false,"status":"unavailable","service":"rencrow-core","runtime":"go","ready":false,"error_code":"CORE_NOT_READY"}`))
+	}
+}
+
+func includesBuildIdentity(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	values, ok := r.URL.Query()["include_build"]
+	return ok && len(values) == 1 && values[0] == "1"
+}
+
+func addBuildIdentity(r *http.Request, payload map[string]any) {
+	if includesBuildIdentity(r) {
+		payload["build"] = buildinfo.Snapshot()
 	}
 }

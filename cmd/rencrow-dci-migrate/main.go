@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/Nyukimin/RenCrow_CORE/internal/buildinfo"
 	domconv "github.com/Nyukimin/RenCrow_CORE/internal/domain/conversation"
 	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/dcimigration"
 )
@@ -19,6 +20,10 @@ import (
 var cutoverOperation = dcimigration.Cutover
 
 func main() {
+	if buildInfoHandled, buildInfoExitCode := buildinfo.HandleBuildInfoFlag(os.Args[1:], os.Stdout, os.Stderr); buildInfoHandled {
+		os.Exit(buildInfoExitCode)
+	}
+
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 

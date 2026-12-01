@@ -11,7 +11,17 @@ VERSION?=$(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 GIT_COMMIT=$(shell git rev-parse --short=8 HEAD 2>/dev/null || echo "dev")
 BUILD_TIME=$(shell date +%FT%T%z)
 GO_VERSION=$(shell $(GO) version | awk '{print $$3}')
-LDFLAGS=-ldflags "-X main.Version=$(VERSION) -X main.Commit=$(GIT_COMMIT) -X main.BuildDate=$(BUILD_TIME)"
+BUILD_ID?=
+BUILT_AT?=
+BUILDINFO_PACKAGE=github.com/Nyukimin/RenCrow_CORE/internal/buildinfo
+BUILDINFO_LDFLAGS=
+ifneq ($(strip $(BUILD_ID)),)
+BUILDINFO_LDFLAGS += -X $(BUILDINFO_PACKAGE).BuildID=$(BUILD_ID)
+endif
+ifneq ($(strip $(BUILT_AT)),)
+BUILDINFO_LDFLAGS += -X $(BUILDINFO_PACKAGE).BuiltAt=$(BUILT_AT)
+endif
+LDFLAGS=-ldflags "-X main.Version=$(VERSION) -X main.Commit=$(GIT_COMMIT) -X main.BuildDate=$(BUILD_TIME) $(BUILDINFO_LDFLAGS)"
 
 # Go variables
 GO?=go

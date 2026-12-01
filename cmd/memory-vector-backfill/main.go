@@ -17,12 +17,12 @@ import (
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite"
-
+	"github.com/Nyukimin/RenCrow_CORE/internal/buildinfo"
 	domconv "github.com/Nyukimin/RenCrow_CORE/internal/domain/conversation"
 	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/llm/providers/rencrowllm"
 	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation/vectordb"
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
+	_ "modernc.org/sqlite"
 )
 
 func truncateRunes(s string, max int) string {
@@ -95,6 +95,10 @@ func chatGPTConversationIdentity(conversationID string) (modulecore.SessionID, m
 }
 
 func main() {
+	if buildInfoHandled, buildInfoExitCode := buildinfo.HandleBuildInfoFlag(os.Args[1:], os.Stdout, os.Stderr); buildInfoHandled {
+		os.Exit(buildInfoExitCode)
+	}
+
 	archiveDB := flag.String("archive-db", "/srv/rencrow/db/core/databases/conversation/memory_archive.db", "conversation archive SQLite path")
 	l1DB := flag.String("l1-db", "/srv/rencrow/db/core/databases/conversation/l1_memory.db", "conversation L1 SQLite path")
 	qdrantURL := flag.String("qdrant", "localhost:6334", "Qdrant gRPC address")

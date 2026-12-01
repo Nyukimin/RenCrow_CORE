@@ -613,6 +613,68 @@ func TestSnapshotAuthenticationAndPartialHealth(t *testing.T) {
 	}
 }
 
+func TestLightHealthUsesStudioAuthAndOptInBuildIdentity(t *testing.T) {
+	const key = "test-credential-studio-owner"
+	mux := handler(source{}, []byte(key))
+	call := func(target, token, origin string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "http://127.0.0.1:18804"+target, nil)
+		r.RemoteAddr = "127.0.0.1:12345"
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
+	}
+	if got := call("/health/live", "", ""); got.Code != http.StatusUnauthorized {
+		t.Fatalf("missing Studio token: status=%d", got.Code)
+	}
+	if got := call("/health/live?include_build=1", key, "https://example.invalid"); got.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin health request: status=%d", got.Code)
+	}
+	defaultResponse := call("/health/live", key, "")
+	if defaultResponse.Code != http.StatusOK || defaultResponse.Header().Get("Cache-Control") != "private, no-store" || defaultResponse.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("default health response headers/status: status=%d headers=%v", defaultResponse.Code, defaultResponse.Header())
+	}
+	var defaultBody map[string]any
+	if err := json.Unmarshal(defaultResponse.Body.Bytes(), &defaultBody); err != nil {
+		t.Fatalf("default health response is invalid JSON: %v", err)
+	}
+	if defaultBody["ok"] != true || defaultBody["status"] != "live" || defaultBody["service"] != "rencrow-board-studio" || defaultBody["runtime"] != "go" {
+		t.Fatalf("unexpected default health response: %+v", defaultBody)
+	}
+	if _, exists := defaultBody["build"]; exists {
+		t.Fatal("default health response unexpectedly included build identity")
+	}
+	duplicateResponse := call("/health/live?include_build=1&include_build=1", key, "")
+	if duplicateResponse.Code != http.StatusOK {
+		t.Fatalf("duplicate opt-in health response status=%d body=%s", duplicateResponse.Code, duplicateResponse.Body.String())
+	}
+	var duplicateBody map[string]any
+	if err := json.Unmarshal(duplicateResponse.Body.Bytes(), &duplicateBody); err != nil {
+		t.Fatalf("duplicate opt-in health response is invalid JSON: %v", err)
+	}
+	if _, exists := duplicateBody["build"]; exists {
+		t.Fatal("health response unexpectedly included build identity for duplicate opt-in")
+	}
+
+	buildResponse := call("/health/live?include_build=1", key, "")
+	if buildResponse.Code != http.StatusOK {
+		t.Fatalf("build health response status=%d body=%s", buildResponse.Code, buildResponse.Body.String())
+	}
+	var buildBody map[string]any
+	if err := json.Unmarshal(buildResponse.Body.Bytes(), &buildBody); err != nil {
+		t.Fatalf("build health response is invalid JSON: %v", err)
+	}
+	build, ok := buildBody["build"].(map[string]any)
+	if !ok || build["schema_version"] != float64(1) || build["module"] != "github.com/Nyukimin/RenCrow_CORE" || build["instance_id"] == "" {
+		t.Fatalf("unexpected health build identity: %#v", buildBody["build"])
+	}
+}
+
 func TestSnapshotProjectsCanonicalAgentWorkWithCompleteQueues(t *testing.T) {
 	const ownerToken = "core-agent-work-owner-token-012345"
 	agentWorkHeaders := make(chan http.Header, 1)

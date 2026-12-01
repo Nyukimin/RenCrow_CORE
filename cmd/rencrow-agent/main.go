@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/config"
+	"github.com/Nyukimin/RenCrow_CORE/internal/buildinfo"
 	domaintransport "github.com/Nyukimin/RenCrow_CORE/internal/domain/transport"
 )
 
@@ -24,6 +25,10 @@ type AgentHandler interface {
 }
 
 func main() {
+	if buildInfoHandled, buildInfoExitCode := buildinfo.HandleBuildInfoFlag(os.Args[1:], os.Stdout, os.Stderr); buildInfoHandled {
+		os.Exit(buildInfoExitCode)
+	}
+
 	standalone := flag.Bool("standalone", false, "Run in standalone mode")
 	agentType := flag.String("agent", "", "Agent type: worker, coder1, coder2, coder3, audio_router")
 	configPath := flag.String("config", "./config.yaml", "Path to config file")

@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 
+	"github.com/Nyukimin/RenCrow_CORE/internal/buildinfo"
 	"github.com/Nyukimin/RenCrow_CORE/internal/glossary/application/service"
 	"github.com/Nyukimin/RenCrow_CORE/internal/glossary/infrastructure/feed"
 	"github.com/Nyukimin/RenCrow_CORE/internal/glossary/infrastructure/persistence"
@@ -12,6 +14,10 @@ import (
 )
 
 func main() {
+	if buildInfoHandled, buildInfoExitCode := buildinfo.HandleBuildInfoFlag(os.Args[1:], os.Stdout, os.Stderr); buildInfoHandled {
+		os.Exit(buildInfoExitCode)
+	}
+
 	ctx := context.Background()
 
 	// Initialize repository

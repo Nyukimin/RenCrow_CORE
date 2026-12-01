@@ -112,6 +112,7 @@ panic調査では、journalと日別アーカイブの両方を確認します�
 ## ドキュメント
 
 公開仕様は [docs/README.md](docs/README.md) から読めます。実装状況は [docs/08_実装状況・ロードマップ.md](docs/08_実装状況・ロードマップ.md) に、公開 API の安定性区分は [docs/06_Public_API仕様.md](docs/06_Public_API仕様.md) に記載しています。
+Build identity のowner endpoint／CLI／artifact接続は[build identity wiring](docs/build-identity.md)を参照してください。共通schemaは中央の[build identity仕様](https://github.com/Nyukimin/RenCrow_EcoSystem/blob/main/docs/build-identity.md)が正本です。
 
 IrodoriTTSの発音日次チェックは[feature README](internal/features/pronunciationcheck/README.md)を参照してください。実行時刻とGPU admissionはCOREが所有し、RenCrow_TTSはチェックTool APIだけを提供します。
 

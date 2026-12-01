@@ -184,3 +184,12 @@ jobs:
           path: |
             source/Tmp/test-impact-ci/
             source/Tmp/test-results/
+
+  build-identity-candidates:
+    name: Build catalog identity candidates
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs:
+      - direct-chat-regression
+      - canonical-tests
+    uses: ./.github/workflows/build-identity.yml
+    secrets: inherit

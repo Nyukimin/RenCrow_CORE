@@ -2,12 +2,18 @@ package main
 
 import (
 	"log"
+	"os"
 
 	vocabApp "github.com/Nyukimin/RenCrow_CORE/application/vocabulary"
 	vocabInfra "github.com/Nyukimin/RenCrow_CORE/infrastructure/vocabulary"
+	"github.com/Nyukimin/RenCrow_CORE/internal/buildinfo"
 )
 
 func main() {
+	if buildInfoHandled, buildInfoExitCode := buildinfo.HandleBuildInfoFlag(os.Args[1:], os.Stdout, os.Stderr); buildInfoHandled {
+		os.Exit(buildInfoExitCode)
+	}
+
 	// Initialize repository
 	repo := vocabInfra.NewMemoryRepository()
 

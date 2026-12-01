@@ -7,9 +7,15 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/Nyukimin/RenCrow_CORE/internal/buildinfo"
 )
 
 func main() {
+	if buildInfoHandled, buildInfoExitCode := buildinfo.HandleBuildInfoFlag(os.Args[1:], os.Stdout, os.Stderr); buildInfoHandled {
+		os.Exit(buildInfoExitCode)
+	}
+
 	os.Exit(runCLI(os.Args[1:], os.Stdout, os.Stderr, time.Now))
 }
 

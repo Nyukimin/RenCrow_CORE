@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Nyukimin/RenCrow_CORE/internal/buildinfo"
 	"github.com/Nyukimin/RenCrow_CORE/internal/domain/speech"
 	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/tts"
 	"github.com/Nyukimin/RenCrow_CORE/internal/speecheval"
@@ -38,6 +39,10 @@ const (
 )
 
 func main() {
+	if buildInfoHandled, buildInfoExitCode := buildinfo.HandleBuildInfoFlag(os.Args[1:], os.Stdout, os.Stderr); buildInfoHandled {
+		os.Exit(buildInfoExitCode)
+	}
+
 	if err := run(context.Background(), os.Args[1:], os.Stdout, os.Stderr, os.LookupEnv); err != nil {
 		fmt.Fprintf(os.Stderr, "speech-eval: %v\n", err)
 		os.Exit(1)
