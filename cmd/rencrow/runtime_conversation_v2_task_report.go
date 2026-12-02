@@ -9,9 +9,11 @@ import (
 	"time"
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/viewer"
+	"github.com/Nyukimin/RenCrow_CORE/internal/application/agentheartbeat"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/conversationruntime"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/taskmanager"
 	"github.com/Nyukimin/RenCrow_CORE/internal/domain/superagent"
+	domaintask "github.com/Nyukimin/RenCrow_CORE/internal/domain/task"
 	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/eventstore"
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
 )
@@ -49,6 +51,10 @@ type responseFirstDelegatedExecutionPersistence interface {
 	LoadDelegatedExecution(context.Context, eventstore.DelegatedExecutionSourceInput) (eventstore.DelegatedExecutionSource, error)
 }
 
+type responseFirstDelegatedWorkPeeker interface {
+	PeekDelegatedWork(context.Context, string, string, time.Time) (eventstore.DelegatedWorkPeek, bool, error)
+}
+
 // responseFirstDelegationTaskStore adapts only the EventStore calls needed to
 // admit a saved readback into TaskManager. Lease identity and assignee remain
 // EventStore-owned, and source loading revalidates the live lease.
@@ -58,7 +64,7 @@ type responseFirstDelegationTaskStore struct {
 
 func (s responseFirstDelegationTaskStore) ClaimDelegatedTaskWork(ctx context.Context, request conversationruntime.DelegatedTaskClaimRequest) ([]conversationruntime.DelegatedTaskLease, error) {
 	claimed, err := s.store.ClaimWork(ctx, eventstore.WorkClaimInput{
-		Kind: request.Kind, Assignee: request.Assignee, Limit: request.Limit,
+		Kind: request.Kind, Assignee: request.Assignee, WorkID: request.WorkID, Limit: request.Limit,
 		LeaseDuration: request.LeaseDuration, Now: request.Now,
 	})
 	if err != nil {
@@ -66,6 +72,12 @@ func (s responseFirstDelegationTaskStore) ClaimDelegatedTaskWork(ctx context.Con
 	}
 	leases := make([]conversationruntime.DelegatedTaskLease, 0, len(claimed))
 	for _, item := range claimed {
+		if item.Kind != request.Kind || item.Assignee != request.Assignee || (request.WorkID != "" && item.WorkID != request.WorkID) {
+			retryErr := s.store.RetryWork(ctx, eventstore.WorkRetryInput{WorkLeaseInput: eventstore.WorkLeaseInput{
+				WorkID: item.WorkID, LeaseToken: item.LeaseToken, Version: item.Version, Now: request.Now,
+			}})
+			return nil, errors.Join(errors.New("delegated Task claim returned a different actor, kind, or Work ID"), retryErr)
+		}
 		leases = append(leases, responseFirstDelegatedTaskLease(item))
 	}
 	return leases, nil
@@ -141,6 +153,29 @@ type responseFirstDelegatedExecutionStore struct {
 }
 
 func (s *responseFirstDelegatedExecutionStore) ClaimDelegatedExecutionWork(ctx context.Context, request conversationruntime.DelegatedExecutionClaimRequest) ([]conversationruntime.DelegatedExecutionLease, error) {
+	if (request.Assignee == "") != (request.WorkID == "") {
+		return nil, errors.New("exact delegated execution claim requires both actor and Work ID")
+	}
+	if request.Assignee != "" {
+		claimed, err := s.store.ClaimWork(ctx, eventstore.WorkClaimInput{
+			Kind: request.Kind, Assignee: request.Assignee, WorkID: request.WorkID, Limit: request.Limit,
+			LeaseDuration: request.LeaseDuration, Now: request.Now,
+		})
+		if err != nil {
+			return nil, err
+		}
+		leases := make([]conversationruntime.DelegatedExecutionLease, 0, len(claimed))
+		for _, item := range claimed {
+			if item.Kind != request.Kind || item.Assignee != request.Assignee || item.WorkID != request.WorkID {
+				retryErr := s.store.RetryWork(ctx, eventstore.WorkRetryInput{WorkLeaseInput: eventstore.WorkLeaseInput{
+					WorkID: item.WorkID, LeaseToken: item.LeaseToken, Version: item.Version, Now: request.Now,
+				}})
+				return nil, errors.Join(errors.New("delegated execution claim returned a different actor, kind, or Work ID"), retryErr)
+			}
+			leases = append(leases, responseFirstDelegatedExecutionLease(item))
+		}
+		return leases, nil
+	}
 	assignees := responseFirstTaskAssigneeOrder
 	s.mu.Lock()
 	start := s.next % len(assignees)
@@ -262,7 +297,127 @@ func (r *responseFirstConversationRuntime) configureTaskReport(tasks *taskmanage
 	if r.dispatchWake == nil {
 		r.dispatchWake = make(chan struct{}, 1)
 	}
+	if r.reportWake == nil {
+		r.reportWake = make(chan struct{}, 1)
+	}
 	return nil
+}
+
+// scheduledDelegatedWork exposes accepted V2 handoffs as scheduler-selected
+// actor work. Discovery is read-only; the selected actor and exact Work ID are
+// claimed only after the heartbeat scheduler owns the actor slot.
+func (r *responseFirstConversationRuntime) scheduledDelegatedWork(ctx context.Context, actor string) (agentheartbeat.Work, bool, error) {
+	if r == nil || !r.heartbeatDelegation || r.executor == nil || ctx == nil {
+		return agentheartbeat.Work{}, false, nil
+	}
+	var admission *conversationruntime.DelegationTaskAdmission
+	for _, candidate := range r.taskAdmissions {
+		if candidate != nil && candidate.ActorID() == actor {
+			admission = candidate
+			break
+		}
+	}
+	if admission == nil {
+		return agentheartbeat.Work{}, false, nil
+	}
+	peeker, ok := r.store.(responseFirstDelegatedWorkPeeker)
+	if !ok {
+		return agentheartbeat.Work{}, false, errors.New("response-first EventStore does not support delegated-work discovery")
+	}
+	now := time.Now().UTC()
+	execution, hasExecution, err := peeker.PeekDelegatedWork(ctx, actor, conversationruntime.ExecuteDelegatedTaskWorkKind, now)
+	if err != nil {
+		return agentheartbeat.Work{}, false, fmt.Errorf("peek delegated execution for %s: %w", actor, err)
+	}
+	if hasExecution {
+		return r.scheduledDelegatedExecutionWork(actor, execution), true, nil
+	}
+	start, hasStart, err := peeker.PeekDelegatedWork(ctx, actor, conversationruntime.StartDelegatedTaskWorkKind, now)
+	if err != nil {
+		return agentheartbeat.Work{}, false, fmt.Errorf("peek delegated Task start for %s: %w", actor, err)
+	}
+	if !hasStart {
+		return agentheartbeat.Work{}, false, nil
+	}
+	work := agentheartbeat.Work{
+		ID: start.WorkID, Priority: domaintask.PriorityNormal, CreatedAt: start.CreatedAt.UTC(),
+		ActivityKind: agentheartbeat.ActivityKindPrivate,
+	}
+	work.Run = func(runCtx context.Context, stop <-chan struct{}) error {
+		selectedCtx, cancel := responseFirstContextWithStop(runCtx, stop)
+		defer cancel()
+		if selectedCtx.Err() != nil {
+			return nil
+		}
+		workCtx, workCancel := context.WithTimeout(selectedCtx, responseFirstTaskExecutionTimeout)
+		defer workCancel()
+		admitted, err := admission.StartWork(workCtx, start.WorkID)
+		if err != nil {
+			return fmt.Errorf("admit selected delegated Task %s for %s: %w", start.WorkID, actor, err)
+		}
+		if !admitted.Bound || start.FollowOnWorkID == "" || workCtx.Err() != nil {
+			return nil
+		}
+		executed, err := r.executor.StartWork(workCtx, actor, start.FollowOnWorkID)
+		if executed.ReportPending {
+			signalResponseFirstDrainLane(r.reportWake)
+		}
+		if err != nil {
+			return fmt.Errorf("execute exact follow-on delegated Task %s for %s: %w", start.WorkID, actor, err)
+		}
+		return nil
+	}
+	return work, true, nil
+}
+
+func (r *responseFirstConversationRuntime) scheduledDelegatedExecutionWork(actor string, peek eventstore.DelegatedWorkPeek) agentheartbeat.Work {
+	work := agentheartbeat.Work{
+		ID: peek.WorkID, Priority: domaintask.PriorityNormal, CreatedAt: peek.CreatedAt.UTC(),
+		ActivityKind: agentheartbeat.ActivityKindPrivate,
+	}
+	work.Run = func(runCtx context.Context, stop <-chan struct{}) error {
+		selectedCtx, cancel := responseFirstContextWithStop(runCtx, stop)
+		defer cancel()
+		if selectedCtx.Err() != nil {
+			return nil
+		}
+		workCtx, workCancel := context.WithTimeout(selectedCtx, responseFirstTaskExecutionTimeout)
+		defer workCancel()
+		result, err := r.executor.StartWork(workCtx, actor, peek.WorkID)
+		if result.ReportPending {
+			signalResponseFirstDrainLane(r.reportWake)
+		}
+		if err != nil {
+			return fmt.Errorf("execute selected delegated Task %s for %s: %w", peek.WorkID, actor, err)
+		}
+		return nil
+	}
+	return work
+}
+
+func responseFirstContextWithStop(ctx context.Context, stop <-chan struct{}) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	selectedCtx, cancel := context.WithCancel(ctx)
+	select {
+	case <-stop:
+		cancel()
+	default:
+	}
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		select {
+		case <-stop:
+			cancel()
+		case <-selectedCtx.Done():
+		}
+	}()
+	return selectedCtx, func() {
+		cancel()
+		<-stopped
+	}
 }
 
 // startResponseFirstDrain owns a fixed set of v2 background lanes under one
@@ -295,7 +450,10 @@ func (r *responseFirstConversationRuntime) startResponseFirstDrainWithStatus() f
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	executionWake := make(chan struct{}, 1)
-	reportWake := make(chan struct{}, 1)
+	if r.reportWake == nil {
+		r.reportWake = make(chan struct{}, 1)
+	}
+	reportWake := r.reportWake
 	recoveryWake := make(chan struct{}, 1)
 	var projectionWake <-chan struct{}
 	var lanes sync.WaitGroup
@@ -311,7 +469,7 @@ func (r *responseFirstConversationRuntime) startResponseFirstDrainWithStatus() f
 
 	// Readback commits its durable acceptance before Task admission can claim
 	// the resulting work item. This lane never waits for private worker output.
-	if r.dispatcher != nil || len(r.taskAdmissions) != 0 {
+	if r.dispatcher != nil || (!r.heartbeatDelegation && len(r.taskAdmissions) != 0) {
 		startLane("readback/Task admission", r.dispatchWake, responseFirstTaskDrainTimeout, func(workCtx context.Context) (bool, error) {
 			progressed, err := r.drainOneResponseFirstPriorityWork(workCtx)
 			if progressed {
@@ -321,7 +479,7 @@ func (r *responseFirstConversationRuntime) startResponseFirstDrainWithStatus() f
 		})
 	}
 
-	if r.executor != nil {
+	if r.executor != nil && !r.heartbeatDelegation {
 		startLane("delegated Task execution", executionWake, responseFirstTaskExecutionTimeout, func(workCtx context.Context) (bool, error) {
 			progressed, reportPending, err := r.drainOneResponseFirstExecutionWork(workCtx)
 			if reportPending {
@@ -513,20 +671,22 @@ func (r *responseFirstConversationRuntime) drainOneResponseFirstPriorityWork(ctx
 			return progressed, fmt.Errorf("dispatch one readback before Task admission: %w", err)
 		}
 	}
-	for _, admission := range r.taskAdmissions {
-		result, err := admission.StartOne(ctx)
-		if result.Claimed {
-			progressed = true
-		}
-		if err != nil {
-			return progressed, fmt.Errorf("admit one delegated Task: %w", err)
+	if !r.heartbeatDelegation {
+		for _, admission := range r.taskAdmissions {
+			result, err := admission.StartOne(ctx)
+			if result.Claimed {
+				progressed = true
+			}
+			if err != nil {
+				return progressed, fmt.Errorf("admit one delegated Task: %w", err)
+			}
 		}
 	}
 	return progressed, nil
 }
 
 func (r *responseFirstConversationRuntime) drainOneResponseFirstExecutionWork(ctx context.Context) (bool, bool, error) {
-	if r.executor != nil {
+	if r.executor != nil && !r.heartbeatDelegation {
 		result, err := r.executor.StartOne(ctx)
 		if err != nil {
 			return result.Claimed, result.ReportPending, fmt.Errorf("execute one delegated Task: %w", err)

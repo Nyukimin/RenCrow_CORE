@@ -122,10 +122,22 @@ func TestForegroundReleaseReplansWithoutWake(t *testing.T) {
 func TestPeriodicTickDuringPrivateRunRetainsIdlePermission(t *testing.T) {
 	privateStarted := make(chan struct{})
 	privateFinish := make(chan struct{})
+	boardProbedWhilePrivateRuns := make(chan struct{})
 	idleRan := make(chan struct{})
 	var privateCalls atomic.Int32
+	var boardCalls atomic.Int32
+	var dueRoutineCalls atomic.Int32
 	scheduler := New([]string{"mio"}, Sources{
-		Board: func(context.Context, string) (Work, bool, error) { return Work{}, false, nil },
+		DueRoutine: func(context.Context, string) (Work, bool, error) {
+			dueRoutineCalls.Add(1)
+			return Work{}, false, nil
+		},
+		Board: func(context.Context, string) (Work, bool, error) {
+			if boardCalls.Add(1) == 2 {
+				close(boardProbedWhilePrivateRuns)
+			}
+			return Work{}, false, nil
+		},
 		Private: func(context.Context, string) (Work, bool, error) {
 			if privateCalls.Add(1) == 1 {
 				return Work{ID: "private-held", Priority: domaintask.PriorityNormal, Run: func(context.Context, <-chan struct{}) error {
@@ -146,6 +158,10 @@ func TestPeriodicTickDuringPrivateRunRetainsIdlePermission(t *testing.T) {
 	scheduler.Tick(context.Background())
 	waitSignal(t, privateStarted, time.Second, "private work did not start")
 	scheduler.Tick(context.Background())
+	waitSignal(t, boardProbedWhilePrivateRuns, time.Second, "active private work did not retain its periodic BOARD probe")
+	if got := dueRoutineCalls.Load(); got != 1 {
+		t.Fatalf("DueRoutine calls while private work was active = %d, want only the initial free-slot scan", got)
+	}
 	waitForScanStopped(t, scheduler, "mio")
 	close(privateFinish)
 	waitSignal(t, idleRan, time.Second, "completion rescan erased the pending periodic Idle permission")

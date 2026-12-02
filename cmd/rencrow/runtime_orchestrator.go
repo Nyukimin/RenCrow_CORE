@@ -78,6 +78,7 @@ func buildOrchestratorRuntime(
 				log.Printf("response-first Viewer v2 unavailable: %v", runtimeErr)
 			} else {
 				deps.responseFirst = responseFirst
+				responseFirst.heartbeatDelegation = cfg.Heartbeat.AgentSchedulerEnabled
 				if responseFirst.processing != nil {
 					responseFirst.processing.backgroundDrainStop = responseFirst.startResponseFirstDrainWithStatus()
 				}
@@ -272,6 +273,14 @@ func buildOrchestratorRuntime(
 	deps.agentRunQueue = startSuperAgentRunQueueScheduler(cfg, deps.superAgentStore, orch, deps.taskManager, newBackgroundJobFailureReporter(deps.eventRelay), deps.gameTaskAdmission, privateTaskRunner)
 }
 
+// Both stores supply assigned work. Their order within that rank follows the
+// same priority and age policy as the actor's ordinary queue.
+func delegatedWorkPrecedes(work agentheartbeat.Work, task domaintask.Task) bool {
+	queued := agentheartbeat.Work{ID: string(task.TaskID), Priority: task.Priority, CreatedAt: task.CreatedAt}
+	selected, _ := agentheartbeat.Select([]agentheartbeat.Work{work, queued})
+	return selected.ID == work.ID
+}
+
 func configureAgentHeartbeatScheduler(cfg *config.Config, deps *Dependencies, routineWorkers map[string]privateTaskWorker, routineTools domainagent.ToolRunner, privateRunner ...*privateTaskRunQueueRunner) {
 	if cfg == nil || deps == nil {
 		return
@@ -363,20 +372,38 @@ func configureAgentHeartbeatScheduler(cfg *config.Config, deps *Dependencies, ro
 		return composition.PlanScheduledBoardWork(ctx, actor)
 	}
 	privateSource := func(ctx context.Context, actor string) (agentheartbeat.Work, bool, error) {
+		var delegated agentheartbeat.Work
+		var hasDelegation bool
+		var delegationErr error
+		if deps.responseFirst != nil && deps.responseFirst.heartbeatDelegation {
+			delegated, hasDelegation, delegationErr = deps.responseFirst.scheduledDelegatedWork(ctx, actor)
+			report(actor, "delegated task discovery", delegationErr)
+		}
 		scheduler := deps.agentRunQueue
 		if scheduler == nil {
+			if hasDelegation || delegationErr != nil {
+				return delegated, hasDelegation, delegationErr
+			}
 			if cfg.Heartbeat.Routine.Enabled {
 				return agentheartbeat.Work{}, false, fmt.Errorf("private task queue is unavailable; idle no-work status is unproven")
 			}
 			return agentheartbeat.Work{}, false, nil
 		}
-		allowAutonomous := autonomous != nil && autonomous.autonomousWindow(ctx, actor, autonomous.now())
 		item, task, err := scheduler.PlanForActorMatching(ctx, actor, func(task domaintask.Task) bool {
-			if task.Autonomous == nil {
-				return true
-			}
-			return allowAutonomous && autonomous != nil && task.OwnerID == autonomous.ownerID
+			return task.Autonomous == nil
 		})
+		if hasDelegation && (item == nil || (gameTaskControllerID(item) == "" && delegatedWorkPrecedes(delegated, task))) {
+			report(actor, "private task discovery", err)
+			return delegated, true, nil
+		}
+		if item == nil && delegationErr != nil && err == nil {
+			return agentheartbeat.Work{}, false, delegationErr
+		}
+		if err == nil && item == nil && autonomous != nil && autonomous.autonomousWindow(ctx, actor, autonomous.now()) {
+			item, task, err = scheduler.PlanForActorMatching(ctx, actor, func(task domaintask.Task) bool {
+				return task.Autonomous != nil && autonomous != nil && task.OwnerID == autonomous.ownerID
+			})
+		}
 		if err != nil || item == nil {
 			return agentheartbeat.Work{}, false, err
 		}
@@ -452,11 +479,16 @@ func configureAgentHeartbeatScheduler(cfg *config.Config, deps *Dependencies, ro
 			idleSource = deps.agentRoutine.idleSource(daytimeIdle)
 		}
 	}
+	var dueRoutineSource agentheartbeat.Source
+	if deps.agentRoutine != nil {
+		dueRoutineSource = deps.agentRoutine.dueRoutineSource()
+	}
 	sources := agentheartbeat.Sources{
-		Board: boardSource, Private: privateSource, Idle: idleSource,
+		DueRoutine: dueRoutineSource, Board: boardSource, Private: privateSource, Idle: idleSource,
 		IdleRequiresBoard: cfg.Heartbeat.Routine.Enabled && cfg.BoardCommunication.Enabled,
 	}
 	sources.Idle = externalGameResumeIdleSource(sources.Idle, deps)
+	sources.DueRoutine = wrapWorkSourceWithGameResume(sources.DueRoutine, deps)
 	sources.Board = wrapWorkSourceWithGameResume(sources.Board, deps)
 	sources.Private = wrapWorkSourceWithGameResume(sources.Private, deps)
 	sources.Idle = wrapWorkSourceWithGameResume(sources.Idle, deps)

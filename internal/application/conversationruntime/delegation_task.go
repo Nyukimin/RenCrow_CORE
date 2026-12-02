@@ -45,6 +45,7 @@ type DelegatedTaskLease struct {
 type DelegatedTaskClaimRequest struct {
 	Kind          string
 	Assignee      string
+	WorkID        string
 	Limit         int
 	LeaseDuration time.Duration
 	Now           time.Time
@@ -115,6 +116,14 @@ type DelegationTaskAdmission struct {
 	now     func() time.Time
 }
 
+// ActorID identifies the actor this admission can claim work for.
+func (a *DelegationTaskAdmission) ActorID() string {
+	if a == nil {
+		return ""
+	}
+	return a.actorID
+}
+
 func NewDelegationTaskAdmission(dependencies DelegationTaskAdmissionDependencies) (*DelegationTaskAdmission, error) {
 	if dependencies.Store == nil || dependencies.Tasks == nil {
 		return nil, errors.New("delegation Task admission store and Task owner are required")
@@ -134,6 +143,20 @@ func NewDelegationTaskAdmission(dependencies DelegationTaskAdmissionDependencies
 // global operation receipt makes a retry after Task creation but before the
 // EventStore bind return the same Task and first Run.
 func (a *DelegationTaskAdmission) StartOne(ctx context.Context) (DelegationTaskAdmissionResult, error) {
+	return a.startOne(ctx, "")
+}
+
+// StartWork claims and admits only the scheduler-selected accepted delegated
+// Task. The exact actor and Work ID remain enforced by the EventStore claim.
+func (a *DelegationTaskAdmission) StartWork(ctx context.Context, workID string) (DelegationTaskAdmissionResult, error) {
+	workID = strings.TrimSpace(workID)
+	if workID == "" {
+		return DelegationTaskAdmissionResult{}, errors.New("delegated Task start Work ID is required")
+	}
+	return a.startOne(ctx, workID)
+}
+
+func (a *DelegationTaskAdmission) startOne(ctx context.Context, workID string) (DelegationTaskAdmissionResult, error) {
 	if ctx == nil {
 		return DelegationTaskAdmissionResult{}, errors.New("delegation Task admission context is required")
 	}
@@ -145,7 +168,8 @@ func (a *DelegationTaskAdmission) StartOne(ctx context.Context) (DelegationTaskA
 	}
 	now := a.now().UTC()
 	leases, err := a.store.ClaimDelegatedTaskWork(ctx, DelegatedTaskClaimRequest{
-		Kind: StartDelegatedTaskWorkKind, Assignee: a.actorID, Limit: 1, LeaseDuration: delegatedTaskLeaseDuration, Now: now,
+		Kind: StartDelegatedTaskWorkKind, Assignee: a.actorID, WorkID: workID,
+		Limit: 1, LeaseDuration: delegatedTaskLeaseDuration, Now: now,
 	})
 	if err != nil {
 		return DelegationTaskAdmissionResult{}, fmt.Errorf("claim delegated Task start work: %w", err)
@@ -161,6 +185,13 @@ func (a *DelegationTaskAdmission) StartOne(ctx context.Context) (DelegationTaskA
 			}
 		}
 		return DelegationTaskAdmissionResult{Claimed: true}, errors.Join(causes...)
+	}
+	if workID != "" && (leases[0].WorkID != workID || leases[0].Assignee != a.actorID) {
+		cause := fmt.Errorf("%w: exact task-start claim returned a different actor or Work ID", ErrDelegationTaskAdmissionInvalid)
+		if retryErr := a.retryLease(ctx, leases[0]); retryErr != nil {
+			cause = errors.Join(cause, fmt.Errorf("retry mismatched delegated Task start lease: %w", retryErr))
+		}
+		return DelegationTaskAdmissionResult{Claimed: true}, cause
 	}
 	return a.admitLease(ctx, leases[0])
 }

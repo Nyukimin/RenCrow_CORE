@@ -124,6 +124,175 @@ func TestTickRunsBoardWorkBeforePrivateOrIdle(t *testing.T) {
 	waitSignal(t, boardRan, time.Second, "BOARD work did not run")
 }
 
+func TestDueRoutineRunsBeforePersistentBoardWorkAndContinuation(t *testing.T) {
+	dueStarted := make(chan struct{})
+	finishDue := make(chan struct{})
+	boardRan := make(chan struct{})
+	order := make(chan string, 2)
+	var dueCalls atomic.Int32
+	var boardCalls atomic.Int32
+	scheduler := New([]string{"mio"}, Sources{
+		DueRoutine: func(context.Context, string) (Work, bool, error) {
+			if dueCalls.Add(1) != 1 {
+				return Work{}, false, nil
+			}
+			return Work{ID: "mandatory-routine", Priority: domaintask.PriorityNormal, Run: func(context.Context, <-chan struct{}) error {
+				close(dueStarted)
+				<-finishDue
+				order <- "routine"
+				return nil
+			}}, true, nil
+		},
+		Board: func(context.Context, string) (Work, bool, error) {
+			boardCalls.Add(1)
+			return Work{ID: "persistent-board", Priority: domaintask.PriorityNormal, Run: func(context.Context, <-chan struct{}) error {
+				order <- "board"
+				close(boardRan)
+				return nil
+			}}, true, nil
+		},
+		Private: func(context.Context, string) (Work, bool, error) {
+			t.Error("private source ran while due or BOARD work was available")
+			return Work{}, false, nil
+		},
+		Idle: func(context.Context, string) (Work, bool, error) {
+			t.Error("optional idle source ran while due or BOARD work was available")
+			return Work{}, false, nil
+		},
+	}, nil)
+
+	scheduler.Tick(context.Background())
+	waitSignal(t, dueStarted, time.Second, "due routine did not start")
+	if got := boardCalls.Load(); got != 0 {
+		t.Fatalf("BOARD source calls before due routine completion = %d, want 0", got)
+	}
+	scheduler.mu.Lock()
+	active := scheduler.agents["mio"].active
+	if active == nil || active.activityKind != ActivityKindRoutine || active.idle {
+		scheduler.mu.Unlock()
+		t.Fatalf("due routine reservation = %+v, want a non-idle routine activity", active)
+	}
+	scheduler.mu.Unlock()
+
+	close(finishDue)
+	waitSignal(t, boardRan, time.Second, "persistent BOARD work did not run after due routine completion")
+	if got := <-order; got != "routine" {
+		t.Fatalf("first completed work = %q, want routine", got)
+	}
+	if got := <-order; got != "board" {
+		t.Fatalf("second completed work = %q, want persistent BOARD task", got)
+	}
+	if got := dueCalls.Load(); got < 2 {
+		t.Fatalf("DueRoutine calls = %d, want continuation to recheck due work", got)
+	}
+}
+
+func TestDueRoutineAbsenceOrErrorFallsThroughToPersistentTask(t *testing.T) {
+	tests := []struct {
+		name       string
+		dueRoutine Source
+		wantReport bool
+	}{
+		{name: "unconfigured"},
+		{name: "no due candidate", dueRoutine: func(context.Context, string) (Work, bool, error) {
+			return Work{}, false, nil
+		}},
+		{name: "source error", wantReport: true, dueRoutine: func(context.Context, string) (Work, bool, error) {
+			return Work{}, false, errors.New("routine source unavailable")
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			boardRan := make(chan struct{})
+			reported := make(chan error, 1)
+			scheduler := New([]string{"mio"}, Sources{
+				DueRoutine: tt.dueRoutine,
+				Board: func(context.Context, string) (Work, bool, error) {
+					return Work{ID: "persistent-board", Priority: domaintask.PriorityNormal, Run: func(context.Context, <-chan struct{}) error {
+						close(boardRan)
+						return nil
+					}}, true, nil
+				},
+				Private: func(context.Context, string) (Work, bool, error) {
+					t.Error("private source ran despite persistent BOARD work")
+					return Work{}, false, nil
+				},
+				Idle: func(context.Context, string) (Work, bool, error) {
+					t.Error("optional idle source ran despite persistent BOARD work")
+					return Work{}, false, nil
+				},
+			}, func(_, stage string, err error) {
+				if stage == "due-routine" {
+					reported <- err
+				}
+			})
+
+			scheduler.Tick(context.Background())
+			waitSignal(t, boardRan, time.Second, "persistent BOARD task did not run after due-source fallthrough")
+			if tt.wantReport {
+				select {
+				case err := <-reported:
+					if err == nil || err.Error() != "routine source unavailable" {
+						t.Fatalf("reported due-routine error = %v", err)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("due-routine source error was not reported")
+				}
+			}
+		})
+	}
+}
+
+func TestIdleGroupParticipantProbeYieldsToDueRoutine(t *testing.T) {
+	memberFirstProbe := make(chan struct{})
+	ownerIdleChecked := make(chan struct{})
+	memberDueRan := make(chan struct{})
+	idleGroupRan := make(chan struct{})
+	var memberDueCalls atomic.Int32
+	var ownerIdleOnce sync.Once
+	scheduler := New([]string{"mio", "shiro"}, Sources{
+		DueRoutine: func(_ context.Context, actor string) (Work, bool, error) {
+			if actor == "mio" {
+				<-memberFirstProbe
+				return Work{}, false, nil
+			}
+			switch memberDueCalls.Add(1) {
+			case 1:
+				close(memberFirstProbe)
+				<-ownerIdleChecked
+				return Work{}, false, nil
+			default:
+				return Work{ID: "shiro-due-routine", Priority: domaintask.PriorityHigh, Run: func(context.Context, <-chan struct{}) error {
+					close(memberDueRan)
+					return nil
+				}}, true, nil
+			}
+		},
+		Board: func(context.Context, string) (Work, bool, error) { return Work{}, false, nil },
+		Private: func(context.Context, string) (Work, bool, error) {
+			return Work{}, false, nil
+		},
+		Idle: func(_ context.Context, actor string) (Work, bool, error) {
+			if actor != "mio" {
+				return Work{}, false, nil
+			}
+			ownerIdleOnce.Do(func() { close(ownerIdleChecked) })
+			return Work{ID: "optional-idle-group", Priority: domaintask.PriorityLow, Participants: []string{"shiro"}, Run: func(context.Context, <-chan struct{}) error {
+				close(idleGroupRan)
+				return nil
+			}}, true, nil
+		},
+	}, nil)
+
+	scheduler.Tick(context.Background())
+	waitSignal(t, memberDueRan, time.Second, "participant due routine did not start after optional group probe")
+	select {
+	case <-idleGroupRan:
+		t.Fatal("optional idle group started despite a participant due routine")
+	case <-time.After(30 * time.Millisecond):
+	}
+}
+
 func TestTickUsesIdleOnlyWhenBothTaskSourcesAreEmpty(t *testing.T) {
 	idleRan := make(chan struct{})
 	scheduler := New([]string{"mio"}, Sources{

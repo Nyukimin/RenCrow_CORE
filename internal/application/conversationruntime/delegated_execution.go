@@ -57,6 +57,8 @@ type DelegatedExecutionLease struct {
 
 type DelegatedExecutionClaimRequest struct {
 	Kind          string
+	Assignee      string
+	WorkID        string
 	Limit         int
 	LeaseDuration time.Duration
 	Now           time.Time
@@ -150,6 +152,26 @@ func NewDelegatedTaskExecutor(dependencies DelegatedTaskExecutionDependencies) (
 // StartOne claims and executes at most one accepted, bound delegated Task.
 // Shiro and Midori are selected from the trusted EventStore lease assignee.
 func (e *DelegatedTaskExecutor) StartOne(ctx context.Context) (DelegatedTaskExecutionResult, error) {
+	return e.startOne(ctx, "", "")
+}
+
+// StartWork claims and executes only the scheduler-selected Work for the
+// selected actor. The EventStore rechecks both values in the same claim.
+func (e *DelegatedTaskExecutor) StartWork(ctx context.Context, actorID, workID string) (DelegatedTaskExecutionResult, error) {
+	actorID, workID = strings.TrimSpace(actorID), strings.TrimSpace(workID)
+	if actorID == "" || workID == "" {
+		return DelegatedTaskExecutionResult{}, errors.New("delegated execution actor and Work ID are required")
+	}
+	if e == nil {
+		return DelegatedTaskExecutionResult{}, ErrDelegatedExecutionUnavailable
+	}
+	if _, err := e.worker(actorID); err != nil {
+		return DelegatedTaskExecutionResult{}, err
+	}
+	return e.startOne(ctx, actorID, workID)
+}
+
+func (e *DelegatedTaskExecutor) startOne(ctx context.Context, actorID, workID string) (DelegatedTaskExecutionResult, error) {
 	if ctx == nil {
 		return DelegatedTaskExecutionResult{}, errors.New("delegated execution process context is required")
 	}
@@ -164,7 +186,8 @@ func (e *DelegatedTaskExecutor) StartOne(ctx context.Context) (DelegatedTaskExec
 
 	now := e.now().UTC()
 	leases, err := e.store.ClaimDelegatedExecutionWork(ctx, DelegatedExecutionClaimRequest{
-		Kind: ExecuteDelegatedTaskWorkKind, Limit: 1, LeaseDuration: delegatedExecutionLeaseDuration, Now: now,
+		Kind: ExecuteDelegatedTaskWorkKind, Assignee: actorID, WorkID: workID,
+		Limit: 1, LeaseDuration: delegatedExecutionLeaseDuration, Now: now,
 	})
 	if err != nil {
 		return DelegatedTaskExecutionResult{}, fmt.Errorf("claim delegated execution work: %w", err)
@@ -180,6 +203,13 @@ func (e *DelegatedTaskExecutor) StartOne(ctx context.Context) (DelegatedTaskExec
 			}
 		}
 		return DelegatedTaskExecutionResult{Claimed: true}, errors.Join(causes...)
+	}
+	if workID != "" && (leases[0].WorkID != workID || leases[0].Assignee != actorID) {
+		cause := fmt.Errorf("%w: exact execution claim returned a different actor or Work ID", ErrDelegatedExecutionInvalid)
+		if retryErr := e.retry(ctx, leases[0]); retryErr != nil {
+			cause = errors.Join(cause, fmt.Errorf("retry mismatched delegated execution lease: %w", retryErr))
+		}
+		return DelegatedTaskExecutionResult{Claimed: true}, cause
 	}
 	return e.executeLease(ctx, leases[0])
 }

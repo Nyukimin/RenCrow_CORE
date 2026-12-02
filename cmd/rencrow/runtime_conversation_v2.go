@@ -84,7 +84,9 @@ type responseFirstConversationRuntime struct {
 	taskAdmissions         []*conversationruntime.DelegationTaskAdmission
 	executor               *conversationruntime.DelegatedTaskExecutor
 	reportDelivery         *conversationruntime.ReportDeliveryService
+	heartbeatDelegation    bool
 	dispatchWake           chan struct{}
+	reportWake             chan struct{}
 	projection             *responseFirstConversationProjection
 	reconcileActorActivity func(context.Context, string) error
 }

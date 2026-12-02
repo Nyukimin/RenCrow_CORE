@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/boardcommunication"
+	"github.com/Nyukimin/RenCrow_CORE/internal/application/agentheartbeat"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/agentroutine"
 	domaintask "github.com/Nyukimin/RenCrow_CORE/internal/domain/task"
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
@@ -212,6 +213,95 @@ func TestRoutineSelectionLeavesEvaluationDuringDeferredActivity(t *testing.T) {
 	}
 }
 
+func TestDueRoutineSourceKeepsVerifiedSleepBoundaryAheadOfPendingDiary(t *testing.T) {
+	ctx := context.Background()
+	sleepAt, _, err := agentroutine.ScheduleFor("mio", "2026-11-15")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name      string
+		room      string
+		wantSleep bool
+	}{
+		{name: "verified own room", room: "mio-room", wantSleep: true},
+		{name: "other room", room: "living"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			clock := sleepAt
+			runtime, _ := newDaytimeRoutineRuntime(t, &clock, test.room)
+			intent, err := runtime.newRoutineIntent("mio", agentroutine.Plan{Kind: agentroutine.ActivityDiary, Date: "2026-11-14"}, clock)
+			if err != nil {
+				t.Fatalf("prepare pending diary: %v", err)
+			}
+			if _, err := runtime.store.DraftIntent(ctx, intent); err != nil {
+				t.Fatalf("persist pending diary: %v", err)
+			}
+
+			work, found, err := runtime.dueRoutineSource()(ctx, "mio")
+			if err != nil {
+				t.Fatalf("discover due routine: %v", err)
+			}
+			if test.wantSleep {
+				if !found || !strings.HasSuffix(work.ID, ":sleep") || work.ActivityKind != agentheartbeat.ActivityKindRoutine || work.Run == nil {
+					t.Fatalf("due work=%+v found=%t; want verified Sleep ahead of the pending Diary", work, found)
+				}
+				return
+			}
+			if found && strings.HasSuffix(work.ID, ":sleep") {
+				t.Fatalf("unverified room produced Sleep work: %+v", work)
+			}
+		})
+	}
+}
+
+func TestDueRoutineSourceDoesNotPromoteRetryingDiary(t *testing.T) {
+	ctx := context.Background()
+	clock := time.Date(2026, 11, 15, 12, 0, 0, 0, time.FixedZone(agentroutine.JST, 9*60*60))
+	runtime, _ := newDaytimeRoutineRuntime(t, &clock, "living")
+	intent, err := runtime.newRoutineIntent("mio", agentroutine.Plan{Kind: agentroutine.ActivityDiary, Date: "2026-11-14"}, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent.RetryAfter = clock.Add(15 * time.Minute)
+	if _, err := runtime.store.DraftIntent(ctx, intent); err != nil {
+		t.Fatalf("persist retrying diary: %v", err)
+	}
+	if work, found, err := runtime.dueRoutineSource()(ctx, "mio"); err != nil || found {
+		t.Fatalf("due source work=%+v found=%t err=%v; want deferred intent excluded", work, found, err)
+	}
+	work, found, err := runtime.idleSource(nil)(ctx, "mio")
+	if err != nil || !found || !strings.HasPrefix(work.ID, "routine-deferred-activity:") || work.ActivityKind != agentheartbeat.ActivityKindRoutine {
+		t.Fatalf("idle deferred work=%+v found=%t err=%v; want bounded routine deferral", work, found, err)
+	}
+}
+
+func TestDueRoutineSourceSelectsDiaryWithoutWORLD(t *testing.T) {
+	ctx := context.Background()
+	clock := time.Date(2026, 11, 15, 12, 0, 0, 0, time.FixedZone(agentroutine.JST, 9*60*60))
+	runtime, _ := newDaytimeRoutineRuntime(t, &clock, "living")
+	runtime.world = nil
+	runtime.deps = &Dependencies{boardCommunicationActorBoots: map[string]*boardCommunicationBoot{
+		"mio": {composition: &boardCommunicationComposition{boardClient: &boardcommunication.Client{}}},
+	}}
+	state, err := runtime.store.Load(ctx, "mio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.ActivatedOn, state.NextDiaryDate = "2026-11-14", "2026-11-14"
+	if _, err := runtime.store.Save(ctx, state, state.Revision); err != nil {
+		t.Fatalf("persist overdue diary date: %v", err)
+	}
+	runtime.amendmentMu.Lock()
+	runtime.lastAmendmentCheck = map[string]time.Time{"mio": clock}
+	runtime.amendmentMu.Unlock()
+
+	work, found, err := runtime.dueRoutineSource()(ctx, "mio")
+	if err != nil || !found || !strings.HasSuffix(work.ID, ":diary") || work.ActivityKind != agentheartbeat.ActivityKindRoutine || work.Run == nil {
+		t.Fatalf("due diary work=%+v found=%t err=%v; want routine Diary without WORLD", work, found, err)
+	}
+}
+
 func TestRoutineSelectionRestRevalidatesRoomAndCurrentTask(t *testing.T) {
 	for _, scenario := range []string{"unknown room", "active WORLD operation", "night shared room", "foreground wins", "stop"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -351,7 +441,7 @@ func TestRoutineSelectionRestoresLogicalSleepWindowAfterForegroundCompletion(t *
 	}
 
 	clock = wakeAt
-	expiry, found, err := runtime.idleSource(nil)(ctx, "mio")
+	expiry, found, err := runtime.dueRoutineSource()(ctx, "mio")
 	if err != nil || !found {
 		t.Fatalf("wake deadline expiry found=%t err=%v", found, err)
 	}
@@ -367,7 +457,7 @@ func TestRoutineSelectionRestoresLogicalSleepWindowAfterForegroundCompletion(t *
 		postExpiry["mio"].Task.Activity.Kind != domaintask.ActivityKindEvaluating {
 		t.Fatalf("wake expiry current=%+v err=%v; want a new Evaluating Task", postExpiry, err)
 	}
-	if next, found, err := runtime.idleSource(nil)(ctx, "mio"); err != nil || !found || !strings.Contains(next.ID, string(agentroutine.ActivityWake)) {
+	if next, found, err := runtime.dueRoutineSource()(ctx, "mio"); err != nil || !found || !strings.Contains(next.ID, string(agentroutine.ActivityWake)) {
 		t.Fatalf("post-wake routine selection=%q found=%t err=%v; want normal Wake work", next.ID, found, err)
 	}
 }

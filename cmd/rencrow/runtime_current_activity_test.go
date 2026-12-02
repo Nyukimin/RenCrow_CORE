@@ -3,14 +3,17 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/viewer"
+	"github.com/Nyukimin/RenCrow_CORE/internal/application/agentheartbeat"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/agentroutine"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/taskmanager"
 	domaintask "github.com/Nyukimin/RenCrow_CORE/internal/domain/task"
@@ -110,6 +113,117 @@ func TestCurrentActivityBootstrapCreatesOneCanonicalTaskPerActor(t *testing.T) {
 			t.Errorf("current activity for %s = %+v, want one current evaluating Task", actorID, snapshot)
 		}
 	}
+}
+
+func TestEmptyHeartbeatScansKeepAllCanonicalTasksAndRunNextCandidate(t *testing.T) {
+	ctx := context.Background()
+	owner, closeStore := newCurrentActivityTestOwner(t)
+	t.Cleanup(closeStore)
+	if err := initializeAgentCurrentActivities(ctx, owner, "mio", nil, nil); err != nil {
+		t.Fatalf("initialize current activities: %v", err)
+	}
+	initial, err := owner.SnapshotCurrentActivities(ctx, agentHeartbeatActorIDs)
+	if err != nil {
+		t.Fatalf("snapshot initialized activities: %v", err)
+	}
+
+	var dueCalls, boardCalls, privateCalls, idleCalls atomic.Int32
+	var runDone = make(chan struct{}, 1)
+	emptySource := func(counter *atomic.Int32) agentheartbeat.Source {
+		return func(context.Context, string) (agentheartbeat.Work, bool, error) {
+			counter.Add(1)
+			return agentheartbeat.Work{}, false, nil
+		}
+	}
+	var eligible atomic.Bool
+	targetActor := agentHeartbeatActorIDs[0]
+	idle := func(runCtx context.Context, actorID string) (agentheartbeat.Work, bool, error) {
+		idleCalls.Add(1)
+		if actorID != targetActor || !eligible.Load() {
+			return agentheartbeat.Work{}, false, nil
+		}
+		return agentheartbeat.Work{ID: "test-next-eligible", Run: func(context.Context, <-chan struct{}) error {
+			runDone <- struct{}{}
+			return nil
+		}}, true, nil
+	}
+	scheduler := agentheartbeat.New(agentHeartbeatActorIDs, agentheartbeat.Sources{
+		DueRoutine: emptySource(&dueCalls), Board: emptySource(&boardCalls),
+		Private: emptySource(&privateCalls), Idle: idle,
+	}, nil)
+	lifetime, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- scheduler.Start(lifetime) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("stop heartbeat scheduler: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("heartbeat scheduler did not stop after cancellation")
+		}
+		waitCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if err := scheduler.Wait(waitCtx); err != nil {
+			t.Errorf("wait for heartbeat scheduler: %v", err)
+		}
+	})
+
+	waitScans := func(target int32) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if dueCalls.Load() >= target && boardCalls.Load() >= target && privateCalls.Load() >= target && idleCalls.Load() >= target {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("source scans due=%d board=%d private=%d idle=%d; want at least %d each",
+			dueCalls.Load(), boardCalls.Load(), privateCalls.Load(), idleCalls.Load(), target)
+	}
+	waitScans(int32(len(agentHeartbeatActorIDs)))
+	scheduler.Tick(lifetime)
+	waitScans(int32(2 * len(agentHeartbeatActorIDs)))
+	assertCurrentTasks := func() {
+		t.Helper()
+		current, err := owner.SnapshotCurrentActivities(ctx, agentHeartbeatActorIDs)
+		if err != nil {
+			t.Fatalf("snapshot current activities after empty scans: %v", err)
+		}
+		if len(current) != len(agentHeartbeatActorIDs) {
+			t.Fatalf("current activity count=%d; want %d", len(current), len(agentHeartbeatActorIDs))
+		}
+		for _, actorID := range agentHeartbeatActorIDs {
+			snapshot := current[actorID]
+			if snapshot.Task.TaskID != initial[actorID].Task.TaskID || !snapshot.Participant.IsCurrent || snapshot.Participant.ActorID != actorID {
+				t.Errorf("current Task for %s changed during empty scans: %+v", actorID, snapshot)
+			}
+			rows, err := owner.List(ctx, domaintask.Filter{Assignee: actorID, ModuleID: agentActivityModuleID})
+			if err != nil || len(rows) != 1 || rows[0].TaskID != initial[actorID].Task.TaskID {
+				t.Errorf("activity Tasks for %s=%+v err=%v; want the original single Task", actorID, rows, err)
+			}
+		}
+	}
+	assertCurrentTasks()
+
+	eligible.Store(true)
+	scheduler.Tick(lifetime)
+	select {
+	case <-runDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("next eligible job did not run after empty scans")
+	}
+	eligible.Store(false)
+	deadline := time.Now().Add(3 * time.Second)
+	for !scheduler.CanStartIdle(targetActor) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !scheduler.CanStartIdle(targetActor) {
+		t.Fatal("next eligible job did not release its actor slot")
+	}
+	assertCurrentTasks()
 }
 
 func TestMorningRoutineMovementUsesEachActorsCanonicalTask(t *testing.T) {
@@ -229,6 +343,29 @@ func TestRunningWorkRecoveryChoosesActiveRootOverProviderChild(t *testing.T) {
 	restored, err := restoreRunningWorkTask(ctx, owner, "mio")
 	if err != nil || !restored {
 		t.Fatalf("restore root Task=(%t,%v), want successful recovery", restored, err)
+	}
+	running, err := owner.List(ctx, domaintask.Filter{Assignee: "mio", Status: domaintask.StatusRunning})
+	if err != nil {
+		t.Fatalf("list all Tasks assigned to mio after recovery: %v", err)
+	}
+	currentRunningIDs := make([]modulecore.TaskID, 0, 1)
+	allRunningIDs := make([]modulecore.TaskID, 0, len(running))
+	for _, task := range running {
+		allRunningIDs = append(allRunningIDs, task.TaskID)
+		if task.Status != domaintask.StatusRunning || task.Activity == nil {
+			continue
+		}
+		for _, participant := range task.Activity.Participants {
+			if participant.ActorID == "mio" && participant.IsCurrent {
+				currentRunningIDs = append(currentRunningIDs, task.TaskID)
+			}
+		}
+	}
+	t.Logf("phase=restored-root actor=mio running_current=%d current_task_ids=%v all_assignee_running=%d assigned_task_ids=%v",
+		len(currentRunningIDs), currentRunningIDs, len(running), allRunningIDs)
+	if len(currentRunningIDs) != 1 || currentRunningIDs[0] != root.TaskID || len(running) != 2 {
+		t.Errorf("recovery counts: running_current=%d (%v), all_assignee_running=%d; want one root current Task and two assigned Running Tasks (root plus provider child)",
+			len(currentRunningIDs), currentRunningIDs, len(running))
 	}
 	current, err := owner.SnapshotCurrentActivities(ctx, []string{"mio"})
 	if err != nil || current["mio"].Task.TaskID != root.TaskID || current["mio"].Task.TaskID == child.TaskID {
@@ -506,6 +643,175 @@ func TestPassiveActivityExpiryDoesNotOverwriteConcurrentForegroundTask(t *testin
 	}
 	if closed, err := owner.Get(ctx, rest.TaskID); err != nil || closed.Status != domaintask.StatusCancelled {
 		t.Fatalf("interrupted rest Task=%+v err=%v, want cancelled", closed, err)
+	}
+}
+
+func TestAllEightCurrentActivityOwnerTransitions(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	store, err := taskpersistence.NewJSONLStoreWithOptions(root, taskpersistence.OpenOptions{Index: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeOpen := true
+	t.Cleanup(func() {
+		if storeOpen {
+			if err := store.Close(); err != nil {
+				t.Errorf("close transition test store: %v", err)
+			}
+		}
+	})
+	owner := taskmanager.New(store, taskmanager.DefaultParallelLimits())
+	if err := initializeAgentCurrentActivities(ctx, owner, "mio", nil, nil); err != nil {
+		t.Fatalf("initialize canonical evaluator Tasks: %v", err)
+	}
+
+	type transitionCounts struct {
+		currentIDs  []modulecore.TaskID
+		assignedIDs []modulecore.TaskID
+	}
+	checkCounts := func(phase string, wantCurrent, wantAssigned int, selectedActors ...string) {
+		t.Helper()
+		running, err := store.ListTasks(ctx, domaintask.Filter{Status: domaintask.StatusRunning, Limit: domaintask.MaxTaskListPageSize})
+		if err != nil {
+			t.Errorf("%s: list canonical Running Tasks: %v", phase, err)
+			return
+		}
+		if len(running) == domaintask.MaxTaskListPageSize {
+			t.Errorf("%s: canonical Running Task scan reached its bound (%d)", phase, len(running))
+		}
+		counts := make(map[string]transitionCounts, len(agentHeartbeatActorIDs))
+		for _, actorID := range agentHeartbeatActorIDs {
+			counts[actorID] = transitionCounts{}
+		}
+		for _, task := range running {
+			if _, known := counts[task.Assignee]; known {
+				count := counts[task.Assignee]
+				count.assignedIDs = append(count.assignedIDs, task.TaskID)
+				counts[task.Assignee] = count
+			}
+			if task.Activity == nil {
+				continue
+			}
+			for _, participant := range task.Activity.Participants {
+				if !participant.IsCurrent {
+					continue
+				}
+				count, known := counts[participant.ActorID]
+				if !known {
+					continue
+				}
+				count.currentIDs = append(count.currentIDs, task.TaskID)
+				counts[participant.ActorID] = count
+			}
+		}
+		actors := selectedActors
+		if len(actors) == 0 {
+			actors = agentHeartbeatActorIDs
+		}
+		for _, actorID := range actors {
+			count := counts[actorID]
+			t.Logf("phase=%s actor=%s running_current=%d current_task_ids=%v all_assignee_running=%d assigned_task_ids=%v",
+				phase, actorID, len(count.currentIDs), count.currentIDs, len(count.assignedIDs), count.assignedIDs)
+			if len(count.currentIDs) != wantCurrent || len(count.assignedIDs) != wantAssigned {
+				t.Errorf("%s actor=%s counts: running_current=%d (%v), all_assignee_running=%d (%v); want %d and %d",
+					phase, actorID, len(count.currentIDs), count.currentIDs, len(count.assignedIDs), count.assignedIDs,
+					wantCurrent, wantAssigned)
+			}
+			snapshots, snapshotErr := owner.SnapshotCurrentActivities(ctx, []string{actorID})
+			if snapshotErr != nil {
+				if wantCurrent != 0 || (!errors.Is(snapshotErr, domaintask.ErrCurrentActivityNotFound) && !errors.Is(snapshotErr, domaintask.ErrCurrentActivityInvalid)) {
+					t.Errorf("%s actor=%s current projection failed with %d raw Running current Tasks: %v",
+						phase, actorID, len(count.currentIDs), snapshotErr)
+				}
+				continue
+			}
+			snapshot := snapshots[actorID]
+			projectionCurrent := 0
+			if snapshot.Task.Status == domaintask.StatusRunning && snapshot.Participant.IsCurrent {
+				projectionCurrent = 1
+			}
+			if projectionCurrent != len(count.currentIDs) ||
+				(projectionCurrent == 1 && snapshot.Task.TaskID != count.currentIDs[0]) {
+				t.Errorf("%s actor=%s projection Task=%s status=%s current=%t disagrees with raw running-current IDs=%v",
+					phase, actorID, snapshot.Task.TaskID, snapshot.Task.Status, snapshot.Participant.IsCurrent, count.currentIDs)
+			}
+		}
+	}
+	checkCounts("initialized-evaluator", 1, 1)
+
+	completedCurrent := make(map[string]domaintask.CurrentActivitySnapshot, len(agentHeartbeatActorIDs))
+	for _, actorID := range agentHeartbeatActorIDs {
+		draft := domaintask.Task{
+			TaskID: modulecore.NewTaskID(), Title: "transition-fixture",
+			ModuleID: agentActivityModuleID + ".transition-test." + actorID, OwnerID: "mio",
+			Assignee: actorID, Route: domaintask.RouteGeneral,
+		}
+		started, run, err := owner.CreateAndStartActivityRun(ctx, draft,
+			activityMetadataForActor(domaintask.ActivityKindWork, "Work", "working", false, actorID, ""),
+			domaintask.SharedRoleContext{})
+		if err != nil {
+			t.Errorf("start body-free activity Task for %s: %v", actorID, err)
+			continue
+		}
+		if started.Summary != "" || started.WaitingReason != "" || len(started.NextActions) != 0 ||
+			len(started.Evidence) != 0 || len(started.Artifacts) != 0 || started.PrivateAccess != nil {
+			t.Errorf("start fixture for %s unexpectedly contains Task body fields: %+v", actorID, started)
+		}
+		checkCounts("started-"+actorID, 1, 1, actorID)
+		completed, err := owner.CompleteRun(ctx, started.TaskID, run.RunID, actorID, domaintask.StatusSucceeded, "", "")
+		if err != nil {
+			t.Errorf("complete Task/Run for %s: %v", actorID, err)
+			continue
+		}
+		if completed.Status != domaintask.StatusSucceeded || completed.Summary != "" || len(completed.NextActions) != 0 ||
+			len(completed.Evidence) != 0 || len(completed.Artifacts) != 0 {
+			t.Errorf("completed body-free Task for %s has unexpected state: %+v", actorID, completed)
+		}
+		checkCounts("completed-"+actorID, 1, 1, actorID)
+		snapshot, err := owner.SnapshotCurrentActivities(ctx, []string{actorID})
+		if err != nil {
+			t.Errorf("read post-completion fallback for %s: %v", actorID, err)
+			continue
+		}
+		current := snapshot[actorID]
+		if current.Task.TaskID == started.TaskID || current.Task.Activity == nil ||
+			current.Task.Activity.Kind != domaintask.ActivityKindEvaluating || !current.Task.Activity.Passive ||
+			current.Task.Status != domaintask.StatusRunning || current.Task.Summary != "" || current.Task.WaitingReason != "" ||
+			len(current.Task.NextActions) != 0 || len(current.Task.Evidence) != 0 || len(current.Task.Artifacts) != 0 {
+			t.Errorf("post-completion fallback for %s is not a new body-free running evaluator Task: %+v", actorID, current.Task)
+		}
+		completedCurrent[actorID] = current
+	}
+	checkCounts("completed-before-startup-restore", 1, 1)
+
+	if err := store.Close(); err != nil {
+		t.Fatalf("close store before restart restore: %v", err)
+	}
+	storeOpen = false
+	store, err = taskpersistence.NewJSONLStoreWithOptions(root, taskpersistence.OpenOptions{Index: true})
+	if err != nil {
+		t.Fatalf("reopen transition test store: %v", err)
+	}
+	storeOpen = true
+	owner = taskmanager.New(store, taskmanager.DefaultParallelLimits())
+	if err := initializeAgentCurrentActivities(ctx, owner, "mio", nil, nil); err != nil {
+		t.Errorf("restore current activities after restart: %v", err)
+	}
+	checkCounts("restart-restored", 1, 1)
+	restoredCurrent, err := owner.SnapshotCurrentActivities(ctx, agentHeartbeatActorIDs)
+	if err != nil {
+		t.Fatalf("snapshot restored current activities: %v", err)
+	}
+	for _, actorID := range agentHeartbeatActorIDs {
+		current := restoredCurrent[actorID].Task
+		if current.TaskID != completedCurrent[actorID].Task.TaskID || current.Activity == nil ||
+			current.Activity.Kind != domaintask.ActivityKindEvaluating ||
+			current.Status != domaintask.StatusRunning || current.Summary != "" || current.WaitingReason != "" ||
+			len(current.NextActions) != 0 || len(current.Evidence) != 0 || len(current.Artifacts) != 0 {
+			t.Errorf("restart changed fallback for %s or restored non-evaluator state: before=%+v after=%+v",
+				actorID, completedCurrent[actorID].Task, current)
+		}
 	}
 }
 

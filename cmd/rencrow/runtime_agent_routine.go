@@ -318,20 +318,8 @@ func (r *agentRoutineRuntime) idleSource(daytimeFallback agentheartbeat.Source) 
 			read = routineSnapshotRead{}
 		}
 		presence := r.presence(read.snapshot, actorID, read.readAt, true, nil)
-		planState := state
-		if state.Pending == nil {
-			localNow := now.In(r.location())
-			hour := localNow.Hour()
-			priorDate := localNow.AddDate(0, 0, -1).Format("2006-01-02")
-			if hour >= 9 && hour < 22 && state.ActivatedOn != "" && priorDate >= state.ActivatedOn {
-				if changed, checkErr := r.checkDiaryAmendment(ctx, actorID, priorDate); checkErr == nil && changed &&
-					(planState.NextDiaryDate == "" || priorDate < planState.NextDiaryDate) {
-					planState.NextDiaryDate = priorDate
-				}
-			}
-		}
+		planState := r.routinePlanState(ctx, actorID, state, now)
 		decision := r.selectRoutineActivity(actorID, planState, now, presence)
-		plan := decision.Plan
 		if decision.DaytimeFallback {
 			if daytimeFallback != nil {
 				fallbackWork, found, fallbackErr := daytimeFallback(ctx, actorID)
@@ -340,47 +328,118 @@ func (r *agentRoutineRuntime) idleSource(daytimeFallback agentheartbeat.Source) 
 				}
 			}
 		}
-		if decision.Deferred || plan.Kind == agentroutine.ActivityWait || plan.Kind == agentroutine.ActivityDaytime {
-			return r.deferredRoutineActivityWork(ctx, actorID, state, decision)
+		return r.routineWorkForDecision(ctx, actorID, state, decision, true, now)
+	}
+}
+
+// dueRoutineSource exposes only Sleep, Wake, Diary, and passive expiry work.
+// Optional activity, queued Tasks, and deferred retries keep their existing paths.
+func (r *agentRoutineRuntime) dueRoutineSource() agentheartbeat.Source {
+	if r == nil || r.store == nil {
+		return nil
+	}
+	return func(ctx context.Context, actorID string) (agentheartbeat.Work, bool, error) {
+		if err := ctx.Err(); err != nil {
+			return agentheartbeat.Work{}, false, err
 		}
-		participants := []string(nil)
-		if state.Pending != nil {
-			if state.Pending.Kind == agentroutine.ActivityMorningChat {
-				participants = append(participants, state.Pending.Participants...)
+		if work, found, err := r.expiredPassiveActivityWork(ctx, actorID, r.now()); err != nil || found {
+			return work, found, err
+		}
+		state, now, err := r.loadDecisionState(ctx, actorID)
+		if err != nil {
+			return agentheartbeat.Work{}, false, err
+		}
+		planState := r.routinePlanState(ctx, actorID, state, now)
+		decision := r.selectRoutineActivity(actorID, planState, now, agentroutine.Presence{})
+		if decision.Plan.Kind != agentroutine.ActivitySleep && decision.Plan.Kind != agentroutine.ActivityWake {
+			// Sleep entry is the only due boundary whose selection needs a room
+			// observation. Probe even when the unknown-room policy selected a
+			// pending diary, because a verified sleep boundary takes precedence.
+			// Diary, wake, and passive-expiry scans otherwise avoid WORLD reads.
+			probe := r.selectRoutineActivity(actorID, planState, now, agentroutine.Presence{OwnRoom: agentroutine.AvailabilityAvailable})
+			if !probe.Deferred && probe.Plan.Kind == agentroutine.ActivitySleep {
+				read, snapshotErr := r.readSnapshot(ctx)
+				if snapshotErr != nil {
+					read = routineSnapshotRead{}
+				}
+				presence := r.presence(read.snapshot, actorID, read.readAt, true, nil)
+				decision = r.selectRoutineActivity(actorID, planState, now, presence)
 			}
-		} else if plan.Kind == agentroutine.ActivityMorningChat && len(plan.Participants) > 0 {
-			// A two-party exchange is enough for the daily morning chat and keeps
-			// the exact participant set durable and auditable.
-			participants = []string{plan.Participants[0]}
-			plan.Participants = participants
-		} else {
-			plan.Participants = nil
 		}
-		var pendingProgress routineProgress
-		if state.Pending != nil {
-			pendingProgress, err = decodeRoutineProgress(state.Pending.Output)
-			if err != nil {
-				return agentheartbeat.Work{}, false, err
-			}
+		if decision.Deferred && state.Pending == nil && decision.Plan.Kind == agentroutine.ActivitySleep &&
+			decision.DeferredActivity == domaintask.ActivityKindSleep {
+			return r.routineWorkForDecision(ctx, actorID, state, decision, true, now)
 		}
-		gameActors := routineGameActors(actorID, state.Pending, participants, plan.Participants)
-		activeGame, gameErr := r.hasActiveRoutineGame(ctx, gameActors...)
-		wakeValidation := r.worldLife != nil &&
-			((state.Pending == nil && plan.Kind == agentroutine.ActivityWake) ||
-				(state.Pending != nil && state.Pending.Kind == agentroutine.ActivityWake))
-		if (activeGame || gameErr != nil) && !routineGameRecoveryAllowed(state.Pending, pendingProgress) && !wakeValidation {
+		if decision.Deferred || (decision.Plan.Kind != agentroutine.ActivitySleep &&
+			decision.Plan.Kind != agentroutine.ActivityWake && decision.Plan.Kind != agentroutine.ActivityDiary) {
 			return agentheartbeat.Work{}, false, nil
 		}
-		workID := "agent-routine:" + actorID + ":" + plan.Date + ":" + string(plan.Kind)
-		return agentheartbeat.Work{
-			ID: workID, Priority: domaintask.PriorityLow, CreatedAt: now.UTC(),
-			ActivityKind: agentheartbeat.ActivityKindRoutine,
-			Participants: participants,
-			Run: func(runCtx context.Context, stop <-chan struct{}) error {
-				return r.run(runCtx, stop, actorID, plan)
-			},
-		}, true, nil
+		return r.routineWorkForDecision(ctx, actorID, state, decision, false, now)
 	}
+}
+
+func (r *agentRoutineRuntime) routinePlanState(ctx context.Context, actorID string, state agentroutine.State, now time.Time) agentroutine.State {
+	planState := state
+	if state.Pending == nil {
+		localNow := now.In(r.location())
+		hour := localNow.Hour()
+		priorDate := localNow.AddDate(0, 0, -1).Format("2006-01-02")
+		if hour >= 9 && hour < 22 && state.ActivatedOn != "" && priorDate >= state.ActivatedOn {
+			if changed, err := r.checkDiaryAmendment(ctx, actorID, priorDate); err == nil && changed &&
+				(planState.NextDiaryDate == "" || priorDate < planState.NextDiaryDate) {
+				planState.NextDiaryDate = priorDate
+			}
+		}
+	}
+	return planState
+}
+
+func (r *agentRoutineRuntime) routineWorkForDecision(ctx context.Context, actorID string, state agentroutine.State, decision routineActivitySelection, allowDeferred bool, now time.Time) (agentheartbeat.Work, bool, error) {
+	plan := decision.Plan
+	if decision.Deferred || plan.Kind == agentroutine.ActivityWait || plan.Kind == agentroutine.ActivityDaytime {
+		if !allowDeferred {
+			return agentheartbeat.Work{}, false, nil
+		}
+		return r.deferredRoutineActivityWork(ctx, actorID, state, decision)
+	}
+	participants := []string(nil)
+	if state.Pending != nil {
+		if state.Pending.Kind == agentroutine.ActivityMorningChat {
+			participants = append(participants, state.Pending.Participants...)
+		}
+	} else if plan.Kind == agentroutine.ActivityMorningChat && len(plan.Participants) > 0 {
+		// A two-party exchange is enough for the daily morning chat and keeps
+		// the exact participant set durable and auditable.
+		participants = []string{plan.Participants[0]}
+		plan.Participants = participants
+	} else {
+		plan.Participants = nil
+	}
+	var pendingProgress routineProgress
+	if state.Pending != nil {
+		progress, err := decodeRoutineProgress(state.Pending.Output)
+		if err != nil {
+			return agentheartbeat.Work{}, false, err
+		}
+		pendingProgress = progress
+	}
+	gameActors := routineGameActors(actorID, state.Pending, participants, plan.Participants)
+	activeGame, gameErr := r.hasActiveRoutineGame(ctx, gameActors...)
+	wakeValidation := r.worldLife != nil &&
+		((state.Pending == nil && plan.Kind == agentroutine.ActivityWake) ||
+			(state.Pending != nil && state.Pending.Kind == agentroutine.ActivityWake))
+	if (activeGame || gameErr != nil) && !routineGameRecoveryAllowed(state.Pending, pendingProgress) && !wakeValidation {
+		return agentheartbeat.Work{}, false, nil
+	}
+	workID := "agent-routine:" + actorID + ":" + plan.Date + ":" + string(plan.Kind)
+	return agentheartbeat.Work{
+		ID: workID, Priority: domaintask.PriorityLow, CreatedAt: now.UTC(),
+		ActivityKind: agentheartbeat.ActivityKindRoutine,
+		Participants: participants,
+		Run: func(runCtx context.Context, stop <-chan struct{}) error {
+			return r.run(runCtx, stop, actorID, plan)
+		},
+	}, true, nil
 }
 
 // routineActivitySelection is the one policy result consumed by discovery and

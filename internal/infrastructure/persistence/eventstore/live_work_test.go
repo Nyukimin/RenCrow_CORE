@@ -20,6 +20,7 @@ func TestLiveWorkOutboxAPIsExist(t *testing.T) {
 	store := newTestStore(t)
 	for _, name := range []string{
 		"ClaimWork",
+		"PeekDelegatedWork",
 		"AckWork",
 		"RetryWork",
 		"LoadDelegationDispatch",
@@ -119,6 +120,142 @@ func TestClaimWorkKindFilterReturnsTrustedDispatchAssignee(t *testing.T) {
 	}
 	if projectionState != "pending" || taskStartState != "pending" {
 		t.Fatalf("non-dispatch states = projection:%q task-start:%q, want both pending", projectionState, taskStartState)
+	}
+}
+
+func TestPeekDelegatedWorkIsReadOnlyAndExactClaimKeepsSelectedWork(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	first := createAcceptedReadbackWorkFixture(t, store)
+	second := createAcceptedReadbackWorkFixture(t, store)
+	firstWorkID := readbackStartWorkID(first.delegationID, first.revision)
+	secondWorkID := readbackStartWorkID(second.delegationID, second.revision)
+	if _, err := store.db.ExecContext(ctx, `UPDATE live_work_outbox SET priority=1 WHERE work_id=?`, firstWorkID); err != nil {
+		t.Fatalf("set first delegated start priority: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE live_work_outbox SET priority=5 WHERE work_id=?`, secondWorkID); err != nil {
+		t.Fatalf("set second delegated start priority: %v", err)
+	}
+	type outboxState struct {
+		state      string
+		attempt    int
+		leaseToken string
+		leaseUntil string
+		version    int64
+	}
+	readState := func(workID string) outboxState {
+		t.Helper()
+		var value outboxState
+		if err := store.db.QueryRowContext(ctx, `
+			SELECT state,attempt,COALESCE(lease_token,''),COALESCE(lease_expires_at,''),version
+			FROM live_work_outbox WHERE work_id=?`, workID).Scan(
+			&value.state, &value.attempt, &value.leaseToken, &value.leaseUntil, &value.version); err != nil {
+			t.Fatalf("read outbox state: %v", err)
+		}
+		return value
+	}
+	firstBefore, secondBefore := readState(firstWorkID), readState(secondWorkID)
+	var dispatchBefore string
+	if err := store.db.QueryRowContext(ctx, `SELECT state FROM live_work_outbox WHERE kind='dispatch_delegation' AND session_id=?`, string(first.sessionID)).Scan(&dispatchBefore); err != nil {
+		t.Fatalf("read accepted delegation dispatch state: %v", err)
+	}
+	if dispatchBefore != "pending" {
+		t.Fatalf("dispatch state before peek=%q, want pending", dispatchBefore)
+	}
+	now := first.input.OccurredAt.Add(time.Second)
+	peek, found, err := store.PeekDelegatedWork(ctx, "shiro", "start_delegated_task", now)
+	if err != nil || !found {
+		t.Fatalf("PeekDelegatedWork(start): peek=%#v found=%t err=%v", peek, found, err)
+	}
+	if peek.WorkID != firstWorkID || peek.Kind != "start_delegated_task" || peek.Priority != 1 || !peek.NotBefore.IsZero() ||
+		!peek.CreatedAt.Equal(first.input.OccurredAt) || peek.FollowOnWorkID != delegationExecuteWorkID(first.delegationID, first.revision) {
+		t.Fatalf("start peek=%#v; want first due item, source timestamp, and canonical execute ID", peek)
+	}
+	if peek.DedupeKey != "" || peek.SourceEventID != "" || peek.SessionID != "" {
+		t.Fatalf("start peek exposed unrelated outbox metadata: %#v", peek.WorkItem)
+	}
+	if firstAfter, secondAfter := readState(firstWorkID), readState(secondWorkID); firstAfter != firstBefore || secondAfter != secondBefore {
+		t.Fatalf("peek mutated candidate state: first %#+v -> %#+v, second %#+v -> %#+v", firstBefore, firstAfter, secondBefore, secondAfter)
+	}
+	var dispatchAfter string
+	if err := store.db.QueryRowContext(ctx, `SELECT state FROM live_work_outbox WHERE kind='dispatch_delegation' AND session_id=?`, string(first.sessionID)).Scan(&dispatchAfter); err != nil {
+		t.Fatalf("read dispatch state after peek: %v", err)
+	}
+	if dispatchAfter != dispatchBefore {
+		t.Fatalf("peek changed dispatch state from %q to %q", dispatchBefore, dispatchAfter)
+	}
+	var followOnCount int
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM live_work_outbox WHERE work_id=?`, peek.FollowOnWorkID).Scan(&followOnCount); err != nil {
+		t.Fatalf("check that peek did not create follow-on work: %v", err)
+	}
+	if followOnCount != 0 {
+		t.Fatalf("peek created follow-on work count=%d, want 0", followOnCount)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE live_work_outbox SET priority=0 WHERE work_id=?`, secondWorkID); err != nil {
+		t.Fatalf("reprioritize competing work after peek: %v", err)
+	}
+	claimed, err := store.ClaimWork(ctx, WorkClaimInput{
+		Kind: "start_delegated_task", Assignee: "shiro", WorkID: peek.WorkID,
+		Limit: 1, LeaseDuration: time.Minute, Now: now,
+	})
+	if err != nil || len(claimed) != 1 || claimed[0].WorkID != peek.WorkID {
+		t.Fatalf("ClaimWork(exact peeked start): claims=%#v err=%v, want exact selected work despite reprioritization", claimed, err)
+	}
+	if err := store.BindDelegationTask(ctx, BindDelegationTaskInput{
+		DelegationID: first.delegationID, Revision: first.revision, TaskID: modulecore.NewTaskID(),
+		TaskOperationID: delegationTaskOperationID(first.delegationID, first.revision),
+		WorkID:          claimed[0].WorkID, LeaseToken: claimed[0].LeaseToken, Version: claimed[0].Version, Now: now,
+	}); err != nil {
+		t.Fatalf("BindDelegationTask(): %v", err)
+	}
+	executeBefore := readState(peek.FollowOnWorkID)
+	executePeek, found, err := store.PeekDelegatedWork(ctx, "shiro", "execute_delegated_task", now.Add(time.Second))
+	if err != nil || !found {
+		t.Fatalf("PeekDelegatedWork(execute): peek=%#v found=%t err=%v", executePeek, found, err)
+	}
+	if executePeek.WorkID != peek.FollowOnWorkID || executePeek.Kind != "execute_delegated_task" ||
+		executePeek.Priority != 5 || !executePeek.NotBefore.IsZero() || !executePeek.CreatedAt.Equal(first.input.OccurredAt) ||
+		executePeek.FollowOnWorkID != "" {
+		t.Fatalf("execute peek=%#v; want canonical follow-on with source time and no further continuation", executePeek)
+	}
+	if executePeek.DedupeKey != "" || executePeek.SourceEventID != "" || executePeek.SessionID != "" {
+		t.Fatalf("execute peek exposed unrelated outbox metadata: %#v", executePeek.WorkItem)
+	}
+	executeAfterPeek := readState(executePeek.WorkID)
+	if executeAfterPeek != executeBefore {
+		t.Fatalf("execute peek mutated candidate state: %#+v -> %#+v", executeBefore, executeAfterPeek)
+	}
+	executeClaim, err := store.ClaimWork(ctx, WorkClaimInput{
+		Kind: "execute_delegated_task", Assignee: "shiro", WorkID: executePeek.WorkID,
+		Limit: 1, LeaseDuration: time.Minute, Now: now.Add(time.Second),
+	})
+	if err != nil || len(executeClaim) != 1 || executeClaim[0].WorkID != executePeek.WorkID {
+		t.Fatalf("ClaimWork(exact peeked execute): claims=%#v err=%v", executeClaim, err)
+	}
+}
+
+func TestPeekDelegatedWorkFiltersActorKindAndDueTime(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	fixture := createAcceptedReadbackWorkFixture(t, store)
+	workID := readbackStartWorkID(fixture.delegationID, fixture.revision)
+	now := fixture.input.OccurredAt.Add(time.Second)
+	future := now.Add(time.Minute)
+	if _, err := store.db.ExecContext(ctx, `UPDATE live_work_outbox SET not_before=? WHERE work_id=?`, formatWorkTime(future), workID); err != nil {
+		t.Fatalf("defer delegated start work: %v", err)
+	}
+	if _, found, err := store.PeekDelegatedWork(ctx, "shiro", "start_delegated_task", now); err != nil || found {
+		t.Fatalf("PeekDelegatedWork(before due time): found=%t err=%v, want no candidate", found, err)
+	}
+	if _, found, err := store.PeekDelegatedWork(ctx, "midori", "start_delegated_task", future.Add(time.Second)); err != nil || found {
+		t.Fatalf("PeekDelegatedWork(wrong actor): found=%t err=%v, want no candidate", found, err)
+	}
+	peek, found, err := store.PeekDelegatedWork(ctx, "shiro", "start_delegated_task", future.Add(time.Second))
+	if err != nil || !found || peek.WorkID != workID || !peek.NotBefore.Equal(future) {
+		t.Fatalf("PeekDelegatedWork(at due time): peek=%#v found=%t err=%v", peek, found, err)
+	}
+	if _, _, err := store.PeekDelegatedWork(ctx, "shiro", "dispatch_delegation", future.Add(time.Second)); err == nil {
+		t.Fatal("PeekDelegatedWork accepted a non-delegated kind")
 	}
 }
 

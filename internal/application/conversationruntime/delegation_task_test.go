@@ -62,6 +62,27 @@ func TestDelegationTaskAdmissionCreatesAndBindsReadOnlyTask(t *testing.T) {
 	}
 }
 
+func TestDelegationTaskAdmissionExactClaimRejectsDifferentReturnedWorkBeforeTaskEffects(t *testing.T) {
+	now := time.Date(2026, 10, 22, 12, 5, 0, 0, time.UTC)
+	store := newDelegatedTaskAdmissionStore(now)
+	requestedWorkID := store.lease.WorkID
+	store.lease.WorkID = "wrong-start-work"
+	manager, closeStore := openDelegatedTaskManager(t, t.TempDir())
+	defer closeStore()
+	admission := newDelegatedTaskAdmission(t, store, manager, now, "shiro")
+	result, err := admission.StartWork(context.Background(), requestedWorkID)
+	if err == nil || !result.Claimed || result.TaskEnsured || result.Bound || store.loadCount != 0 || store.retryCount != 1 {
+		t.Fatalf("StartWork()=(%+v,%v) loads=%d retries=%d, want mismatched lease rejected and retried before Task effects", result, err, store.loadCount, store.retryCount)
+	}
+	if len(store.claimRequests) != 1 || store.claimRequests[0].Assignee != "shiro" || store.claimRequests[0].WorkID != requestedWorkID {
+		t.Fatalf("exact task-start claim requests=%+v, want actor shiro and Work ID %q", store.claimRequests, requestedWorkID)
+	}
+	tasks, listErr := manager.List(context.Background(), domaintask.Filter{Limit: 10})
+	if listErr != nil || len(tasks) != 0 {
+		t.Fatalf("Tasks after mismatched exact claim=%+v err=%v, want none", tasks, listErr)
+	}
+}
+
 func TestDelegationTaskAdmissionReplaysSameTaskAndRunAfterBindFailureAndRestart(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 10, 22, 13, 0, 0, 0, time.UTC)
@@ -323,16 +344,17 @@ func TestDelegationTaskAdmissionRejectsMismatchedProductionOnReceiptReplay(t *te
 }
 
 type delegatedTaskAdmissionStoreFake struct {
-	now          time.Time
-	lease        DelegatedTaskLease
-	source       DelegatedTaskSource
-	loadCount    int
-	mutateAtLoad int
-	mutate       func(*DelegatedTaskSource)
-	bindFailures int
-	binds        []DelegatedTaskBindRequest
-	retryCount   int
-	claimCount   int
+	now           time.Time
+	lease         DelegatedTaskLease
+	source        DelegatedTaskSource
+	loadCount     int
+	mutateAtLoad  int
+	mutate        func(*DelegatedTaskSource)
+	bindFailures  int
+	binds         []DelegatedTaskBindRequest
+	retryCount    int
+	claimCount    int
+	claimRequests []DelegatedTaskClaimRequest
 }
 
 func newDelegatedTaskAdmissionStore(now time.Time) *delegatedTaskAdmissionStoreFake {
@@ -464,6 +486,7 @@ func (owner productionMismatchDelegatedTaskOwner) EnsureTaskForDelegation(
 
 func (s *delegatedTaskAdmissionStoreFake) ClaimDelegatedTaskWork(_ context.Context, request DelegatedTaskClaimRequest) ([]DelegatedTaskLease, error) {
 	s.claimCount++
+	s.claimRequests = append(s.claimRequests, request)
 	if request.Kind != StartDelegatedTaskWorkKind || request.Limit != 1 || request.LeaseDuration <= 0 {
 		return nil, fmt.Errorf("unexpected task-start claim: %+v", request)
 	}

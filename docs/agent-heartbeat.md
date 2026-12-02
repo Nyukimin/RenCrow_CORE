@@ -17,7 +17,8 @@ COREが認証済みの実行主体、Task、Run、実行状態を管理する。
 - PORTAL向けのread-only投影は`GET /viewer/living/heartbeat`だけで提供する。queryなしの直接loopback接続を要求し、schedulerが未開始または停止済みの場合は503を返す。`observed_at`と各actorの`waiting`／`checking`／`running`／`stopping`、既存のlease分類を返し、さらにTask ownerが保存した全8 actorの`current_activity`を同じSnapshotから返す。current activityは実行中Task、passiveな休憩・就寝予定・選択中Task、turn間のGAME Taskを含む。Task IDは公開せず、既存visibility policyが許可したTask titleだけcanonical Taskを再読して返す。Task読取失敗、current bindingの欠落・重複・不正、または応答構築中のbinding変更は503にし、idleへ読み替えない。group routineは共有leaseに参加するactorへ同じlease分類を返す。prompt、エラー、BOARD本文は投影しない。
 - `current_activity`の`kind`は`work`／`chat`／`hobby`／`rest`／`sleep`／`moving`／`game`／`evaluating`であり、`label`と`phase`は安全なallowlistへ正規化する。GAMEの表示名は既知のgame IDから作り、session IDは公開しない。livingの席とHOUSE DTOも同じTask owner Snapshotからdesired stateを決める。ゲーム・仕事はdesk、会話は相手とのconversation、休憩・就寝・選択中はcurrent Taskの種別に対応する位置を使い、移動中はWORLD receiptと新しいSnapshotが一致するときだけ移動姿勢を示す。WORLDの正規snapshot上で本人が対象slotにいる場合だけHOUSE DTOへ席と姿勢を反映する。TaskまたはWORLDの読み取り失敗ではseat reconciliationとHOUSE投影をunavailableとして保留し、誤った離席を行わず、復旧後の再評価に委ねる。GAMES session APIの詳細はGAMES docs/08を参照する。
 - `current_activity.kind=moving`は、routineが保存したWORLD move開始receiptがcommittedかつevent-verifiedであり、fresh WORLD Snapshot上のActor、activity ID、target、route ID、scene hash、moving phaseが一致するとき、対応する移動Taskをcurrentにして表示する。due時刻を過ぎても同一moveがactiveでfinish/stopの確定receiptがない間は継続する。到着receiptとfresh Snapshotを確認した後は元のroutine Taskへcurrent bindingを戻す。fresh WORLD read失敗やreceipt／Snapshot不一致では移動を確定せず、current activityを別の移動として読み替えない。
-- 空いたエージェントは、BOARD上で自分に割り当てられたタスクを先に選ぶ。担当が0件の場合、他のエージェントの担当件数にかかわらず、自分専用のタスクへ進む。それぞれの候補内で優先度の降順、登録時刻の昇順で選ぶ。同時刻の場合は永続IDで順を確定する。
+- 全8人は、実行可能な必須の日課、本人宛てのBOARD、本人の専用キュー、任意の自律活動の順で選ぶ。同じキュー内では優先度の降順、登録時刻の昇順、永続IDの順に選ぶ。どの候補も実行できない間も、各人は保存済みの現在Taskを1件持つ。
+- ハートビートが有効なとき、会話V2でMioからShiroまたはMidoriに渡した仕事は、送信者・受信者・元のTurn・委譲IDを持つEventStoreの担当者別キューに残す。受信者の空き枠で専用タスクと同じ順位で選び、選択した依頼をclaimして開始する。完了結果は元の委譲に結び付けてMioへ報告する。
 - BOARDが優先度を提供しない担当タスクは同じ優先度として扱い、BOARDが返す登録時刻を使う。専用キューは既存のRunQueueとTaskの担当、優先度、登録時刻を使う。
 - BOARDの許可済みチャンネルで担当エージェントを指定し、「仕事を頼む」でテキスト作業を依頼する。エージェントは本文を処理して同じスレッドに結果を返す。「会話する」では宛先を指定し、エージェントのメッセージの返信ボタンからも会話を続けられる。BOARDの依頼の進捗はBOARDのclaimと返信記録に残る。
 - 登録済みの専用Taskは `rencrow tasks enqueue <task_id>` でキューに入れる。起動中のCOREが既存のローカル認証で受け付け、Task IDに対応する初回実行を一度だけ登録する。同じTask IDを再送した場合は既存の受付結果を返す。Runは、ハートビートが着手するときにTaskの所有者が発行する。
@@ -30,10 +31,10 @@ COREが認証済みの実行主体、Task、Run、実行状態を管理する。
 
 ### ハートビートからの日課の着手
 
-1. Timer、process start、またはrecovery sweepの許可された契機で、COREは各キャラクターの実行枠、優先会話、自分宛てのBOARD、専用キューを確認する。arrival WakeやWork完了後の即時継続では、仕事の再選択だけを行い、新しい日課・雑談・ゲームは開始しない。仕事は優先会話、自分宛てのBOARD、専用キューの順で扱う。各キューでは優先度の高いもの、同じ優先度なら古いものを先に扱う。再開可能な仕事もこの選択に含める。
+1. 起動・周期巡回・到着通知・Work完了後の再選択では、空いた枠ごとに、期限を迎えた就寝・起床・日記と再開条件を満たした同じ必須日課を先に確認する。期限付きの休憩・就寝Taskも期限到来時に終了して次の選択へ移る。
 2. BOARDが復旧中なら担当の有無は不明として扱い、専用キューを進める。新しい雑談・趣味は、許可されたIdle起動契機にBOARDが読めて着手・再開できる仕事がないと確認できたときだけ候補にする。
-3. 許可されたIdle起動契機で仕事がない場合、現在の時刻、睡眠状態、在室、日課の進行記録から次の行動を選ぶ。就寝・起床の時刻に達していれば先に状態を更新する。起きている間は、前日までの未作成の日記を古い日付からまとめ、それから時刻に応じた活動へ進む。実行を伴う日課は同じキャラクターの実行枠で低優先度のTaskとして1件ずつ積む。進行中・再開待ちの同じ日課には既存のTaskを使う。くつろぎや睡眠が続く間は状態を保持する。明示された業務Taskがないことを、日課も未設定の状態とは扱わない。
-4. 仕事が来たら、日課を安全な区切りで一時停止または終了し、仕事に切り替える。Work完了またはforeground解放だけでは日課を開始しない。次の許可されたtimer／startup／recovery契機で時間帯と参加者を照合し、条件が合う日課は同じTaskのcheckpointから再開し、条件が変わっていれば実行した分を記録して閉じる。実行中に就寝予定や朝9時などの境界に達したときも、安全な区切りで閉じる。
+3. 日課の再試行時刻前はチェックポイントを保ち、BOARD、専用キューの順に仕事を選ぶ。どちらも空なら、許可された巡回で本人の任意の活動を選ぶ。読書やゲームも休憩時間に本人が担当する活動であり、既存の趣味・ゲームTaskで実績を記録する。
+4. 任意の活動中に仕事が来たら、安全な区切りで進捗を保存して切り替える。任意の候補も無い場合は現在の活動Taskを保持し、次の通知・巡回で再選択する。前のTaskが終端に達した時はTask ownerが後続の選択中Taskへ引き継ぐ。
 
 選択、時刻・在室の照合、登録、復旧確認、日記の投稿と照合はCLIで行う。LLMは発話、資料の意味理解、創作、本人の感想など、生成や意味判断が必要な工程で呼ぶ。COREはTaskと認知活動を、WORLDは位置・在室・移動・姿勢などの確定状態を管理する。会話や趣味ツールの実行にはCOREの認証済みの本人と既存の権限を使う。 [COREとWORLDの接続境界](04_アーキテクチャ概要.md)
 
@@ -81,7 +82,7 @@ WORLD連携では、COREが `life.home.fashion_show` と `life.home.reading` を
 
 ## 日課と日記の実装仕様
 
-- COREの既存10秒ハートビートに日課候補を接続する。仕事確認の結果が空のときだけ、時刻・在室・再開状態を使って候補を作る。候補確認は読み取りに限る。着手時に実行枠を取得してTask/Runを発行し、雑談は参加する全員の枠を一括で取得する。参加者の誰かに仕事が入れば、全員の処理が保存と停止を終えてから枠を解放する。
+- 必須の日課は枠が空くたびに再評価する。任意の活動は許可された巡回で上位の候補が空のときに選ぶ。時刻・在室・再開条件の確認は読み取りに限る。着手時に実行枠を取得してTask/Runを発行し、雑談では参加者の枠を一括で取得する。
 - COREは日付・本人ごとの予定、朝の選択位置、再開に必要な進捗とTask IDを永続化する。先にTask IDを確保してから作成し、再起動時は同じIDの状態を照合する。完了した工程は再実行せず、再開可能な工程は同じTaskの新しいRunで再開する。生活時間外になった日課は記録を残して終了する。
 - 就寝前に開始したHobby/Relaxは、本人の保存済みまたは投影済み就寝予定に達したらRetryAfter中でも境界処理を行う。WORLDの確定済み運動・鏡ポーズは同じTaskから完了し、移動完了だけでは趣味完了としない。不完全な正規Taskだけを閉じ、02:00以降の就寝Workは合成しない。WORLD Hobby/Relaxの時間枠は動作待ちに適用し、コマンド受領とSleep/Wakeは打ち切らない。
 - 就寝予定に達したとき日記が保留中なら、元の日記Intentと進捗を同じ状態のCASで保留し、就寝・起床を先に進める。起床完了後に同じ日記Intentを再開し、BOARDの投稿待ち本文・投稿キー・受領記録を維持する。感想生成とBOARD投稿の実行枠は就寝予定で打ち切り、保存処理は打ち切らない。
@@ -169,11 +170,11 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/com.rencrow.resilience-st
 | --- | --- |
 | HB-01 | 実行中や依存先の無応答時も10秒周期の永続source確認を継続する。確認のみの周期はLLM呼出数が0。周期sweepは新しい再検証epochを始める。 |
 | HB-02 | 同一エージェントの会話、BOARD、専用タスクが同時に到着しても実行は1件。別エージェントは許容される範囲で並行する。 |
-| HB-03 | 自分宛てのBOARD、専用キュー、空き時間の順。各キュー内で優先度と古さを守る。他の担当のみのBOARDやBOARD復旧中でも専用タスクが進む。 |
+| HB-03 | 実行可能な必須日課、本人宛てBOARD、専用キュー、任意の活動の順。専用キューに候補が残っていても期限を迎えた日課が着手できる。 |
 | HB-04 | 高優先の到着で保存と停止完了のあとに優先タスクを開始する。中断Taskは同じTask IDの後続Runで保存地点から進む。 |
 | HB-05 | タスクの固着と依存先の無応答を検出し、原因解消後に進行を確認する。BOARD復旧後はBOARD優先に戻る。 |
 | HB-06 | CORE停止を外部監視が検知し、RenCrowシステムを依存順に再起動する。旧実行と完了済み操作を照合し、再開可能なタスクだけが続きから進む。 |
-| HB-07 | timer／startup／recoveryの許可契機にBOARDと専用キューの着手可能仕事がない場合だけ新規日課Taskを作る。通常完了、arrival Wake、foreground解放ではIdleを新規開始しない。既存routine Work内の複数工程は継続できる。仕事の到着で日課から切り替わり、BOARD復旧中は専用タスクが進む。 |
+| HB-07 | 必須日課は到着通知・直前の仕事の完了後にも選択する。日課が再試行待ちならBOARDと専用キューを進める。 |
 | HB-08 | 22時・0時・2時・5時・6時・8時・9時の境界、仕事で就寝できなかった日、5時台に起床した日、睡眠中の再起動で、表に沿った行動になる。 |
 | HB-09 | 朝は両方を選べる4回の着手が雑談3回・趣味1回になる。単独、参加競合、再開、再起動を挟んでも回数が正しく、仕事中や睡眠中の相手を待たせない。 |
 | HB-10 | 4人の設定済みの趣味を実際の許可済みツールで行い、結果を保存する。Kuroの確認済みポーズが増え、再送で重複しない。趣味未指定のキャラクターにも共通の日課が適用される。 |
@@ -202,7 +203,7 @@ CLIは日課の着手、移動の要求と到着の照合、時刻と再生位�
 | HB-17 | Private Taskは保存済み結果をowner経由で再読・検証してからTask／Run成功とqueue terminalを確定する。`Run`のnil errorだけでは成功せず、保存失敗とshutdownは未完了状態を保つ。 |
 | HB-18 | Scheduler unitではA.Runがowner相当のsource stateへBをcommitし、B.RunがCをcommitして、追加TickなしにA→B→Cを評価・実行する。runtime integrationでは正規enqueue HTTP handlerのWakeで実Task Aを開始し、実行中にWakeなしでdurable済みB/C intentを見せ、A完了rescanだけでA/B/CのTask・Run・queueを全件terminal保存する。これは既存private ownerが後続Taskを生成する契約を主張しない。既存receiptの再送もWakeし、受付済みintentはWake失敗で取消・HTTP失敗にしない。 |
 | HB-19 | busy／scan中／foreground pending中のWakeをcoalesceし、同一seriesのsource＋Work ID再提示を実行・低優先sourceへのfallthroughに使わない。Wake spamは抑制を解除せず、次periodic epochはownerを再照会する。 |
-| HB-20 | 正常完了、arrival Wake、foreground解放ではIdle／game／routineを新規開始せず、timer／startup／recoveryだけが仕事不在を確認してIdleを開始する。既存routine Workの工程継続は保つ。 |
+| HB-20 | 任意のゲーム・趣味は許可された巡回で上位候補が空の場合に開始する。候補が空でも全員が現在Taskを1件持ち続ける。 |
 | HB-21 | 日中の既存Idle候補が空なら、確認済みの許可部屋で休憩開始Task／Runを実行し、確認記録と期間を保存して、期限付きのpassive休憩Taskへ移す。実WORLDを使う隔離受入で8体の着手と完了を確認する。既に許可部屋にいる場合は移動せず、移動が必要な場合と進行中の既存移動はWORLD ownerの実行・復旧契約を使う。 |
 | HB-22 | 休憩期間と就寝時間は実行枠のwaitingと区別して読み取れる。再読取、再起動、Wake、checkpoint再開でTaskや休憩期限を増やさず、仕事の実行を優先する。8体の休憩投影は1回の新しいWORLD snapshotを共有し、在室不明・別活動中・期限切れ・読取失敗を休憩中にしない。 |
 

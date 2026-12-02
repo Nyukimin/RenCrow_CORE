@@ -72,6 +72,8 @@ func activityKindFor(source workSource, requested ActivityKind) ActivityKind {
 		return ActivityKindBoard
 	case workSourcePrivate:
 		return ActivityKindPrivate
+	case workSourceRoutine:
+		return ActivityKindRoutine
 	case workSourceIdle:
 		switch requested {
 		case ActivityKindGame, ActivityKindRoutine:
@@ -89,9 +91,10 @@ func activityKindFor(source workSource, requested ActivityKind) ActivityKind {
 type Source func(context.Context, string) (Work, bool, error)
 
 type Sources struct {
-	Board   Source
-	Private Source
-	Idle    Source
+	DueRoutine Source
+	Board      Source
+	Private    Source
+	Idle       Source
 	// IdleRequiresBoard blocks Idle unless Board is configured and successfully
 	// confirms no work. A nil Board is unavailable when this is true.
 	IdleRequiresBoard bool
@@ -183,6 +186,7 @@ const (
 	workSourceBoard
 	workSourcePrivate
 	workSourceIdle
+	workSourceRoutine
 )
 
 type waiter struct {
@@ -1251,6 +1255,17 @@ func (s *Scheduler) discover(ctx context.Context, actor string, allowIdle bool, 
 
 func (s *Scheduler) discoverTasks(ctx context.Context, actor string, boardOnly bool) (Work, workSource, bool, bool) {
 	boardAvailable := s.sources.Board != nil
+	tasksEmpty := true
+	if !boardOnly {
+		if work, found, err := s.ask(s.sources.DueRoutine, ctx, actor); err != nil {
+			// Due work is mandatory. Keep probing independent task queues, but do
+			// not treat the slot as idle-safe while its due state is unknown.
+			tasksEmpty = false
+			s.reportError(actor, "due-routine", err, ctx)
+		} else if found {
+			return work, workSourceRoutine, boardAvailable, false
+		}
+	}
 	if work, found, err := s.ask(s.sources.Board, ctx, actor); err != nil {
 		boardAvailable = false
 		s.reportError(actor, "board", err, ctx)
@@ -1267,7 +1282,7 @@ func (s *Scheduler) discoverTasks(ctx context.Context, actor string, boardOnly b
 	} else if found {
 		return work, workSourcePrivate, boardAvailable, false
 	}
-	return Work{}, workSourceNone, boardAvailable, ctx.Err() == nil
+	return Work{}, workSourceNone, boardAvailable, tasksEmpty && ctx.Err() == nil
 }
 
 func (s *Scheduler) ask(source Source, parent context.Context, actor string) (work Work, found bool, err error) {

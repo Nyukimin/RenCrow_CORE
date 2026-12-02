@@ -325,6 +325,84 @@ func TestAutonomousTasksNightGateAllowsOrdinaryTaskBehindGeneratedTask(t *testin
 	t.Fatal("night-gated generated item blocked an ordinary user Task")
 }
 
+func TestAutonomousQueuedTaskDoesNotPrecedeAssignedTask(t *testing.T) {
+	f := newAutonomousAcceptanceFixture(t, "assigned result", "generated plan result")
+	ctx := context.Background()
+	seed, found, err := f.service.idleSource(nil)(ctx, "aka")
+	if err != nil || !found {
+		t.Fatalf("discover autonomous plan seed: found=%t err=%v", found, err)
+	}
+	if err := seed.Run(ctx, make(chan struct{})); err != nil {
+		t.Fatalf("queue autonomous plan: %v", err)
+	}
+	moduleID, err := domaintask.AutonomousModuleID("aka")
+	if err != nil {
+		t.Fatal(err)
+	}
+	autonomousTasks, err := f.owner.List(ctx, domaintask.Filter{ModuleID: moduleID, Assignee: "aka", Status: domaintask.StatusQueued, Limit: 10})
+	if err != nil || len(autonomousTasks) != 1 || autonomousTasks[0].Autonomous == nil {
+		t.Fatalf("queued autonomous Tasks=%+v err=%v; want one generated Task", autonomousTasks, err)
+	}
+	assigned, err := f.owner.Create(ctx, domaintask.Task{
+		Title: "assigned user work", OwnerID: "ren", Assignee: "aka", Route: domaintask.RouteCHAT,
+		Priority: domaintask.PriorityLow,
+	}, domaintask.SharedRoleContext{UserIntent: "Complete the assigned work"})
+	if err != nil {
+		t.Fatalf("create assigned Task: %v", err)
+	}
+	if _, _, err := f.queue.InsertRunQueueItemIfAbsent(ctx, domainsuperagent.RunQueueItem{
+		QueueItemID: modulecore.NewQueueItemID(), TaskID: assigned.TaskID, RunStartReason: domaintask.RunStartReasonFirst,
+		Goal: domainsuperagent.RunQueueGoalPrivateFirstChat, Action: "chat", Status: "queued", Priority: 1,
+		IdempotencyKey: domainsuperagent.RunQueueIntentPrivateFirstChat, CreatedAt: assigned.CreatedAt,
+	}); err != nil {
+		t.Fatalf("queue assigned Task: %v", err)
+	}
+
+	var providerCalls atomic.Int32
+	secondProvider := make(chan error, 1)
+	f.worker.afterResponse = func() {
+		if providerCalls.Add(1) != 2 {
+			return
+		}
+		saved, err := f.owner.Get(ctx, assigned.TaskID)
+		if err == nil && saved.Status != domaintask.StatusSucceeded {
+			err = fmt.Errorf("assigned Task status at second provider call is %q", saved.Status)
+		}
+		secondProvider <- err
+	}
+	lifetime, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- f.deps.agentHeartbeat.Start(lifetime) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("heartbeat did not stop after cancellation")
+		}
+		waitCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if err := f.deps.agentHeartbeat.Wait(waitCtx); err != nil {
+			t.Error(err)
+		}
+	})
+	select {
+	case err := <-secondProvider:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("second private Task did not reach its provider")
+	}
+	saved, err := f.owner.Get(ctx, assigned.TaskID)
+	if err != nil || saved.Status != domaintask.StatusSucceeded {
+		t.Fatalf("assigned Task after generated work became eligible=%+v err=%v; want it completed first", saved, err)
+	}
+}
+
 func TestAutonomousTasksRecoverActiveRootOlderThanRecentHistory(t *testing.T) {
 	f := newAutonomousAcceptanceFixture(t)
 	ctx := context.Background()

@@ -36,9 +36,20 @@ const (
 type WorkClaimInput struct {
 	Kind          string
 	Assignee      string
+	WorkID        string
 	Limit         int
 	LeaseDuration time.Duration
 	Now           time.Time
+}
+
+// DelegatedWorkPeek contains the scheduling metadata needed to decide whether
+// delegated work should occupy a free slot. It omits the outbox's dedupe key,
+// source event ID, and session ID; private dispatch data remains lease-gated.
+type DelegatedWorkPeek struct {
+	WorkItem
+	// CreatedAt is the canonical source event's occurred_at timestamp.
+	CreatedAt      time.Time
+	FollowOnWorkID string
 }
 
 // LeasedWorkItem is a durable outbox item with its current fencing token.
@@ -118,10 +129,17 @@ func (s *SQLiteStore) ClaimWork(ctx context.Context, input WorkClaimInput) ([]Le
 	if input.Assignee != "" && (strings.TrimSpace(input.Assignee) == "" || strings.TrimSpace(input.Assignee) != input.Assignee) {
 		return nil, errors.New("work claim assignee must be non-empty and trimmed")
 	}
+	if input.WorkID != "" && (strings.TrimSpace(input.WorkID) == "" || strings.TrimSpace(input.WorkID) != input.WorkID) {
+		return nil, errors.New("work claim ID must be non-empty and trimmed")
+	}
+	if input.WorkID != "" && (input.Kind == "" || input.Assignee == "") {
+		return nil, errors.New("exact work claim requires kind and assignee filters")
+	}
 	if input.LeaseDuration <= 0 || input.LeaseDuration > maxWorkLeaseDuration {
 		return nil, fmt.Errorf("work lease duration must be positive and at most %s", maxWorkLeaseDuration)
 	}
 	now := normalizedNow(input.Now)
+	input.Now = now
 	leaseExpiry := now.Add(input.LeaseDuration)
 	nowText, expiryText := formatWorkTime(now), formatWorkTime(leaseExpiry)
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -139,90 +157,8 @@ func (s *SQLiteStore) ClaimWork(ctx context.Context, input WorkClaimInput) ([]Le
 		)`); err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `
-		WITH eligible_work AS (
-			SELECT w.work_id, w.dedupe_key, w.kind, w.source_event_id, w.session_id,
-			       w.priority, w.attempt, w.not_before, w.version,
-			       COALESCE(CASE
-			         WHEN w.kind='start_delegated_task' THEN (SELECT d.assignee FROM live_delegation d
-			           WHERE w.dedupe_key='delegation:' || d.delegation_id || ':' || d.revision || ':start_task'
-			             AND d.state='accepted'
-			             AND d.revision=(SELECT MAX(d2.revision) FROM live_delegation d2 WHERE d2.delegation_id=d.delegation_id))
-			         WHEN w.kind='dispatch_delegation' THEN (SELECT d.assignee FROM live_delegation d
-			           JOIN live_message_index m ON m.message_id=d.instruction_message_id
-			           WHERE m.event_id=w.source_event_id AND m.session_id=w.session_id
-			             AND d.state='dispatch_accepted'
-			             AND d.revision=(SELECT MAX(d2.revision) FROM live_delegation d2 WHERE d2.delegation_id=d.delegation_id))
-			         WHEN w.kind='execute_delegated_task' THEN (SELECT d.assignee FROM live_delegation d
-			           WHERE w.dedupe_key='delegation:' || d.delegation_id || ':' || d.revision || ':execute'
-			             AND d.state='accepted' AND d.work_task_id IS NOT NULL
-			             AND d.revision=(SELECT MAX(d2.revision) FROM live_delegation d2 WHERE d2.delegation_id=d.delegation_id))
-			         ELSE '' END, '') AS assignee
-			FROM live_work_outbox w
-			WHERE ((w.state='pending' AND (w.not_before='' OR julianday(w.not_before) <= julianday(?)))
-			    OR (w.state='leased' AND w.lease_expires_at IS NOT NULL AND julianday(w.lease_expires_at) <= julianday(?)))
-			  AND (? = '' OR w.kind = ?)
-			  AND w.kind <> 'board_publication'
-			  AND w.kind NOT LIKE 'taskmeeting.%'
-			  AND (w.kind <> 'conversation_projection' OR EXISTS (
-				SELECT 1 FROM live_conversation_projection_delivery p WHERE p.work_id=w.work_id
-			  ))
-			  AND (w.kind <> 'start_delegated_task' OR EXISTS (
-				SELECT 1 FROM live_delegation d
-				WHERE w.dedupe_key = 'delegation:' || d.delegation_id || ':' || d.revision || ':start_task'
-				  AND d.revision = (SELECT MAX(d2.revision) FROM live_delegation d2 WHERE d2.delegation_id=d.delegation_id)
-				  AND d.state='accepted' AND d.work_task_id IS NULL
-			  ))
-			  AND (w.kind <> 'dispatch_delegation' OR EXISTS (
-				SELECT 1 FROM live_delegation d
-				JOIN live_message_index m ON m.message_id=d.instruction_message_id
-				WHERE m.event_id=w.source_event_id AND d.revision=(SELECT MAX(d2.revision) FROM live_delegation d2 WHERE d2.delegation_id=d.delegation_id)
-				  AND d.state='dispatch_accepted'
-			  ))
-			  AND (w.kind <> 'execute_delegated_task' OR EXISTS (
-				SELECT 1 FROM live_delegation d
-				WHERE w.dedupe_key='delegation:' || d.delegation_id || ':' || d.revision || ':execute'
-				  AND d.revision=(SELECT MAX(d2.revision) FROM live_delegation d2 WHERE d2.delegation_id=d.delegation_id)
-				  AND d.state='accepted' AND d.work_task_id IS NOT NULL
-			  ))
-		)
-		SELECT work_id, dedupe_key, kind, source_event_id, session_id,
-		       priority, attempt, not_before, version, assignee
-		FROM eligible_work
-		WHERE (? = '' OR assignee = ?)
-		ORDER BY priority ASC, CASE WHEN not_before='' THEN 0 ELSE julianday(not_before) END ASC, work_id ASC
-		LIMIT ?`, nowText, nowText, input.Kind, input.Kind, input.Assignee, input.Assignee, input.Limit)
+	candidates, err := selectEligibleWork(ctx, tx, input)
 	if err != nil {
-		return nil, err
-	}
-	type candidate struct {
-		work     WorkItem
-		attempt  int
-		version  int64
-		assignee string
-	}
-	candidates := make([]candidate, 0, input.Limit)
-	for rows.Next() {
-		var row candidate
-		var eventID, sessionID, notBefore string
-		if err := rows.Scan(&row.work.WorkID, &row.work.DedupeKey, &row.work.Kind, &eventID, &sessionID,
-			&row.work.Priority, &row.attempt, &notBefore, &row.version, &row.assignee); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		row.work.SourceEventID, row.work.SessionID = modulecore.EventID(eventID), modulecore.SessionID(sessionID)
-		row.work.NotBefore, err = parseWorkTime(notBefore)
-		if err != nil {
-			rows.Close()
-			return nil, err
-		}
-		candidates = append(candidates, row)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	if err := rows.Close(); err != nil {
 		return nil, err
 	}
 	claimed := make([]LeasedWorkItem, 0, len(candidates))
@@ -253,6 +189,176 @@ func (s *SQLiteStore) ClaimWork(ctx context.Context, input WorkClaimInput) ([]Le
 		return nil, err
 	}
 	return claimed, nil
+}
+
+type workQueryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+type eligibleWorkCandidate struct {
+	work               WorkItem
+	attempt            int
+	version            int64
+	assignee           string
+	sourceOccurredAt   string
+	delegationID       modulecore.RequestID
+	delegationRevision int64
+}
+
+// selectEligibleWork is the shared read path for claiming and peeking at work.
+// Keep eligibility, actor resolution, and priority ordering in one query so a
+// peeked item can be claimed exactly without silently falling through.
+func selectEligibleWork(ctx context.Context, queryer workQueryer, input WorkClaimInput) ([]eligibleWorkCandidate, error) {
+	nowText := formatWorkTime(normalizedNow(input.Now))
+	rows, err := queryer.QueryContext(ctx, `
+		WITH eligible_work AS (
+			SELECT w.work_id, w.dedupe_key, w.kind, w.source_event_id, w.session_id,
+			       w.priority, w.attempt, w.not_before, w.version,
+			       COALESCE(CASE
+			         WHEN w.kind='start_delegated_task' THEN d.assignee
+			         WHEN w.kind='dispatch_delegation' THEN (SELECT d2.assignee FROM live_delegation d2
+			           JOIN live_message_index m ON m.message_id=d2.instruction_message_id
+			           WHERE m.event_id=w.source_event_id AND m.session_id=w.session_id
+			             AND d2.state='dispatch_accepted'
+			             AND d2.revision=(SELECT MAX(d3.revision) FROM live_delegation d3 WHERE d3.delegation_id=d2.delegation_id))
+			         WHEN w.kind='execute_delegated_task' THEN d.assignee
+			         ELSE '' END, '') AS assignee,
+			       COALESCE(source_event.occurred_at, '') AS source_occurred_at,
+			       COALESCE(d.delegation_id, '') AS delegation_id,
+			       COALESCE(d.revision, 0) AS delegation_revision
+			FROM live_work_outbox w
+			LEFT JOIN event_envelope source_event ON source_event.event_id=w.source_event_id
+			LEFT JOIN live_delegation d ON (
+			  (w.kind='start_delegated_task'
+			   AND w.dedupe_key='delegation:' || d.delegation_id || ':' || d.revision || ':start_task'
+			   AND d.state='accepted' AND d.work_task_id IS NULL
+			   AND d.revision=(SELECT MAX(d2.revision) FROM live_delegation d2 WHERE d2.delegation_id=d.delegation_id))
+			  OR
+			  (w.kind='execute_delegated_task'
+			   AND w.dedupe_key='delegation:' || d.delegation_id || ':' || d.revision || ':execute'
+			   AND d.state='accepted' AND d.work_task_id IS NOT NULL
+			   AND d.revision=(SELECT MAX(d2.revision) FROM live_delegation d2 WHERE d2.delegation_id=d.delegation_id))
+			)
+			WHERE ((w.state='pending' AND (w.not_before='' OR julianday(w.not_before) <= julianday(?)))
+			    OR (w.state='leased' AND w.lease_expires_at IS NOT NULL AND julianday(w.lease_expires_at) <= julianday(?)))
+			  AND (? = '' OR w.kind = ?)
+			  AND w.kind <> 'board_publication'
+			  AND w.kind NOT LIKE 'taskmeeting.%'
+			  AND (w.kind <> 'conversation_projection' OR EXISTS (
+				SELECT 1 FROM live_conversation_projection_delivery p WHERE p.work_id=w.work_id
+			  ))
+			  AND (w.kind <> 'start_delegated_task' OR EXISTS (
+				SELECT 1 FROM live_delegation d
+				WHERE w.dedupe_key = 'delegation:' || d.delegation_id || ':' || d.revision || ':start_task'
+				  AND d.revision = (SELECT MAX(d2.revision) FROM live_delegation d2 WHERE d2.delegation_id=d.delegation_id)
+				  AND d.state='accepted' AND d.work_task_id IS NULL
+			  ))
+			  AND (w.kind <> 'dispatch_delegation' OR EXISTS (
+				SELECT 1 FROM live_delegation d
+				JOIN live_message_index m ON m.message_id=d.instruction_message_id
+				WHERE m.event_id=w.source_event_id AND d.revision=(SELECT MAX(d2.revision) FROM live_delegation d2 WHERE d2.delegation_id=d.delegation_id)
+				  AND d.state='dispatch_accepted'
+			  ))
+			  AND (w.kind <> 'execute_delegated_task' OR EXISTS (
+				SELECT 1 FROM live_delegation d
+				WHERE w.dedupe_key='delegation:' || d.delegation_id || ':' || d.revision || ':execute'
+				  AND d.revision=(SELECT MAX(d2.revision) FROM live_delegation d2 WHERE d2.delegation_id=d.delegation_id)
+				  AND d.state='accepted' AND d.work_task_id IS NOT NULL
+			  ))
+		)
+		SELECT work_id, dedupe_key, kind, source_event_id, session_id,
+		       priority, attempt, not_before, version, assignee,
+		       source_occurred_at, delegation_id, delegation_revision
+		FROM eligible_work
+		WHERE (? = '' OR assignee = ?)
+		  AND (? = '' OR work_id = ?)
+		ORDER BY priority ASC, CASE WHEN not_before='' THEN 0 ELSE julianday(not_before) END ASC, work_id ASC
+		LIMIT ?`, nowText, nowText, input.Kind, input.Kind, input.Assignee, input.Assignee,
+		input.WorkID, input.WorkID, input.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	candidates := make([]eligibleWorkCandidate, 0, input.Limit)
+	for rows.Next() {
+		var row eligibleWorkCandidate
+		var eventID, sessionID, notBefore, delegationID string
+		if err := rows.Scan(&row.work.WorkID, &row.work.DedupeKey, &row.work.Kind, &eventID, &sessionID,
+			&row.work.Priority, &row.attempt, &notBefore, &row.version, &row.assignee,
+			&row.sourceOccurredAt, &delegationID, &row.delegationRevision); err != nil {
+			return nil, err
+		}
+		row.work.SourceEventID, row.work.SessionID = modulecore.EventID(eventID), modulecore.SessionID(sessionID)
+		row.work.NotBefore, err = parseWorkTime(notBefore)
+		if err != nil {
+			return nil, err
+		}
+		row.delegationID = modulecore.RequestID(delegationID)
+		candidates = append(candidates, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	return candidates, nil
+}
+
+// PeekDelegatedWork returns the highest-priority due start or execute work for
+// one actor without leasing, cleaning up, or otherwise mutating the outbox.
+func (s *SQLiteStore) PeekDelegatedWork(ctx context.Context, actor, kind string, now time.Time) (DelegatedWorkPeek, bool, error) {
+	if err := s.ensureOpen(); err != nil {
+		return DelegatedWorkPeek{}, false, err
+	}
+	if ctx == nil {
+		return DelegatedWorkPeek{}, false, errors.New("delegated work peek context is required")
+	}
+	if strings.TrimSpace(actor) == "" || strings.TrimSpace(actor) != actor {
+		return DelegatedWorkPeek{}, false, errors.New("delegated work peek actor must be non-empty and trimmed")
+	}
+	if kind != "start_delegated_task" && kind != "execute_delegated_task" {
+		return DelegatedWorkPeek{}, false, errors.New("delegated work peek kind must be a delegated start or execute kind")
+	}
+	readTx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return DelegatedWorkPeek{}, false, err
+	}
+	defer readTx.Rollback()
+	candidates, err := selectEligibleWork(ctx, readTx, WorkClaimInput{
+		Kind: kind, Assignee: actor, Limit: 1, Now: normalizedNow(now),
+	})
+	if err != nil {
+		return DelegatedWorkPeek{}, false, err
+	}
+	if len(candidates) == 0 {
+		return DelegatedWorkPeek{}, false, nil
+	}
+	candidate := candidates[0]
+	createdAt, err := parseWorkTime(candidate.sourceOccurredAt)
+	if err != nil {
+		return DelegatedWorkPeek{}, false, fmt.Errorf("parse delegated work source event time: %w", err)
+	}
+	if createdAt.IsZero() {
+		return DelegatedWorkPeek{}, false, errors.New("delegated work source event time is unavailable")
+	}
+	peek := DelegatedWorkPeek{
+		WorkItem: WorkItem{
+			WorkID: candidate.work.WorkID, Kind: candidate.work.Kind,
+			Priority: candidate.work.Priority, NotBefore: candidate.work.NotBefore,
+		},
+		CreatedAt: createdAt,
+	}
+	if kind == "start_delegated_task" {
+		if candidate.delegationID == "" || candidate.delegationRevision <= 0 {
+			return DelegatedWorkPeek{}, false, ErrDelegationWorkConflict
+		}
+		if err := candidate.delegationID.Validate(); err != nil {
+			return DelegatedWorkPeek{}, false, ErrDelegationWorkConflict
+		}
+		peek.FollowOnWorkID = delegationExecuteWorkID(candidate.delegationID, uint64(candidate.delegationRevision))
+	}
+	return peek, true, nil
 }
 
 // LoadDelegationDispatch re-reads private handoff data only while the supplied

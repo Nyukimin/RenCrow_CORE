@@ -74,6 +74,26 @@ func TestDelegatedTaskExecutorPersistsTextOnlyReportWithTrustedIdentity(t *testi
 	}
 }
 
+func TestDelegatedTaskExecutorExactClaimRejectsDifferentReturnedWorkBeforeWorker(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 10, 22, 12, 5, 0, 0, time.UTC)
+	manager, closeManager, taskID, source := newExecutionTask(t, t.TempDir())
+	defer closeManager()
+	store := newDelegatedExecutionStoreFake(source, taskID, now)
+	requestedWorkID := store.lease.WorkID
+	store.lease.WorkID = "wrong-execution-work"
+	worker := &privateWorkerFake{result: "must not run"}
+	executor := newTestDelegatedTaskExecutor(t, store, &executionTaskOwnerFake{Manager: manager}, worker, nil, now)
+
+	result, err := executor.StartWork(ctx, "shiro", requestedWorkID)
+	if err == nil || !result.Claimed || worker.calls != 0 || store.loadCount != 0 || store.retryCount != 1 {
+		t.Fatalf("StartWork()=(%+v,%v) worker_calls=%d loads=%d retries=%d, want mismatched lease rejected before worker", result, err, worker.calls, store.loadCount, store.retryCount)
+	}
+	if len(store.claimRequests) != 1 || store.claimRequests[0].Assignee != "shiro" || store.claimRequests[0].WorkID != requestedWorkID {
+		t.Fatalf("exact execution claim requests=%+v, want actor shiro and Work ID %q", store.claimRequests, requestedWorkID)
+	}
+}
+
 func TestDelegatedTaskExecutorRejectsMismatchedProductionMetadataBeforeMidoriWork(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 10, 22, 12, 1, 0, 0, time.UTC)
@@ -678,6 +698,7 @@ type delegatedExecutionStoreFake struct {
 	source           DelegatedTaskSource
 	taskID           modulecore.TaskID
 	claimCount       int
+	claimRequests    []DelegatedExecutionClaimRequest
 	loadCount        int
 	retryCount       int
 	retrySawCanceled bool
@@ -699,6 +720,7 @@ func (s *delegatedExecutionStoreFake) ClaimDelegatedExecutionWork(_ context.Cont
 	if request.Kind != ExecuteDelegatedTaskWorkKind || request.Limit != 1 || request.LeaseDuration <= 0 {
 		return nil, fmt.Errorf("unexpected delegated execution claim: %+v", request)
 	}
+	s.claimRequests = append(s.claimRequests, request)
 	s.claimCount++
 	s.lease.LeaseToken = fmt.Sprintf("execution-lease-%d", s.claimCount)
 	s.lease.Version = int64(s.claimCount)
