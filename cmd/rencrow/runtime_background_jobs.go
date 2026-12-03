@@ -459,23 +459,23 @@ func startDailyIntakeSweeper(rules knowledgememoryapp.DailyIntakeRuleStore, regi
 	}()
 }
 
-func startMovieCatalogBackfillJob(cfg *config.Config, reporter backgroundJobFailureReporter) bool {
+func startMovieCatalogBackfillJob(cfg *config.Config, reporter backgroundJobFailureReporter) *movieBackfillObservation {
 	if cfg == nil {
-		return false
+		return nil
 	}
 	if movieCatalogBackfillDisabled() {
 		log.Printf("[MovieCatalogBackfill] disabled by environment")
-		return false
+		return nil
 	}
 	dbPath := resolveMovieCatalogBackfillDBPath(cfg.Storage.Databases.MovieCatalog)
 	if dbPath == "" {
 		log.Printf("[MovieCatalogBackfill] skipped: movie catalog DB not found")
-		return false
+		return nil
 	}
 	crawlerURL := resolveMovieCatalogCrawlerBaseURL(cfg)
 	if crawlerURL == "" {
 		log.Printf("[MovieCatalogBackfill] skipped: movie_catalog.crawler_url is not configured")
-		return false
+		return nil
 	}
 	interval := movieCatalogBackfillDurationEnv("RENCROW_MOVIE_CATALOG_BACKFILL_INTERVAL_SEC", 5*time.Minute, time.Minute)
 	initialDelay := movieCatalogBackfillDurationEnv("RENCROW_MOVIE_CATALOG_BACKFILL_INITIAL_DELAY_SEC", 10*time.Second, 0)
@@ -492,11 +492,13 @@ func startMovieCatalogBackfillJob(cfg *config.Config, reporter backgroundJobFail
 		CrawlerDelay: crawlerDelay,
 		Crawler:      moviecatalogapp.NewHTTPCrawler(crawlerURL, timeout),
 	})
+	observed := &movieBackfillObservation{}
 	go func() {
 		for result := range job.Start(context.Background()) {
 			if result.Status == "idle" {
 				continue
 			}
+			observed.record(result.Status, time.Now().UTC())
 			moviecatalogapp.LogBackfillResult("[MovieCatalogBackfill]", result)
 			if result.Status == "error" {
 				detail := fmt.Sprintf("kind=%s id=%s title=%q url=%s", result.Target.Kind, result.Target.ID, result.Target.Title, result.Target.URL)
@@ -510,7 +512,7 @@ func startMovieCatalogBackfillJob(cfg *config.Config, reporter backgroundJobFail
 	}()
 	log.Printf("[MovieCatalogBackfill] enabled: db=%s interval=%s initial_delay=%s timeout=%s max_pages=%d crawler_delay=%s",
 		dbPath, interval, initialDelay, timeout, maxPages, crawlerDelay)
-	return true
+	return observed
 }
 
 func resolveMovieCatalogCrawlerBaseURL(cfg *config.Config) string {

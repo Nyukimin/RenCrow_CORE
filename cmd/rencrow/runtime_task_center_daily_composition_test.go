@@ -49,7 +49,7 @@ func assertRuntimeTaskCenterDailyComposition(t *testing.T, cfg *config.Config) {
 	registerRuntimeRevenueDailySource(deps, cfg)
 	registerRuntimeDailyIntakeSource(deps, cfg, nil)
 	registerRuntimeDailyNewsBriefSource(deps, nil)
-	registerRuntimeMovieCatalogBackfillDailySource(deps, cfg, false)
+	registerRuntimeMovieCatalogBackfillDailySource(deps, cfg, nil)
 	registerRuntimeIdleChatDailySource(deps, cfg)
 	registerRuntimeMemoryDailySource(deps, cfg, nil, memoryLifecycleJobConfig{Interval: 24 * time.Hour})
 	registerRuntimeArchiveParquetDailySource(deps)

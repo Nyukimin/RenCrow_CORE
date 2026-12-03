@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"regexp"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/config"
@@ -65,8 +68,157 @@ func registerRuntimeHeartbeatDailySource(deps *Dependencies, cfg *config.Config,
 			heartbeatEconomicDiscoveryObservation(cfg, deps, serviceReady, parentInterval),
 			heartbeatWorkspaceFileObservation(cfg != nil, heartbeatEnabled, serviceReady, parentInterval),
 		)
+		if reader, ok := deps.canonicalEventStore.(interface {
+			ListByComponentEventTypes(context.Context, string, []string, int) ([]modulecore.EventEnvelope, error)
+		}); ok {
+			eventTypes := []string{"heartbeat.ok", "heartbeat.error", "heartbeat.skip", "heartbeat.x_bookmarks.started", "heartbeat.x_bookmarks.completed", "heartbeat.x_bookmarks.error", "heartbeat.x_bookmarks.deferred", "heartbeat.x_bookmarks.skipped_running", "heartbeat.gmail.started", "heartbeat.gmail.completed", "heartbeat.gmail.error", "heartbeat.gmail.deferred", "heartbeat.gmail.diary_backfill.started", "heartbeat.gmail.diary_backfill.completed", "heartbeat.gmail.diary_backfill.error", "heartbeat.gmail.diary_backfill.deferred", "heartbeat.gmail.diary_backfill.partial", "atlas.maturation.completed", "atlas.maturation.error"}
+			if events, err := reader.ListByComponentEventTypes(ctx, "orchestrator", eventTypes, 32); err == nil {
+				observations = projectHeartbeatDailyEvents(observations, events)
+			}
+		}
 		return taskcenter.DailySourceSnapshot{ObservedAt: now, Observations: observations, Issues: []taskcenter.DailyIssue{}}, nil
 	}))
+}
+
+// projectHeartbeatDailyEvents joins the read-only daily projection with the
+// canonical heartbeat event log. Event history is authoritative for observed
+// outcomes; an absent or unreadable history remains unknown in the caller.
+func projectHeartbeatDailyEvents(observations []taskcenter.DailyObservation, events []modulecore.EventEnvelope) []taskcenter.DailyObservation {
+	type eventRecord struct {
+		event   modulecore.EventEnvelope
+		kind    taskcenter.DailyOutcome
+		state   taskcenter.DailyOccurrenceState
+		reason  string
+		success *modulecore.EventEnvelope
+	}
+	latest := make(map[string]eventRecord)
+	for _, event := range events {
+		definitionID, outcome, state, reason, ok := heartbeatDailyEventOutcome(event)
+		if !ok || event.ComponentID != "orchestrator" {
+			continue
+		}
+		candidate := eventRecord{event: event, kind: outcome, state: state, reason: reason}
+		previous, exists := latest[definitionID]
+		if !exists || heartbeatDailyEventAfter(candidate.event, previous.event) {
+			candidate.success = previous.success
+			latest[definitionID] = candidate
+			previous = candidate
+		}
+		if outcome == taskcenter.DailyOutcomeSuccess && (previous.success == nil || heartbeatDailyEventAfter(event, *previous.success)) {
+			stored := event
+			previous.success = &stored
+			latest[definitionID] = previous
+		}
+	}
+	for index := range observations {
+		observation, ok := latest[observations[index].DefinitionID]
+		if !ok {
+			continue
+		}
+		observations[index] = projectHeartbeatDailyEvent(observations[index], observation.event, observation.kind, observation.state, observation.reason, heartbeatDailyOwnerRef(observations[index].DefinitionID), observation.success)
+	}
+	return observations
+}
+
+func heartbeatDailyOwnerRef(definitionID string) string {
+	switch definitionID {
+	case heartbeatGmailDefinitionID:
+		return "heartbeat.gmail"
+	case heartbeatXBookmarksDefinitionID:
+		return "heartbeat.x_bookmarks"
+	case heartbeatAtlasDefinitionID:
+		return "atlas.heartbeat_maturation"
+	case heartbeatBacklogDefinitionID:
+		return "backlog.heartbeat_intake"
+	default:
+		return "application.heartbeat.HeartbeatService"
+	}
+}
+
+func heartbeatDailyEventOutcome(event modulecore.EventEnvelope) (string, taskcenter.DailyOutcome, taskcenter.DailyOccurrenceState, string, bool) {
+	eventType := event.EventType
+	definitions := map[string]string{
+		"heartbeat.ok": heartbeatCoreDefinitionID, "heartbeat.error": heartbeatCoreDefinitionID, "heartbeat.skip": heartbeatCoreDefinitionID,
+		"heartbeat.x_bookmarks.started": heartbeatXBookmarksDefinitionID, "heartbeat.x_bookmarks.completed": heartbeatXBookmarksDefinitionID, "heartbeat.x_bookmarks.error": heartbeatXBookmarksDefinitionID, "heartbeat.x_bookmarks.deferred": heartbeatXBookmarksDefinitionID, "heartbeat.x_bookmarks.skipped_running": heartbeatXBookmarksDefinitionID,
+		"heartbeat.gmail.started": heartbeatGmailDefinitionID, "heartbeat.gmail.completed": heartbeatGmailDefinitionID, "heartbeat.gmail.error": heartbeatGmailDefinitionID, "heartbeat.gmail.deferred": heartbeatGmailDefinitionID,
+		"heartbeat.gmail.diary_backfill.started": heartbeatGmailDefinitionID, "heartbeat.gmail.diary_backfill.completed": heartbeatGmailDefinitionID, "heartbeat.gmail.diary_backfill.error": heartbeatGmailDefinitionID, "heartbeat.gmail.diary_backfill.deferred": heartbeatGmailDefinitionID, "heartbeat.gmail.diary_backfill.partial": heartbeatGmailDefinitionID,
+		"atlas.maturation.completed": heartbeatAtlasDefinitionID, "atlas.maturation.error": heartbeatAtlasDefinitionID,
+	}
+	definitionID, ok := definitions[eventType]
+	if !ok {
+		return "", "", "", "", false
+	}
+	switch {
+	case eventType == "heartbeat.skip":
+		return definitionID, taskcenter.DailyOutcomeMissed, taskcenter.DailyOccurrenceMissed, "", true
+	case eventType == "heartbeat.ok":
+		return definitionID, taskcenter.DailyOutcomeSuccess, taskcenter.DailyOccurrenceSucceeded, "", true
+	case strings.HasSuffix(eventType, ".completed"):
+		if heartbeatDailyEventCount(event, "blocked") > 0 {
+			return definitionID, taskcenter.DailyOutcomePartial, taskcenter.DailyOccurrencePartial, "", true
+		}
+		if heartbeatDailyEventCount(event, "failed") > 0 {
+			return definitionID, taskcenter.DailyOutcomeFailure, taskcenter.DailyOccurrenceFailed, "owner_reported_failure", true
+		}
+		return definitionID, taskcenter.DailyOutcomeSuccess, taskcenter.DailyOccurrenceSucceeded, "", true
+	case strings.HasSuffix(eventType, ".error"):
+		return definitionID, taskcenter.DailyOutcomeFailure, taskcenter.DailyOccurrenceFailed, "owner_reported_failure", true
+	case strings.HasSuffix(eventType, ".partial"):
+		return definitionID, taskcenter.DailyOutcomePartial, taskcenter.DailyOccurrencePartial, "owner_reported_partial", true
+	case strings.HasSuffix(eventType, ".started"), strings.HasSuffix(eventType, ".skipped_running"):
+		return definitionID, taskcenter.DailyOutcomeRunning, taskcenter.DailyOccurrenceRunning, "", true
+	default:
+		// Deferred means no execution outcome was produced. Preserve unknown;
+		// never report capacity deferral as success or failure.
+		return definitionID, taskcenter.DailyOutcomeUnknown, taskcenter.DailyOccurrenceUnknown, "execution_deferred", true
+	}
+}
+
+var heartbeatDailyEventCountPattern = regexp.MustCompile(`(?:^|\s)(failed|blocked)=([0-9]+)(?:\s|$)`)
+
+func heartbeatDailyEventCount(event modulecore.EventEnvelope, key string) int {
+	content, _ := event.Payload["content"].(string)
+	for _, match := range heartbeatDailyEventCountPattern.FindAllStringSubmatch(content, -1) {
+		if match[1] == key {
+			value, _ := strconv.Atoi(match[2])
+			return value
+		}
+	}
+	return 0
+}
+
+func heartbeatDailyEventAfter(candidate, previous modulecore.EventEnvelope) bool {
+	if candidate.OccurredAt.Equal(previous.OccurredAt) {
+		return candidate.EventSeq > previous.EventSeq
+	}
+	return candidate.OccurredAt.After(previous.OccurredAt)
+}
+
+func projectHeartbeatDailyEvent(observation taskcenter.DailyObservation, event modulecore.EventEnvelope, outcome taskcenter.DailyOutcome, occurrenceState taskcenter.DailyOccurrenceState, reason, ownerRef string, success *modulecore.EventEnvelope) taskcenter.DailyObservation {
+	at := event.OccurredAt.UTC()
+	ref := runtimeDailyResourceRef(heartbeatDailySourceID, ownerRef, "event", string(event.EventID), "", tool.DataScopePublic, event.EventType)
+	knownAt := runtimeDailyKnown(at, "heartbeat.event.occurred_at")
+	knownOutcome := runtimeDailyKnown(outcome, "heartbeat.event.outcome")
+	if outcome == taskcenter.DailyOutcomeUnknown && reason != "" {
+		knownOutcome = runtimeDailyUnknown[taskcenter.DailyOutcome]("heartbeat.event.outcome", reason)
+	}
+	observation.Observed = runtimeDailyAxis(taskcenter.DailyObservedAvailable, "heartbeat.event_log", "")
+	observation.NativeRefs = []taskcenter.DailyResourceRef{ref}
+	observation.NativeRefCount = runtimeDailyKnown(1, "heartbeat.event_log")
+	observation.LatestEvidence = taskcenter.DailyEvidence{State: taskcenter.DailyValueKnown, LastAttemptAt: knownAt, LastSuccessAt: runtimeDailyUnknown[time.Time]("heartbeat.event_log", "no_recent_success_event"), LastResult: knownOutcome, Refs: []taskcenter.DailyResourceRef{ref}}
+	if outcome == taskcenter.DailyOutcomeSuccess {
+		observation.LatestEvidence.LastSuccessAt = knownAt
+	} else if success != nil {
+		successAt := success.OccurredAt.UTC()
+		observation.LatestEvidence.LastSuccessAt = runtimeDailyKnown(successAt, "heartbeat.event.success_occurred_at")
+	}
+	occurrence := taskcenter.DailyOccurrence{OccurrenceID: string(event.EventID), State: occurrenceState, NextRunAt: runtimeDailyUnknown[time.Time]("heartbeat.event_log", "next_heartbeat_tick_not_exposed"), LastAttemptAt: knownAt, LastSuccessAt: runtimeDailyNone[time.Time]("heartbeat.event_log", "no_success_event"), Result: knownOutcome, NativeRefs: []taskcenter.DailyResourceRef{ref}}
+	if outcome == taskcenter.DailyOutcomeSuccess {
+		occurrence.LastSuccessAt = knownAt
+	}
+	observation.Occurrences = []taskcenter.DailyOccurrence{occurrence}
+	observation.OccurrenceCount = runtimeDailyKnown(1, "heartbeat.event_log")
+	return observation
 }
 
 func heartbeatDailyDefinition(definitionID, kindID, label, ownerRef, resourceType, reference string) taskcenter.DailyDefinitionDescriptor {

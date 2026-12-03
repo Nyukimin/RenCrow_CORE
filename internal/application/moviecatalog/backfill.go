@@ -157,7 +157,7 @@ func (s *BackfillService) RunOnce(ctx context.Context) (BackfillResult, error) {
 	if err := os.MkdirAll(filepath.Dir(s.dbPath), 0o755); err != nil {
 		return BackfillResult{Status: "error", Target: target}, err
 	}
-	result := BackfillResult{Status: "fetched", Target: target}
+	result := BackfillResult{Status: "error", Target: target}
 	crawlResult, err := s.crawler.Crawl(ctx, CrawlerRequest{
 		RequestID:   strings.TrimSpace(target.Kind + ":" + target.ID),
 		Kind:        target.Kind,
@@ -186,6 +186,7 @@ func (s *BackfillService) RunOnce(ctx context.Context) (BackfillResult, error) {
 	result.ImportedMovies = imported.Movies
 	result.ImportedPeople = imported.People
 	result.ImportedEdges = imported.Edges
+	result.Status = "fetched"
 	result.Output = joinImportOutput(result.Output, imported)
 	return result, nil
 }

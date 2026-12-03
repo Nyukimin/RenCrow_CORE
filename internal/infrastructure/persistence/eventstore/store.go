@@ -675,6 +675,50 @@ func (s *SQLiteStore) ListByComponent(ctx context.Context, componentID string, l
 	return events, nil
 }
 
+// ListByComponentEventTypes returns the newest canonical events matching the
+// supplied closed event-type set. It lets read-only projections avoid losing
+// sparse owner events behind unrelated high-volume orchestrator traffic.
+func (s *SQLiteStore) ListByComponentEventTypes(ctx context.Context, componentID string, eventTypes []string, limit int) ([]modulecore.EventEnvelope, error) {
+	if err := s.ensureOpen(); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(componentID) == "" || len(eventTypes) == 0 {
+		return nil, fmt.Errorf("component and event types are required")
+	}
+	for _, eventType := range eventTypes {
+		if strings.TrimSpace(eventType) == "" {
+			return nil, fmt.Errorf("event type is required")
+		}
+	}
+	events := make([]modulecore.EventEnvelope, 0)
+	for _, eventType := range eventTypes {
+		rows, err := s.db.QueryContext(ctx, `SELECT event_id,event_seq,trace_id,schema_version,event_type,component_id,occurred_at,envelope_json FROM event_envelope WHERE component_id = ? AND event_type = ? ORDER BY event_seq DESC LIMIT ?`, componentID, eventType, boundedLimit(limit))
+		if err != nil {
+			return nil, err
+		}
+		var storedEventID, traceID, schemaVersion, storedType, storedComponentID, occurredAt, payload string
+		var eventSeq int64
+		for rows.Next() {
+			if err := rows.Scan(&storedEventID, &eventSeq, &traceID, &schemaVersion, &storedType, &storedComponentID, &occurredAt, &payload); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			event, err := decodeStoredEnvelope(storedEventID, eventSeq, traceID, schemaVersion, storedType, storedComponentID, occurredAt, payload)
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
+			events = append(events, event)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	return events, nil
+}
+
 // ListByTraceID returns the exact canonical envelopes for one trace in
 // deterministic event-sequence order. The caller supplies the hard bound;
 // the query deliberately reads one additional row so an over-bound trace is
@@ -826,6 +870,7 @@ func (s *SQLiteStore) migrate() error {
 			FOREIGN KEY (event_id) REFERENCES event_envelope(event_id) ON UPDATE RESTRICT ON DELETE RESTRICT,
 			FOREIGN KEY (dependency_event_id) REFERENCES event_envelope(event_id) ON UPDATE RESTRICT ON DELETE RESTRICT
 		)`,
+		`CREATE INDEX IF NOT EXISTS event_envelope_component_type_seq_idx ON event_envelope (component_id, event_type, event_seq)`,
 		`CREATE INDEX IF NOT EXISTS event_envelope_component_idx
 			ON event_envelope (component_id, event_seq)`,
 		`CREATE INDEX IF NOT EXISTS event_envelope_trace_idx

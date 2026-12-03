@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/config"
@@ -15,10 +16,43 @@ const (
 	movieBackfillDailyDefinitionID = "movie_catalog.backfill"
 )
 
-// registerRuntimeMovieCatalogBackfillDailySource snapshots the state returned
-// by the existing startup gate and projects configured cadence only. It does
-// not query, start, retry, or collect catalog work.
-func registerRuntimeMovieCatalogBackfillDailySource(deps *Dependencies, cfg *config.Config, started bool) {
+// Only the worker that finishes a non-idle attempt writes this observation.
+type movieBackfillObservation struct {
+	mu                       sync.RWMutex
+	lastAttempt, lastSuccess time.Time
+	result                   taskcenter.DailyOutcome
+}
+
+func (o *movieBackfillObservation) record(status string, at time.Time) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.lastAttempt = at
+	o.result = taskcenter.DailyOutcomeFailure
+	if status == "fetched" {
+		o.result = taskcenter.DailyOutcomeSuccess
+		o.lastSuccess = at
+	}
+}
+
+func (o *movieBackfillObservation) evidence(source string) taskcenter.DailyEvidence {
+	e := runtimeDailyUnknownEvidence(source, "no_durable_run_receipt")
+	if o == nil {
+		return e
+	}
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	if !o.lastAttempt.IsZero() {
+		e.State = taskcenter.DailyValueKnown
+		e.LastAttemptAt = runtimeDailyKnown(o.lastAttempt, source)
+		e.LastResult = runtimeDailyKnown(o.result, source)
+	}
+	if !o.lastSuccess.IsZero() {
+		e.LastSuccessAt = runtimeDailyKnown(o.lastSuccess, source)
+	}
+	return e
+}
+
+func registerRuntimeMovieCatalogBackfillDailySource(deps *Dependencies, cfg *config.Config, worker *movieBackfillObservation) {
 	if deps == nil {
 		return
 	}
@@ -57,7 +91,7 @@ func registerRuntimeMovieCatalogBackfillDailySource(deps *Dependencies, cfg *con
 				effectiveAxis = runtimeDailyAxis(taskcenter.DailyEffectiveDisabled, sourceRef, "environment_disabled")
 			} else if prerequisites {
 				configuredAxis = runtimeDailyAxis(taskcenter.DailyConfiguredConfigured, sourceRef, "")
-				if started {
+				if worker != nil {
 					effectiveAxis = runtimeDailyAxis(taskcenter.DailyEffectiveEnabled, sourceRef, "")
 				} else {
 					effectiveAxis = runtimeDailyAxis(taskcenter.DailyEffectiveUnavailable, sourceRef, "startup_gate_not_satisfied")
@@ -91,10 +125,13 @@ func registerRuntimeMovieCatalogBackfillDailySource(deps *Dependencies, cfg *con
 			TargetCount:     runtimeDailyUnknown[int](sourceRef, "backfill_target_count_not_exposed"),
 			NativeRefs:      []taskcenter.DailyResourceRef{},
 			NativeRefCount:  runtimeDailyUnknown[int](sourceRef, "no_native_run_receipt"),
-			LatestEvidence:  runtimeDailyUnknownEvidence(sourceRef, "no_durable_run_receipt"),
+			LatestEvidence:  worker.evidence(sourceRef),
 			Occurrences:     []taskcenter.DailyOccurrence{},
 			OccurrenceCount: runtimeDailyUnknown[int](sourceRef, "no_durable_run_receipt"),
 			Issues:          []taskcenter.DailyIssue{},
+		}
+		if observation.LatestEvidence.State == taskcenter.DailyValueKnown {
+			observation.Observed = runtimeDailyAxis(taskcenter.DailyObservedAvailable, sourceRef, "")
 		}
 		return taskcenter.DailySourceSnapshot{ObservedAt: now, Observations: []taskcenter.DailyObservation{observation}, Issues: []taskcenter.DailyIssue{}}, nil
 	}))
