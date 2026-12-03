@@ -680,7 +680,7 @@ func (r *agentRoutineRuntime) deferredRoutineActivityWork(ctx context.Context, a
 				InterruptPolicy: domaintask.InterruptSilent, ReadOnly: true, Timing: &timing}
 			activity := activityMetadataForActor(decision.DeferredActivity, label, phase, true, actorID, "")
 			_, err = r.tasks.CompleteAndTransitionCurrentActivity(runCtx, actorID, expected.Task.TaskID, expected.Participant.Revision,
-				domaintask.StatusSucceeded, reason, draft, activity)
+				domaintask.StatusCancelled, reason, draft, activity)
 			return err
 		},
 	}, true, nil

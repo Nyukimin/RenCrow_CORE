@@ -856,6 +856,10 @@ func (r *agentRoutineRuntime) transitionPassiveActivity(
 		InterruptPolicy: domaintask.InterruptSilent, ReadOnly: true, Timing: &timing,
 	}
 	activity := activityMetadataForActor(kind, label, phase, true, actorID, "")
+	if isPassiveLocalReadingActivity(snapshot.Task) {
+		terminalStatus = domaintask.StatusCancelled
+		summary = "unstarted reading replaced by " + label
+	}
 	if snapshot.Task.Activity.Passive {
 		return r.tasks.CompleteAndTransitionCurrentActivity(ctx, actorID, snapshot.Task.TaskID, snapshot.Participant.Revision,
 			terminalStatus, summary, draft, activity)

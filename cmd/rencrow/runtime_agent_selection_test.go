@@ -102,8 +102,16 @@ func TestRoutineSelectionPreservesCurrentActivityDuringDeferredActivity(t *testi
 			if err != nil || !reflect.DeepEqual(before, discovered) {
 				t.Fatalf("discovery changed durable intent: err=%v", err)
 			}
+			initial, err := tasks.SnapshotCurrentActivities(ctx, []string{"mio"})
+			if err != nil {
+				t.Fatal(err)
+			}
 			if err := work.Run(ctx, make(chan struct{})); err != nil {
 				t.Fatal(err)
+			}
+			replaced, err := tasks.Get(ctx, initial["mio"].Task.TaskID)
+			if err != nil || replaced.Status != domaintask.StatusCancelled {
+				t.Fatalf("unstarted reading before deferred rest: status=%s err=%v", replaced.Status, err)
 			}
 			current, err := tasks.SnapshotCurrentActivities(ctx, []string{"mio"})
 			if err != nil {
@@ -202,6 +210,10 @@ func TestRoutineSelectionPreservesCurrentActivityDuringDeferredActivity(t *testi
 				afterRelax, err := tasks.SnapshotCurrentActivities(ctx, []string{"mio"})
 				if err != nil {
 					t.Fatal(err)
+				}
+				readings, err := tasks.List(ctx, domaintask.Filter{Assignee: "mio", ModuleID: successor.Task.ModuleID, Status: domaintask.StatusSucceeded})
+				if err != nil || len(readings) != 0 {
+					t.Fatalf("quiet time recorded %d successful readings without a reading Run: %v", len(readings), err)
 				}
 				rest := afterRelax["mio"]
 				if rest.Task.TaskID == task.TaskID || rest.Task.Activity == nil || rest.Task.Activity.Kind != domaintask.ActivityKindRest ||
