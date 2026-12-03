@@ -6,6 +6,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/config"
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/modulebridge"
@@ -477,6 +478,18 @@ func configureAgentHeartbeatScheduler(cfg *config.Config, deps *Dependencies, ro
 		idleSource = nil
 		if deps.agentRoutine != nil {
 			idleSource = deps.agentRoutine.idleSource(daytimeIdle)
+		}
+	} else if deps.taskManager != nil {
+		// Local texts and named workers are available independently of WORLD
+		// routines. Keep games and other optional work ahead of this fallback.
+		reader := &agentRoutineRuntime{tasks: deps.taskManager, workers: cloneRoutineWorkers(routineWorkers), now: time.Now}
+		idleSource = func(ctx context.Context, actor string) (agentheartbeat.Work, bool, error) {
+			if daytimeIdle != nil {
+				if work, found, err := daytimeIdle(ctx, actor); found || err != nil {
+					return work, found, err
+				}
+			}
+			return reader.localReadingActivityWork(ctx, actor, reader.now())
 		}
 	}
 	var dueRoutineSource agentheartbeat.Source

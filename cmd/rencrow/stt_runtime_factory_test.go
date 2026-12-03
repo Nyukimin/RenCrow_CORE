@@ -154,7 +154,7 @@ func TestBuildSTTRuntimeRelaysAnUtteranceThroughTheRenCrowSTTStream(t *testing.T
 	}
 	tasks, err := owners.tasks.List(context.Background(), domaintask.Filter{Limit: 100})
 	if err != nil || len(tasks) != 2 {
-		t.Fatalf("Tasks=%+v err=%v: want utterance execution plus one Evaluating successor", tasks, err)
+		t.Fatalf("Tasks=%+v err=%v: want utterance execution plus one activity successor", tasks, err)
 	}
 	var successor domaintask.Task
 	for _, candidate := range tasks {
@@ -162,10 +162,10 @@ func TestBuildSTTRuntimeRelaysAnUtteranceThroughTheRenCrowSTTStream(t *testing.T
 			successor = candidate
 		}
 	}
-	if successor.TaskID == "" || successor.Status != domaintask.StatusRunning || successor.Activity == nil ||
-		successor.Activity.Kind != domaintask.ActivityKindEvaluating || !successor.Activity.Passive {
-		t.Fatalf("Tasks=%+v: want one passive Evaluating successor to the exact utterance Task", tasks)
+	if successor.TaskID == "" || successor.Status != domaintask.StatusRunning || successor.Activity == nil {
+		t.Fatalf("Tasks=%+v: want one running activity successor to the exact utterance Task", tasks)
 	}
+	assertLocalReadingCurrentActivity(t, successor, "mio")
 	runs, err := owners.tasks.ListRuns(context.Background(), domaintask.RunFilter{})
 	if err != nil || len(runs) != 1 || runs[0].TaskID != utteranceTask.TaskID || runs[0].RunID != recorded[0].RunID || !domaintask.IsRunTerminal(runs[0].Status) {
 		t.Fatalf("Runs=%+v err=%v: want exactly the terminal utterance Run", runs, err)
@@ -175,7 +175,7 @@ func TestBuildSTTRuntimeRelaysAnUtteranceThroughTheRenCrowSTTStream(t *testing.T
 	}
 	current, err := owners.tasks.SnapshotCurrentActivities(context.Background(), []string{"mio"})
 	if err != nil || current["mio"].Task.TaskID != successor.TaskID {
-		t.Fatalf("current Mio activity=%+v err=%v, want Evaluating successor", current, err)
+		t.Fatalf("current Mio activity=%+v err=%v, want reading successor", current, err)
 	}
 	// A transport receipt needs a Run and an Action bound before the request, and
 	// nothing precedes an utterance; the Action carries the correlation instead.

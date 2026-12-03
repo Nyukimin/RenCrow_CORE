@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -12,10 +15,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/config"
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/viewer"
+	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/worldread"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/agentheartbeat"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/agentroutine"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/taskmanager"
+	"github.com/Nyukimin/RenCrow_CORE/internal/domain/conversation"
 	domaintask "github.com/Nyukimin/RenCrow_CORE/internal/domain/task"
 	taskpersistence "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/task"
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
@@ -67,9 +73,10 @@ func TestStartupRecoversPendingRoutineAfterTerminalTask(t *testing.T) {
 		t.Fatalf("startup should recover around a terminal checkpoint Task: %v", err)
 	}
 	current, err := owner.SnapshotCurrentActivities(ctx, []string{"mio"})
-	if err != nil || current["mio"].Task.Activity == nil || current["mio"].Task.Activity.Kind != domaintask.ActivityKindEvaluating {
-		t.Fatalf("current after startup=%+v err=%v; want evaluator while scheduler cleans the checkpoint", current["mio"], err)
+	if err != nil {
+		t.Fatalf("current after startup=%+v err=%v", current["mio"], err)
 	}
+	assertLocalReadingCurrentActivity(t, current["mio"].Task, "mio")
 	stored, err := routineStore.Load(ctx, "mio")
 	if err != nil || stored.Pending == nil || stored.Pending.ID != state.Pending.ID {
 		t.Fatalf("startup changed pending checkpoint=%+v err=%v", stored.Pending, err)
@@ -108,11 +115,252 @@ func TestCurrentActivityBootstrapCreatesOneCanonicalTaskPerActor(t *testing.T) {
 	}
 	for _, actorID := range agentHeartbeatActorIDs {
 		snapshot := snapshots[actorID]
-		if snapshot.Task.TaskID == "" || snapshot.Task.Activity == nil || snapshot.Task.Activity.Kind != domaintask.ActivityKindEvaluating ||
+		if snapshot.Task.TaskID == "" || snapshot.Task.Activity == nil || snapshot.Task.Activity.Kind != domaintask.ActivityKindHobby ||
 			!snapshot.Participant.IsCurrent || snapshot.Participant.ActorID != actorID || snapshot.Participant.Revision == 0 {
-			t.Errorf("current activity for %s = %+v, want one current evaluating Task", actorID, snapshot)
+			t.Errorf("current activity for %s = %+v, want one current assigned activity", actorID, snapshot)
+			continue
+		}
+		assertLocalReadingCurrentActivity(t, snapshot.Task, actorID)
+	}
+}
+
+func TestStartupMigratesLegacyEvaluatingActivitiesForAllActors(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	store, err := taskpersistence.NewJSONLStoreWithOptions(root, taskpersistence.OpenOptions{Index: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeOpen := true
+	t.Cleanup(func() {
+		if storeOpen {
+			if err := store.Close(); err != nil {
+				t.Errorf("close legacy activity store: %v", err)
+			}
+		}
+	})
+	owner := taskmanager.New(store, taskmanager.DefaultParallelLimits())
+	legacyIDs := make(map[string]modulecore.TaskID, len(agentHeartbeatActorIDs))
+	for _, actorID := range agentHeartbeatActorIDs {
+		taskID := modulecore.NewTaskID()
+		legacyIDs[actorID] = taskID
+		_, err := owner.CreateCurrentActivity(ctx, domaintask.Task{
+			TaskID: taskID, Title: "Agent activity: evaluating", ModuleID: agentActivityModuleID,
+			OwnerID: "mio", Assignee: actorID, Route: domaintask.RouteCHAT,
+		}, activityMetadataForActor(domaintask.ActivityKindEvaluating, "Evaluating", "waiting", true, actorID, ""))
+		if err != nil {
+			t.Fatalf("seed legacy evaluating activity for %s: %v", actorID, err)
 		}
 	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("persist legacy activities before restart: %v", err)
+	}
+	storeOpen = false
+	store, err = taskpersistence.NewJSONLStoreWithOptions(root, taskpersistence.OpenOptions{Index: true})
+	if err != nil {
+		t.Fatalf("reopen legacy activity store: %v", err)
+	}
+	storeOpen = true
+	owner = taskmanager.New(store, taskmanager.DefaultParallelLimits())
+	if err := initializeAgentCurrentActivities(ctx, owner, "mio", nil, nil); err != nil {
+		t.Fatalf("migrate legacy activities after restart: %v", err)
+	}
+	current, err := owner.SnapshotCurrentActivities(ctx, agentHeartbeatActorIDs)
+	if err != nil {
+		t.Fatalf("read migrated activities: %v", err)
+	}
+	if len(current) != len(agentHeartbeatActorIDs) {
+		t.Fatalf("migrated activity count=%d, want %d", len(current), len(agentHeartbeatActorIDs))
+	}
+	for _, actorID := range agentHeartbeatActorIDs {
+		snapshot := current[actorID]
+		if snapshot.Task.TaskID == legacyIDs[actorID] {
+			t.Errorf("actor %s retained legacy evaluating Task %s after restart", actorID, snapshot.Task.TaskID)
+		} else {
+			legacy, getErr := owner.Get(ctx, legacyIDs[actorID])
+			if getErr != nil || legacy.Status != domaintask.StatusCancelled {
+				t.Errorf("actor %s legacy placeholder=%+v err=%v; want the superseded placeholder cancelled", actorID, legacy, getErr)
+			}
+		}
+		assertLocalReadingCurrentActivity(t, snapshot.Task, actorID)
+	}
+}
+
+func assertLocalReadingCurrentActivity(t *testing.T, task domaintask.Task, actorID string) {
+	t.Helper()
+	wantTask, wantActivity := domaintask.NewLocalReadingActivity(actorID, task.TaskID)
+	text, ok := domaintask.LocalReadingText(task)
+	if !ok || strings.TrimSpace(text) == "" || task.Activity == nil ||
+		task.Activity.Kind != domaintask.ActivityKindHobby ||
+		task.Activity.Label != wantActivity.Label || task.Activity.Phase != wantActivity.Phase ||
+		task.Activity.Passive != wantActivity.Passive || task.Assignee != actorID ||
+		task.Title != wantTask.Title || task.ModuleID != wantTask.ModuleID {
+		t.Fatalf("current activity for %s = %+v, reading text=%q available=%t; want a concrete assigned reading activity", actorID, task, text, ok)
+	}
+	wantText, wantTextOK := domaintask.LocalReadingText(wantTask)
+	if !wantTextOK || text != wantText {
+		t.Fatalf("current reading text for %s differs from the canonical local reading assignment: got=%q want=%q", actorID, text, wantText)
+	}
+}
+
+type localReadingFixtureWorker struct {
+	calls    int
+	input    string
+	response string
+}
+
+func (w *localReadingFixtureWorker) ExecutePrivateWork(_ context.Context, input conversation.TurnInput, _ []string) (string, error) {
+	w.calls++
+	w.input = input.MessageText()
+	return w.response, nil
+}
+
+func TestLastRankLocalReadingRunsOnlyAfterDeferredRestIsIneligible(t *testing.T) {
+	ctx := context.Background()
+	clock := time.Date(2026, time.November, 15, 12, 0, 0, 0, time.FixedZone("JST", 9*60*60))
+	runtime, owner := newDaytimeRoutineRuntime(t, &clock, "kitchen")
+	room := "kitchen"
+	installMutableRoutineWorldRoom(t, runtime, func() string { return room })
+	worker := &localReadingFixtureWorker{response: "The image makes a quiet place feel suddenly alive."}
+	runtime.workers = map[string]privateTaskWorker{"mio": worker}
+	state, err := runtime.store.Load(ctx, "mio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.CooldownUntil = clock.Add(15 * time.Minute)
+	state, err = runtime.store.Save(ctx, state, state.Revision)
+	if err != nil {
+		t.Fatalf("save routine cooldown: %v", err)
+	}
+	current, err := owner.SnapshotCurrentActivities(ctx, []string{"mio"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertLocalReadingCurrentActivity(t, current["mio"].Task, "mio")
+	readingText, _ := domaintask.LocalReadingText(current["mio"].Task)
+
+	work, found, err := runtime.idleSource(nil)(ctx, "mio")
+	if err != nil || !found || !strings.HasPrefix(work.ID, "local-reading:mio:") || work.Run == nil {
+		t.Fatalf("last-rank source = (%+v, %t, %v); want eligible offline reading after invalid-room Rest", work, found, err)
+	}
+	unchanged, err := runtime.store.Load(ctx, "mio")
+	if err != nil || state.Revision != unchanged.Revision || !state.CooldownUntil.Equal(unchanged.CooldownUntil) ||
+		state.Pending == nil && unchanged.Pending != nil || state.Pending != nil && unchanged.Pending == nil {
+		t.Fatalf("reading discovery changed routine booking: err=%v before=%+v after=%+v", err, state, unchanged)
+	}
+	if worker.calls != 0 {
+		t.Fatalf("reading discovery called the worker %d times", worker.calls)
+	}
+	if err := work.Run(ctx, nil); err != nil {
+		t.Fatalf("run local reading with deterministic fixture worker: %v", err)
+	}
+	if worker.calls != 1 || !strings.Contains(worker.input, readingText) {
+		t.Fatalf("reading worker calls=%d input=%q; want one call with the exact assigned text", worker.calls, worker.input)
+	}
+	completed, err := owner.Get(ctx, current["mio"].Task.TaskID)
+	if err != nil {
+		t.Fatalf("read completed local reading Task: %v", err)
+	}
+	digest := sha256.Sum256([]byte(readingText))
+	wantDigest := fmt.Sprintf("text_sha256=%x", digest)
+	if completed.Status != domaintask.StatusSucceeded || !strings.Contains(completed.Summary, wantDigest) ||
+		!strings.Contains(completed.Summary, worker.response) {
+		t.Fatalf("completed reading Task=%+v; want saved observation and exact text digest", completed)
+	}
+	runs, err := owner.ListRuns(ctx, domaintask.RunFilter{TaskID: completed.TaskID})
+	if err != nil || len(runs) != 1 || runs[0].Status != domaintask.RunStatusSucceeded {
+		t.Fatalf("completed reading Runs=%+v err=%v; want one successful Run", runs, err)
+	}
+	successor, err := owner.SnapshotCurrentActivities(ctx, []string{"mio"})
+	if err != nil {
+		t.Fatalf("read successor after local reading completion: %v", err)
+	}
+	if successor["mio"].Task.TaskID == completed.TaskID {
+		t.Fatalf("reading completion retained completed current Task: %+v", successor["mio"])
+	}
+	assertLocalReadingCurrentActivity(t, successor["mio"].Task, "mio")
+}
+
+func TestDeferredRestRechecksRoomAndLeavesReadingAndBookingIntact(t *testing.T) {
+	ctx := context.Background()
+	clock := time.Date(2026, time.November, 15, 12, 0, 0, 0, time.FixedZone("JST", 9*60*60))
+	runtime, owner := newDaytimeRoutineRuntime(t, &clock, "living")
+	room := "living"
+	installMutableRoutineWorldRoom(t, runtime, func() string { return room })
+	worker := &localReadingFixtureWorker{response: "unused"}
+	runtime.workers = map[string]privateTaskWorker{"mio": worker}
+	state, err := runtime.store.Load(ctx, "mio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.CooldownUntil = clock.Add(15 * time.Minute)
+	state, err = runtime.store.Save(ctx, state, state.Revision)
+	if err != nil {
+		t.Fatalf("save routine cooldown: %v", err)
+	}
+	current, err := owner.SnapshotCurrentActivities(ctx, []string{"mio"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readingTaskID := current["mio"].Task.TaskID
+	work, found, err := runtime.idleSource(nil)(ctx, "mio")
+	if err != nil || !found || !strings.HasPrefix(work.ID, "routine-deferred-activity:") || work.Run == nil {
+		t.Fatalf("deferred source = (%+v, %t, %v); want valid-room Rest candidate", work, found, err)
+	}
+	room = "kitchen"
+	err = work.Run(ctx, nil)
+	if err == nil {
+		t.Fatal("deferred Rest Work succeeded after its room became invalid")
+	}
+	stateAfter, err := runtime.store.Load(ctx, "mio")
+	if err != nil || state.Revision != stateAfter.Revision || !state.CooldownUntil.Equal(stateAfter.CooldownUntil) ||
+		state.Pending == nil && stateAfter.Pending != nil || state.Pending != nil && stateAfter.Pending == nil {
+		t.Fatalf("stale Rest Work changed routine booking: err=%v before=%+v after=%+v", err, state, stateAfter)
+	}
+	currentAfter, err := owner.SnapshotCurrentActivities(ctx, []string{"mio"})
+	if err != nil {
+		t.Fatalf("read current reading after stale Rest Work: %v", err)
+	}
+	if currentAfter["mio"].Task.TaskID != readingTaskID {
+		t.Fatalf("stale Rest Work replaced the reading assignment: before=%s after=%+v", readingTaskID, currentAfter["mio"])
+	}
+	assertLocalReadingCurrentActivity(t, currentAfter["mio"].Task, "mio")
+	if runs, err := owner.ListRuns(ctx, domaintask.RunFilter{TaskID: readingTaskID}); err != nil || len(runs) != 0 {
+		t.Fatalf("stale Rest Work started a reading Run: runs=%+v err=%v", runs, err)
+	}
+	if worker.calls != 0 {
+		t.Fatalf("stale Rest Work called the reading worker %d times", worker.calls)
+	}
+}
+
+func installMutableRoutineWorldRoom(t *testing.T, runtime *agentRoutineRuntime, room func() string) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		body := map[string]any{
+			"schema_version": 1, "world_id": "world", "timeline_id": "timeline", "timeline_epoch": "epoch",
+			"state_seq": 1, "state_hash": strings.Repeat("0", 64),
+			"state":            map[string]any{"actors": map[string]any{"mio-world": map[string]any{"room_id": room()}}},
+			"home_move_points": map[string]any{},
+		}
+		if err := json.NewEncoder(w).Encode(body); err != nil {
+			t.Errorf("encode dynamic WORLD snapshot: %v", err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	reader, err := worldread.New(worldread.Config{
+		BaseURL: server.URL, Credential: "reader-token", WorldID: "world", TimelineID: "timeline", TimelineEpoch: "epoch",
+		ActorIDs: []string{"mio-world"}, Timeout: time.Second,
+	})
+	if err != nil {
+		t.Fatalf("create dynamic routine WORLD reader: %v", err)
+	}
+	runtime.world = reader
+	if runtime.cfg == nil {
+		runtime.cfg = &config.Config{}
+	}
+	runtime.cfg.Heartbeat.Routine.SharedRooms = []string{"living"}
+	runtime.cfg.Heartbeat.Routine.PrivateRooms = map[string]string{"mio": "mio-room"}
+	runtime.worldActorIDs = map[string]string{"mio-world": "mio"}
 }
 
 func TestEmptyHeartbeatScansKeepAllCanonicalTasksAndRunNextCandidate(t *testing.T) {
@@ -200,7 +448,7 @@ func TestEmptyHeartbeatScansKeepAllCanonicalTasksAndRunNextCandidate(t *testing.
 			if snapshot.Task.TaskID != initial[actorID].Task.TaskID || !snapshot.Participant.IsCurrent || snapshot.Participant.ActorID != actorID {
 				t.Errorf("current Task for %s changed during empty scans: %+v", actorID, snapshot)
 			}
-			rows, err := owner.List(ctx, domaintask.Filter{Assignee: actorID, ModuleID: agentActivityModuleID})
+			rows, err := owner.List(ctx, domaintask.Filter{Assignee: actorID})
 			if err != nil || len(rows) != 1 || rows[0].TaskID != initial[actorID].Task.TaskID {
 				t.Errorf("activity Tasks for %s=%+v err=%v; want the original single Task", actorID, rows, err)
 			}
@@ -522,10 +770,10 @@ func TestConfirmedTerminalExternalGameExpiresThroughSchedulerWork(t *testing.T) 
 		t.Fatalf("complete observed terminal GAME: %v", err)
 	}
 	after, err := owner.SnapshotCurrentActivities(ctx, []string{"mio"})
-	if err != nil || after["mio"].Task.TaskID == game.TaskID || after["mio"].Task.Activity == nil ||
-		after["mio"].Task.Activity.Kind != domaintask.ActivityKindEvaluating {
-		t.Fatalf("terminal GAME successor=%+v err=%v; want evaluating Task", after["mio"], err)
+	if err != nil || after["mio"].Task.TaskID == game.TaskID {
+		t.Fatalf("terminal GAME successor=%+v err=%v; want a successor to the terminal GAME Task", after["mio"], err)
 	}
+	assertLocalReadingCurrentActivity(t, after["mio"].Task, "mio")
 	closed, err := owner.Get(ctx, game.TaskID)
 	if err != nil || closed.Status != domaintask.StatusSucceeded {
 		t.Fatalf("terminal GAME Task=%+v err=%v; want succeeded", closed, err)
@@ -555,10 +803,10 @@ func TestStartupReconcilesOnlyObserverConfirmedTerminalGame(t *testing.T) {
 		t.Fatalf("terminal GAME Task=%+v err=%v; want failed", closed, err)
 	}
 	current, err := owner.SnapshotCurrentActivities(ctx, []string{"mio"})
-	if err != nil || current["mio"].Task.TaskID == game.TaskID || current["mio"].Task.Activity == nil ||
-		current["mio"].Task.Activity.Kind != domaintask.ActivityKindEvaluating {
-		t.Fatalf("startup GAME successor=%+v err=%v; want evaluating Task", current["mio"], err)
+	if err != nil || current["mio"].Task.TaskID == game.TaskID {
+		t.Fatalf("startup GAME successor=%+v err=%v; want a successor to the terminal GAME Task", current["mio"], err)
 	}
+	assertLocalReadingCurrentActivity(t, current["mio"].Task, "mio")
 }
 
 func TestPassiveActivityDeadlineRunsOnlyAfterSchedulerReservationAndUsesCAS(t *testing.T) {
@@ -593,10 +841,10 @@ func TestPassiveActivityDeadlineRunsOnlyAfterSchedulerReservationAndUsesCAS(t *t
 	if err != nil {
 		t.Fatalf("snapshot after expiry: %v", err)
 	}
-	if after["mio"].Task.TaskID == rest.TaskID || after["mio"].Task.Activity == nil ||
-		after["mio"].Task.Activity.Kind != domaintask.ActivityKindEvaluating || !after["mio"].Task.Activity.Passive {
-		t.Fatalf("expired rest successor=%+v, want a passive evaluating Task", after["mio"])
+	if after["mio"].Task.TaskID == rest.TaskID {
+		t.Fatalf("expired rest successor=%+v, want a successor to the expired rest Task", after["mio"])
 	}
+	assertLocalReadingCurrentActivity(t, after["mio"].Task, "mio")
 	closed, err := owner.Get(ctx, rest.TaskID)
 	if err != nil || closed.Status != domaintask.StatusSucceeded {
 		t.Fatalf("expired rest Task=%+v err=%v, want succeeded", closed, err)
@@ -738,7 +986,7 @@ func TestAllEightCurrentActivityOwnerTransitions(t *testing.T) {
 			}
 		}
 	}
-	checkCounts("initialized-evaluator", 1, 1)
+	checkCounts("initialized-reading", 1, 1)
 
 	completedCurrent := make(map[string]domaintask.CurrentActivitySnapshot, len(agentHeartbeatActorIDs))
 	for _, actorID := range agentHeartbeatActorIDs {
@@ -775,12 +1023,11 @@ func TestAllEightCurrentActivityOwnerTransitions(t *testing.T) {
 			continue
 		}
 		current := snapshot[actorID]
-		if current.Task.TaskID == started.TaskID || current.Task.Activity == nil ||
-			current.Task.Activity.Kind != domaintask.ActivityKindEvaluating || !current.Task.Activity.Passive ||
-			current.Task.Status != domaintask.StatusRunning || current.Task.Summary != "" || current.Task.WaitingReason != "" ||
+		if current.Task.TaskID == started.TaskID || current.Task.Status != domaintask.StatusRunning || current.Task.Summary != "" || current.Task.WaitingReason != "" ||
 			len(current.Task.NextActions) != 0 || len(current.Task.Evidence) != 0 || len(current.Task.Artifacts) != 0 {
-			t.Errorf("post-completion fallback for %s is not a new body-free running evaluator Task: %+v", actorID, current.Task)
+			t.Errorf("post-completion fallback for %s is not a new body-free running activity Task: %+v", actorID, current.Task)
 		}
+		assertLocalReadingCurrentActivity(t, current.Task, actorID)
 		completedCurrent[actorID] = current
 	}
 	checkCounts("completed-before-startup-restore", 1, 1)
@@ -806,12 +1053,12 @@ func TestAllEightCurrentActivityOwnerTransitions(t *testing.T) {
 	for _, actorID := range agentHeartbeatActorIDs {
 		current := restoredCurrent[actorID].Task
 		if current.TaskID != completedCurrent[actorID].Task.TaskID || current.Activity == nil ||
-			current.Activity.Kind != domaintask.ActivityKindEvaluating ||
 			current.Status != domaintask.StatusRunning || current.Summary != "" || current.WaitingReason != "" ||
 			len(current.NextActions) != 0 || len(current.Evidence) != 0 || len(current.Artifacts) != 0 {
-			t.Errorf("restart changed fallback for %s or restored non-evaluator state: before=%+v after=%+v",
+			t.Errorf("restart changed fallback for %s or restored a different activity state: before=%+v after=%+v",
 				actorID, completedCurrent[actorID].Task, current)
 		}
+		assertLocalReadingCurrentActivity(t, current, actorID)
 	}
 }
 

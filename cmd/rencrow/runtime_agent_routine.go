@@ -328,8 +328,104 @@ func (r *agentRoutineRuntime) idleSource(daytimeFallback agentheartbeat.Source) 
 				}
 			}
 		}
-		return r.routineWorkForDecision(ctx, actorID, state, decision, true, now)
+		work, found, err := r.routineWorkForDecision(ctx, actorID, state, decision, true, now)
+		if err != nil || found {
+			return work, found, err
+		}
+		return r.localReadingActivityWork(ctx, actorID, now)
 	}
+}
+
+// localReadingActivityWork reserves the current local text only after the
+// ordinary routine and daytime sources have no eligible work. It uses the
+// normal optional idle sweep and never outranks an existing candidate.
+func (r *agentRoutineRuntime) localReadingActivityWork(ctx context.Context, actorID string, now time.Time) (agentheartbeat.Work, bool, error) {
+	if r == nil || r.tasks == nil || r.workers[actorID] == nil {
+		return agentheartbeat.Work{}, false, nil
+	}
+	snapshots, err := r.tasks.SnapshotCurrentActivities(ctx, []string{actorID})
+	if err != nil {
+		return agentheartbeat.Work{}, false, err
+	}
+	snapshot, found := snapshots[actorID]
+	if !found || snapshot.Task.Activity == nil || snapshot.Task.Activity.Kind != domaintask.ActivityKindHobby ||
+		snapshot.Task.Activity.Label != "reading" || !snapshot.Task.Activity.Passive || snapshot.Task.Status != domaintask.StatusRunning {
+		return agentheartbeat.Work{}, false, nil
+	}
+	if _, ok := domaintask.LocalReadingText(snapshot.Task); !ok {
+		return agentheartbeat.Work{}, false, nil
+	}
+	if snapshot.Task.Timing != nil && snapshot.Task.Timing.NotBefore != nil && snapshot.Task.Timing.NotBefore.After(now) {
+		return agentheartbeat.Work{}, false, nil
+	}
+	actor := actorID
+	expectedTaskID, expectedRevision := snapshot.Task.TaskID, snapshot.Participant.Revision
+	return agentheartbeat.Work{
+		ID: "local-reading:" + actor + ":" + string(expectedTaskID), Priority: domaintask.PriorityLow,
+		CreatedAt: snapshot.Task.CreatedAt, ActivityKind: agentheartbeat.ActivityKindRoutine,
+		Run: func(runCtx context.Context, stop <-chan struct{}) error {
+			if routineStopRequested(runCtx, stop) {
+				return nil
+			}
+			current, err := r.tasks.SnapshotCurrentActivities(runCtx, []string{actor})
+			if err != nil {
+				return err
+			}
+			latest, exists := current[actor]
+			if !exists || latest.Task.TaskID != expectedTaskID || latest.Participant.Revision != expectedRevision ||
+				latest.Task.Activity == nil || latest.Task.Activity.Kind != domaintask.ActivityKindHobby || latest.Task.Activity.Label != "reading" {
+				return nil
+			}
+			text, ok := domaintask.LocalReadingText(latest.Task)
+			if !ok {
+				return errors.New("current local reading Task no longer resolves its exact text")
+			}
+			task, run, err := r.tasks.StartCurrentLocalReadingRun(runCtx, actor, expectedTaskID, expectedRevision)
+			if errors.Is(err, domaintask.ErrCurrentActivityConflict) {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("start current local reading Run: %w", err)
+			}
+			prepared := routinePreparedRun{task: task, run: run}
+			prompt := "Read this exact short text carefully. Then give one specific observation grounded in its imagery or wording and a concise progress note. Do not use tools or external sources.\n\n" + text
+			providerCtx, cancelProvider := responseFirstContextWithStop(runCtx, stop)
+			observation, workErr := r.executePrivateWorker(providerCtx, prepared, actor, prompt)
+			cancelProvider()
+			if routineStopRequested(runCtx, stop) || errors.Is(workErr, context.Canceled) || errors.Is(workErr, context.DeadlineExceeded) {
+				return r.closeLocalReadingRun(runCtx, task, run, actor, domaintask.StatusCancelled,
+					"Local reading stopped before its observation was durably recorded", "reading was preempted before completion")
+			}
+			if workErr != nil {
+				closeErr := r.closeLocalReadingRun(runCtx, task, run, actor, domaintask.StatusFailed,
+					"Local reading did not produce a saved observation", workErr.Error())
+				return errors.Join(workErr, closeErr)
+			}
+			observation = strings.TrimSpace(observation)
+			if !validPrivateTaskOutput(observation) || len(observation) > 2048 {
+				failure := errors.New("local reading worker returned no bounded observation")
+				closeErr := r.closeLocalReadingRun(runCtx, task, run, actor, domaintask.StatusFailed,
+					"Local reading did not produce a saved observation", failure.Error())
+				return errors.Join(failure, closeErr)
+			}
+			if routineStopRequested(runCtx, stop) {
+				return r.closeLocalReadingRun(runCtx, task, run, actor, domaintask.StatusCancelled,
+					"Local reading stopped before its observation was durably recorded", "reading was preempted before completion")
+			}
+			digest := sha256.Sum256([]byte(text))
+			summary := fmt.Sprintf("Read %s (text_sha256=%x). Observation: %s", task.Title, digest, observation)
+			return r.closeLocalReadingRun(runCtx, task, run, actor, domaintask.StatusSucceeded, summary, "")
+		},
+	}, true, nil
+}
+
+func (r *agentRoutineRuntime) closeLocalReadingRun(ctx context.Context, task domaintask.Task, run domaintask.Run, actorID string, status domaintask.Status, summary, reason string) error {
+	persistCtx, cancel := privateTaskPersistenceContext(ctx)
+	defer cancel()
+	if _, err := r.tasks.CompleteRun(persistCtx, task.TaskID, run.RunID, actorID, status, summary, reason); err != nil {
+		return fmt.Errorf("close interrupted local reading Run: %w", err)
+	}
+	return nil
 }
 
 // dueRoutineSource exposes only Sleep, Wake, Diary, and passive expiry work.
@@ -512,7 +608,7 @@ func (r *agentRoutineRuntime) deferredRoutineActivityWork(ctx context.Context, a
 		return agentheartbeat.Work{}, false, err
 	}
 	expected := current[actorID]
-	if expected.Task.Activity == nil || expected.Task.Activity.Kind != domaintask.ActivityKindEvaluating {
+	if !expected.Participant.IsCurrent || expected.Task.Status != domaintask.StatusRunning || !isPassiveLocalReadingActivity(expected.Task) {
 		return agentheartbeat.Work{}, false, nil
 	}
 	if state.Pending != nil {
@@ -521,6 +617,12 @@ func (r *agentRoutineRuntime) deferredRoutineActivityWork(ctx context.Context, a
 			return agentheartbeat.Work{}, false, err
 		}
 		if routineProgressNeedsWorldSettlement(progress) || routineProgressHasUnresolvedWorldAction(progress) {
+			return agentheartbeat.Work{}, false, nil
+		}
+	}
+	if decision.DeferredActivity == domaintask.ActivityKindRest {
+		eligible, eligibilityErr := r.verifiedRestRoomEligible(ctx, actorID, r.now())
+		if eligibilityErr != nil || !eligible {
 			return agentheartbeat.Work{}, false, nil
 		}
 	}
@@ -557,16 +659,12 @@ func (r *agentRoutineRuntime) deferredRoutineActivityWork(ctx context.Context, a
 			}
 			phase, label, reason := "resting", "Rest", "next activity selected: bounded rest during routine deferral"
 			if decision.DeferredActivity == domaintask.ActivityKindRest {
-				_, actor, err := r.routineWorldFreshActor(runCtx, actorID)
-				if err != nil {
-					return err
+				eligible, eligibilityErr := r.verifiedRestRoomEligible(runCtx, actorID, now)
+				if eligibilityErr != nil {
+					return eligibilityErr
 				}
-				if !actor.Present || actor.ActivityID != "" || actor.ActivityKind != "" || !r.routineRelaxRoomAllowed(actorID, actor.RoomID) {
+				if !eligible {
 					return errors.New("next activity rest requires an idle actor in a verified allowed room")
-				}
-				hour := now.In(r.location()).Hour()
-				if (hour < 6 || hour >= 22) && actor.RoomID != r.routinePrivateRoom(actorID) {
-					return errors.New("night rest requires the actor's configured private room")
 				}
 			} else if decision.DeferredActivity == domaintask.ActivityKindSleep {
 				phase, label, reason = "sleep_window", "Sleep", "next activity selected: verified CORE logical sleep window"
@@ -586,6 +684,21 @@ func (r *agentRoutineRuntime) deferredRoutineActivityWork(ctx context.Context, a
 			return err
 		},
 	}, true, nil
+}
+
+func (r *agentRoutineRuntime) verifiedRestRoomEligible(ctx context.Context, actorID string, now time.Time) (bool, error) {
+	_, actor, err := r.routineWorldFreshActor(ctx, actorID)
+	if err != nil {
+		return false, err
+	}
+	if !actor.Present || actor.ActivityID != "" || actor.ActivityKind != "" || !r.routineRelaxRoomAllowed(actorID, actor.RoomID) {
+		return false, nil
+	}
+	hour := now.In(r.location()).Hour()
+	if (hour < 6 || hour >= 22) && actor.RoomID != r.routinePrivateRoom(actorID) {
+		return false, nil
+	}
+	return true, nil
 }
 
 func (r *agentRoutineRuntime) hasActiveRoutineGame(ctx context.Context, actorIDs ...string) (bool, error) {
@@ -2909,12 +3022,8 @@ func (r *agentRoutineRuntime) handoffPausedRoutineTask(ctx context.Context, task
 	if !found || current.Task.TaskID != task.TaskID || current.Task.Activity == nil || !current.Participant.IsCurrent {
 		return domaintask.ErrCurrentActivityConflict
 	}
-	draft := domaintask.Task{
-		Title: "Agent activity: evaluating", ModuleID: agentActivityModuleID, OwnerID: r.ownerID,
-		Assignee: task.Assignee, Route: domaintask.RouteCHAT, Priority: domaintask.PriorityLow,
-		InterruptPolicy: domaintask.InterruptSilent, ReadOnly: true,
-	}
-	activity := activityMetadataForActor(domaintask.ActivityKindEvaluating, "Evaluating", "waiting", true, task.Assignee, "")
+	draft, activity := domaintask.NewLocalReadingActivity(task.Assignee, modulecore.NewTaskID())
+	draft.OwnerID = r.ownerID
 	_, err = r.tasks.TransitionCurrentActivity(ctx, task.Assignee, task.TaskID, current.Participant.Revision, draft, activity)
 	return err
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,8 +165,11 @@ func TestTypedGameTaskOwnsCurrentActivityAcrossControllerPauseAndReceipt(t *test
 		t.Fatal(err)
 	}
 	for _, actorID := range spec.Personas {
-		if current[actorID].Task.TaskID == task.TaskID || current[actorID].Task.Activity.Kind != domaintask.ActivityKindEvaluating {
-			t.Fatalf("actor %s terminal current Task=%#v, want evaluating successor", actorID, current[actorID].Task)
+		if current[actorID].Task.TaskID == task.TaskID || current[actorID].Task.Activity.Kind != domaintask.ActivityKindHobby {
+			t.Fatalf("actor %s terminal current Task=%#v, want reading successor", actorID, current[actorID].Task)
+		}
+		if text, ok := domaintask.LocalReadingText(current[actorID].Task); !ok || strings.TrimSpace(text) == "" {
+			t.Fatalf("actor %s reading successor has no recoverable local text: %#v", actorID, current[actorID].Task)
 		}
 	}
 }

@@ -150,7 +150,7 @@ func TestConcurrentGenericRootStartsRetryCurrentSnapshotConflict(t *testing.T) {
 	}
 }
 
-func TestRootCompletionRestoresAnotherActiveRootBeforeEvaluating(t *testing.T) {
+func TestRootCompletionRestoresAnotherActiveRootBeforeReading(t *testing.T) {
 	for _, firstToComplete := range []string{"older root", "current root"} {
 		t.Run(firstToComplete, func(t *testing.T) {
 			ctx := context.Background()
@@ -196,8 +196,11 @@ func TestRootCompletionRestoresAnotherActiveRootBeforeEvaluating(t *testing.T) {
 				}
 			}
 			current, err = manager.SnapshotCurrentActivities(ctx, []string{"shiro"})
-			if err != nil || current["shiro"].Task.Activity == nil || current["shiro"].Task.Activity.Kind != domaintask.ActivityKindEvaluating || !current["shiro"].Task.Activity.Passive {
-				t.Fatalf("final current=%+v err=%v, want passive Evaluating after last root terminal", current, err)
+			if err != nil || current["shiro"].Task.Activity == nil || current["shiro"].Task.Activity.Kind != domaintask.ActivityKindHobby || !current["shiro"].Task.Activity.Passive {
+				t.Fatalf("final current=%+v err=%v, want passive reading after last root terminal", current, err)
+			}
+			if text, ok := domaintask.LocalReadingText(current["shiro"].Task); !ok || strings.TrimSpace(text) == "" {
+				t.Fatalf("fallback reading Task=%+v has no recoverable local text", current["shiro"].Task)
 			}
 			runs, err := manager.ListRuns(ctx, domaintask.RunFilter{})
 			if err != nil || len(runs) != 2 {
@@ -552,7 +555,7 @@ func TestExternalExecutionFenceRejectsActivityCompletionWithoutChangingBinding(t
 	}
 }
 
-func TestQueuedRunClosureAtomicallyInstallsEvaluationTask(t *testing.T) {
+func TestQueuedRunClosureAtomicallyInstallsLocalReadingTask(t *testing.T) {
 	manager, _, task, run := startQueueBackedRunForClosure(t)
 	if err := manager.CloseStartedRun(context.Background(), task.TaskID, run.RunID, task.Assignee,
 		RunOutcome{Status: domaintask.StatusSucceeded, Summary: "work complete"}, nil); err != nil {
@@ -570,10 +573,13 @@ func TestQueuedRunClosureAtomicallyInstallsEvaluationTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	evaluation := current[task.Assignee].Task
-	if evaluation.TaskID == task.TaskID || evaluation.Status != domaintask.StatusRunning || evaluation.Activity == nil ||
-		evaluation.Activity.Kind != domaintask.ActivityKindEvaluating || !evaluation.Activity.Passive || !evaluation.ReadOnly || evaluation.InterruptPolicy != domaintask.InterruptSilent {
-		t.Fatalf("current evaluation Task=%#v, want a distinct running passive evaluating Task", evaluation)
+	reading := current[task.Assignee].Task
+	if reading.TaskID == task.TaskID || reading.Status != domaintask.StatusRunning || reading.Activity == nil ||
+		reading.Activity.Kind != domaintask.ActivityKindHobby || !reading.Activity.Passive || !reading.ReadOnly || reading.InterruptPolicy != domaintask.InterruptSilent {
+		t.Fatalf("current reading Task=%#v, want a distinct running passive reading Task", reading)
+	}
+	if text, ok := domaintask.LocalReadingText(reading); !ok || strings.TrimSpace(text) == "" {
+		t.Fatalf("current reading Task=%#v has no recoverable local text", reading)
 	}
 }
 
@@ -688,8 +694,11 @@ func TestPassiveGameActivitySurvivesActorHandoffsUntilObservedTerminal(t *testin
 		t.Fatalf("terminal Game remained in live external index: %#v err=%v", liveGames, err)
 	}
 	current, err = manager.SnapshotCurrentActivities(ctx, []string{"shiro"})
-	if err != nil || current["shiro"].Task.TaskID == game.TaskID || current["shiro"].Task.Activity.Kind != domaintask.ActivityKindEvaluating {
+	if err != nil || current["shiro"].Task.TaskID == game.TaskID || current["shiro"].Task.Activity.Kind != domaintask.ActivityKindHobby {
 		t.Fatalf("current after observed terminal=%#v err=%v", current, err)
+	}
+	if text, ok := domaintask.LocalReadingText(current["shiro"].Task); !ok || strings.TrimSpace(text) == "" {
+		t.Fatalf("observed-game successor=%#v has no recoverable local text", current["shiro"].Task)
 	}
 }
 

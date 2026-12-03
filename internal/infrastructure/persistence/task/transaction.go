@@ -639,16 +639,19 @@ func (s *transactionStore) SaveNewPassiveActivityTask(ctx context.Context, value
 		!value.Activity.Passive || value.Activity.Revision != 1 {
 		return errors.New("new passive activity Task has invalid lifecycle state")
 	}
+	var expected domaintask.Task
 	switch value.Activity.Kind {
-	case domaintask.ActivityKindEvaluating:
-		if len(value.Activity.Participants) != 1 || value.Activity.Game != nil || value.Title != "Evaluating next activity" ||
-			value.Activity.Label != "Evaluating next activity" || value.Activity.Phase != "evaluating" {
-			return errors.New("new evaluating Task does not meet the restricted fallback contract")
+	case domaintask.ActivityKindHobby:
+		draft, reading := domaintask.NewLocalReadingActivity(value.Assignee, value.TaskID)
+		if len(value.Activity.Participants) != 1 || value.Activity.Game != nil ||
+			value.Activity.Label != reading.Label || value.Activity.Phase != reading.Phase {
+			return errors.New("new reading Task does not meet the restricted fallback contract")
 		}
 		participant := value.Activity.Participants[0]
-		if !participant.IsCurrent || participant.ActorID != value.Assignee {
-			return errors.New("new evaluating Task must bind its assignee as the sole current participant")
+		if !participant.IsCurrent || participant.ActorID != value.Assignee || participant.Role != "" {
+			return errors.New("new reading Task must bind its assignee as the sole current participant")
 		}
+		expected = draft
 	case domaintask.ActivityKindGame:
 		if value.Activity.Game == nil || value.Activity.Game.GameID == "" || value.Activity.Game.SessionID == "" ||
 			value.Title != "Playing "+value.Activity.Game.GameID || value.Activity.Label != value.Title ||
@@ -660,15 +663,16 @@ func (s *transactionStore) SaveNewPassiveActivityTask(ctx context.Context, value
 				return errors.New("new observed game Task participants must begin unassigned")
 			}
 		}
+		expected = domaintask.Task{
+			TaskID: value.TaskID, Title: value.Title, Assignee: value.Assignee, Route: domaintask.RouteGeneral,
+			Priority: domaintask.PriorityNormal, InterruptPolicy: domaintask.InterruptSilent, ReadOnly: true,
+		}
 	default:
 		return errors.New("new passive activity Task kind is outside the restricted owner contract")
 	}
-	expected := domaintask.Task{
-		TaskID: value.TaskID, Title: value.Title, Assignee: value.Assignee, Route: domaintask.RouteGeneral,
-		Status: domaintask.StatusRunning, Priority: domaintask.PriorityNormal,
-		InterruptPolicy: domaintask.InterruptSilent, ReadOnly: true, CreatedAt: value.CreatedAt,
-		UpdatedAt: value.UpdatedAt, StartedAt: value.StartedAt, Activity: value.Activity,
-	}
+	expected.Status = domaintask.StatusRunning
+	expected.CreatedAt, expected.UpdatedAt = value.CreatedAt, value.UpdatedAt
+	expected.StartedAt, expected.Activity = value.StartedAt, value.Activity
 	if !reflect.DeepEqual(value, expected) {
 		return errors.New("new passive activity Task contains fields outside the restricted owner contract")
 	}

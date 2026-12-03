@@ -42,17 +42,14 @@ func newActivityIndexTestRoot(t *testing.T) string {
 }
 
 func newActivityIndexTestTask(actorID string, now time.Time) domaintask.Task {
-	started := now
-	return domaintask.Task{
-		TaskID: modulecore.NewTaskID(), Title: "Evaluating next activity", Assignee: actorID,
-		Route: domaintask.RouteGeneral, Status: domaintask.StatusRunning, Priority: domaintask.PriorityNormal,
-		InterruptPolicy: domaintask.InterruptSilent, ReadOnly: true, CreatedAt: now, UpdatedAt: now, StartedAt: &started,
-		Activity: &domaintask.ActivityMetadata{
-			Kind: domaintask.ActivityKindEvaluating, Label: "Evaluating next activity", Phase: "evaluating",
-			Passive: true, Revision: 1,
-			Participants: []domaintask.ActivityParticipant{{ActorID: actorID, IsCurrent: true, Revision: 1}},
-		},
-	}
+	task, activity := domaintask.NewLocalReadingActivity(actorID, modulecore.NewTaskID())
+	activity.Revision = 1
+	activity.Participants[0].Revision = 1
+	activity.Participants[0].IsCurrent = true
+	task.Activity = &activity
+	task.Status = domaintask.StatusRunning
+	task.CreatedAt, task.UpdatedAt, task.StartedAt = now, now, &now
+	return task
 }
 
 func saveNewActivityIndexTask(ctx context.Context, tx domaintask.Store, value domaintask.Task) error {
@@ -442,7 +439,7 @@ func TestCurrentActivityIndexValidatesFinalAtomicHandoffAndRollback(t *testing.T
 		t.Fatalf("injected rollback err=%v", err)
 	}
 	unchanged, err := store.CurrentActivityTasks(ctx, []string{"shiro"})
-	if err != nil || unchanged["shiro"].TaskID != next.TaskID || unchanged["shiro"].Activity.Phase != "evaluating" || unchanged["shiro"].Activity.Participants[0].Role != "" {
+	if err != nil || unchanged["shiro"].TaskID != next.TaskID || unchanged["shiro"].Activity.Phase != next.Activity.Phase || unchanged["shiro"].Activity.Participants[0].Role != "" {
 		t.Fatalf("rollback/current snapshot mutation leaked: %#v err=%v", unchanged, err)
 	}
 }

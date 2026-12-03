@@ -356,7 +356,7 @@ func TestHeartbeatStopCancelsBothCollectionWaitersBeforeWaiting(t *testing.T) {
 		if xCalls.Load() != 0 {
 			t.Fatalf("waiting X collector calls=%d, want 0", xCalls.Load())
 		}
-		assertCancelledCollectionAndEvaluation(t, svc)
+		assertCancelledCollectionAndReading(t, svc)
 	})
 
 	t.Run("x_holder_gmail_waiter", func(t *testing.T) {
@@ -408,11 +408,11 @@ func TestHeartbeatStopCancelsBothCollectionWaitersBeforeWaiting(t *testing.T) {
 		if gmailCalls.Load() != 0 {
 			t.Fatalf("waiting Gmail collector calls=%d, want 0", gmailCalls.Load())
 		}
-		assertCancelledCollectionAndEvaluation(t, svc)
+		assertCancelledCollectionAndReading(t, svc)
 	})
 }
 
-func assertCancelledCollectionAndEvaluation(t *testing.T, svc *HeartbeatService) {
+func assertCancelledCollectionAndReading(t *testing.T, svc *HeartbeatService) {
 	t.Helper()
 	owner := collectionTaskOwner(t, svc)
 	tasks, err := owner.List(context.Background(), domaintask.Filter{})
@@ -420,11 +420,12 @@ func assertCancelledCollectionAndEvaluation(t *testing.T, svc *HeartbeatService)
 		t.Fatal(err)
 	}
 	if len(tasks) != 2 {
-		t.Fatalf("collection stop Tasks=%+v, want exactly the cancelled worker and its canonical evaluating successor", tasks)
+		t.Fatalf("collection stop Tasks=%+v, want exactly the cancelled worker and its canonical reading successor", tasks)
 	}
-	var workerTask, evaluatingTask *domaintask.Task
+	var workerTask, readingTask *domaintask.Task
 	for i := range tasks {
 		task := &tasks[i]
+		_, isReading := domaintask.LocalReadingText(*task)
 		switch {
 		case task.Status == domaintask.StatusCancelled && task.Assignee == "shiro" && task.Route == domaintask.RouteOperations:
 			if workerTask != nil {
@@ -432,17 +433,17 @@ func assertCancelledCollectionAndEvaluation(t *testing.T, svc *HeartbeatService)
 			}
 			workerTask = task
 		case task.Status == domaintask.StatusRunning && task.Assignee == "shiro" && task.Route == domaintask.RouteGeneral &&
-			task.Activity != nil && task.Activity.Kind == domaintask.ActivityKindEvaluating && task.Activity.Passive:
-			if evaluatingTask != nil {
-				t.Fatalf("multiple evaluating successor Tasks: %+v", tasks)
+			isReading && task.Activity != nil && task.Activity.Kind == domaintask.ActivityKindHobby && task.Activity.Passive:
+			if readingTask != nil {
+				t.Fatalf("multiple reading successor Tasks: %+v", tasks)
 			}
-			evaluatingTask = task
+			readingTask = task
 		default:
 			t.Fatalf("unexpected Task after collection stop: %+v", *task)
 		}
 	}
-	if workerTask == nil || evaluatingTask == nil {
-		t.Fatalf("collection stop Tasks=%+v, want one cancelled heartbeat worker and one passive evaluating successor", tasks)
+	if workerTask == nil || readingTask == nil {
+		t.Fatalf("collection stop Tasks=%+v, want one cancelled heartbeat worker and one passive reading successor", tasks)
 	}
 	workerRuns, err := owner.ListRuns(context.Background(), domaintask.RunFilter{TaskID: workerTask.TaskID})
 	if err != nil {
@@ -451,14 +452,14 @@ func assertCancelledCollectionAndEvaluation(t *testing.T, svc *HeartbeatService)
 	if len(workerRuns) != 1 || workerRuns[0].TaskID != workerTask.TaskID || workerRuns[0].Assignee != "shiro" || workerRuns[0].Status != domaintask.RunStatusCancelled {
 		t.Fatalf("cancelled heartbeat worker Runs=%+v, want exactly one cancelled Run for its Task", workerRuns)
 	}
-	evaluatingRuns, err := owner.ListRuns(context.Background(), domaintask.RunFilter{TaskID: evaluatingTask.TaskID})
-	if err != nil || len(evaluatingRuns) != 0 {
-		t.Fatalf("passive evaluating successor Runs=%+v err=%v, want no Run", evaluatingRuns, err)
+	readingRuns, err := owner.ListRuns(context.Background(), domaintask.RunFilter{TaskID: readingTask.TaskID})
+	if err != nil || len(readingRuns) != 0 {
+		t.Fatalf("passive reading successor Runs=%+v err=%v, want no Run", readingRuns, err)
 	}
 	current, err := owner.SnapshotCurrentActivities(context.Background(), []string{"shiro"})
-	if err != nil || current["shiro"].Task.TaskID != evaluatingTask.TaskID || current["shiro"].Task.Activity == nil ||
-		current["shiro"].Task.Activity.Kind != domaintask.ActivityKindEvaluating || !current["shiro"].Participant.IsCurrent {
-		t.Fatalf("current activity after collection stop=%+v err=%v, want the passive evaluating successor", current["shiro"], err)
+	if err != nil || current["shiro"].Task.TaskID != readingTask.TaskID || current["shiro"].Task.Activity == nil ||
+		current["shiro"].Task.Activity.Kind != domaintask.ActivityKindHobby || !current["shiro"].Participant.IsCurrent {
+		t.Fatalf("current activity after collection stop=%+v err=%v, want the passive reading successor", current["shiro"], err)
 	}
 }
 
@@ -535,5 +536,5 @@ func TestCollectionWorkerRejectsAdmissionAfterStopSignalWithReleasedSlot(t *test
 	if xCalls.Load() != 0 {
 		t.Fatalf("stopped X waiter collector calls=%d, want 0", xCalls.Load())
 	}
-	assertCancelledCollectionAndEvaluation(t, svc)
+	assertCancelledCollectionAndReading(t, svc)
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -215,8 +216,11 @@ func TestTaskCenterExecutionEnsureEffectFinishAndReceiptRecovery(t *testing.T) {
 		t.Fatalf("finished Task retained its current activity binding: %#v", finished.Activity)
 	}
 	evaluation, err := manager.SnapshotCurrentActivities(ctx, []string{"mio"})
-	if err != nil || evaluation["mio"].Task.TaskID == finished.TaskID || evaluation["mio"].Task.Activity.Kind != domaintask.ActivityKindEvaluating {
-		t.Fatalf("post-finish evaluation=%#v err=%v", evaluation, err)
+	if err != nil || evaluation["mio"].Task.TaskID == finished.TaskID || evaluation["mio"].Task.Activity.Kind != domaintask.ActivityKindHobby {
+		t.Fatalf("post-finish reading=%#v err=%v", evaluation, err)
+	}
+	if text, ok := domaintask.LocalReadingText(evaluation["mio"].Task); !ok || strings.TrimSpace(text) == "" {
+		t.Fatalf("post-finish successor=%#v has no recoverable local text", evaluation["mio"].Task)
 	}
 	if finishedRun.WriterGeneration != originalGeneration {
 		t.Fatalf("historical finish relabeled Run generation=%d, want original %d", finishedRun.WriterGeneration, originalGeneration)

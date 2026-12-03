@@ -93,7 +93,7 @@ func TestBoardAgentWorkRuntimeReaderDistinguishesNoWorkFromUnavailableStores(t *
 		t.Fatalf("no-work ReadBoardAgentWork() error = %v", err)
 	}
 	if len(noWork.Actors) != len(actors) || noWork.Actors[0].Availability.Tasks != "available" || noWork.Actors[0].Availability.RunQueue != "available" ||
-		len(noWork.Actors[0].CurrentTasks) != 1 || noWork.Actors[0].CurrentTasks[0].CurrentActivity == nil || noWork.Actors[0].CurrentTasks[0].CurrentActivity.Kind != "evaluating" ||
+		len(noWork.Actors[0].CurrentTasks) != 1 || noWork.Actors[0].CurrentTasks[0].CurrentActivity == nil || noWork.Actors[0].CurrentTasks[0].CurrentActivity.Kind != "hobby" ||
 		noWork.Actors[0].WaitingQueue == nil || len(noWork.Actors[0].WaitingQueue) != 0 ||
 		noWork.Actors[0].Availability.BoardInbox != "not_configured" || noWork.Actors[0].BoardInboxQueue != nil || noWork.Actors[0].QueueCompleteness != "incomplete" {
 		t.Fatalf("no-work snapshot = %+v, want task-store empty arrays and explicit unconfigured BOARD source", noWork.Actors[0])
@@ -339,17 +339,19 @@ func boardCurrentActivityFixture(currentTasks ...domaintask.Task) map[string]dom
 		currentByActor[task.Assignee] = task
 	}
 	result := make(map[string]domaintask.CurrentActivitySnapshot, len(domainsuperagent.PrivateChatQueueActorIDs()))
-	now := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
 	for _, actorID := range domainsuperagent.PrivateChatQueueActorIDs() {
 		task, ok := currentByActor[actorID]
-		kind, label, phase, passive := domaintask.ActivityKindEvaluating, "Evaluating", "waiting", true
+		var activity domaintask.ActivityMetadata
 		if !ok {
-			task = boardAgentWorkTestTask("activity", actorID, domaintask.StatusRunning, domaintask.PriorityLow, now)
+			task, activity = domaintask.NewLocalReadingActivity(actorID, modulecore.NewTaskID())
+			task.OwnerID = "mio"
+			task.Status = domaintask.StatusRunning
 		} else {
-			kind, label, phase, passive = domaintask.ActivityKindWork, "Work", "working", false
+			activity = domaintask.ActivityMetadata{Kind: domaintask.ActivityKindWork, Label: "Work", Phase: "working"}
 		}
-		task.Activity = &domaintask.ActivityMetadata{Kind: kind, Label: label, Phase: phase, Passive: passive, Revision: 3,
-			Participants: []domaintask.ActivityParticipant{{ActorID: actorID, IsCurrent: true, Revision: 3}}}
+		activity.Revision = 3
+		activity.Participants = []domaintask.ActivityParticipant{{ActorID: actorID, IsCurrent: true, Revision: 3}}
+		task.Activity = &activity
 		result[actorID] = domaintask.CurrentActivitySnapshot{Task: task, Participant: task.Activity.Participants[0]}
 	}
 	return result

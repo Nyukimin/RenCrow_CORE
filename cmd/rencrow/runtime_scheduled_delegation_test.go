@@ -90,13 +90,9 @@ func TestRuntimeScheduledDelegationWaitsForRecipientSlotAndCompletesExactWork(t 
 	if err != nil {
 		t.Fatalf("create running Mio current Task: %v", err)
 	}
-	shiroPrior, err := tasks.CreateCurrentActivity(ctx, domaintask.Task{
-		OwnerID: responseFirstTestOwnerID, Assignee: "shiro", Route: domaintask.RouteGeneral,
-		Title: "Shiro current passive activity",
-	}, domaintask.ActivityMetadata{
-		Kind: domaintask.ActivityKindEvaluating, Label: "Waiting for the next activity", Phase: "evaluating", Passive: true,
-		Participants: []domaintask.ActivityParticipant{{ActorID: "shiro"}},
-	})
+	shiroDraft, shiroActivity := domaintask.NewLocalReadingActivity("shiro", modulecore.NewTaskID())
+	shiroDraft.OwnerID = responseFirstTestOwnerID
+	shiroPrior, err := tasks.CreateCurrentActivity(ctx, shiroDraft, shiroActivity)
 	if err != nil {
 		t.Fatalf("create running Shiro passive current Task: %v", err)
 	}
@@ -245,10 +241,10 @@ func TestRuntimeScheduledDelegationWaitsForRecipientSlotAndCompletesExactWork(t 
 	}
 	postCompletion := assertScheduledDelegationCurrentTasks(t, ctx, tasks, map[string]modulecore.TaskID{"mio": mioTask.TaskID})
 	shiroCurrent := postCompletion["shiro"].Task
-	if shiroCurrent.TaskID == child.TaskID || shiroCurrent.Status != domaintask.StatusRunning || shiroCurrent.Activity == nil ||
-		shiroCurrent.Activity.Kind != domaintask.ActivityKindEvaluating || !shiroCurrent.Activity.Passive {
-		t.Fatalf("Shiro current Task after child completion = %+v; want one running passive successor", shiroCurrent)
+	if shiroCurrent.TaskID == child.TaskID || shiroCurrent.Status != domaintask.StatusRunning || shiroCurrent.Activity == nil {
+		t.Fatalf("Shiro current Task after child completion = %+v; want one running activity successor", shiroCurrent)
 	}
+	assertLocalReadingCurrentActivity(t, shiroCurrent, "shiro")
 
 	delivery, err := runtime.reportDelivery.DeliverOne(ctx)
 	if err != nil || !delivery.Delivered || delivery.ReportID != pendingReports[0].ReportID || delivery.AcceptedTurn.State != "accepted" {

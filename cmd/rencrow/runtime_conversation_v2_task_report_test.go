@@ -90,7 +90,7 @@ func TestResponseFirstReadbackAdmitsExecutesAndDeliversTaskReportThroughMio(t *t
 	}
 	created, err := tasks.List(ctx, domaintask.Filter{Limit: 10})
 	if err != nil || len(created) != 2 {
-		t.Fatalf("Task owner list=%+v err=%v, want one completed Shiro execution Task and its Evaluating successor", created, err)
+		t.Fatalf("Task owner list=%+v err=%v, want one completed Shiro execution Task and its activity successor", created, err)
 	}
 	var workTask, successor domaintask.Task
 	for _, candidate := range created {
@@ -101,10 +101,10 @@ func TestResponseFirstReadbackAdmitsExecutesAndDeliversTaskReportThroughMio(t *t
 		}
 	}
 	if workTask.TaskID == "" || workTask.Activity.Kind != domaintask.ActivityKindWork || successor.TaskID == "" ||
-		successor.Status != domaintask.StatusRunning || successor.Activity == nil ||
-		successor.Activity.Kind != domaintask.ActivityKindEvaluating || !successor.Activity.Passive {
-		t.Fatalf("Task owner list=%+v, want one succeeded work Task and one passive Evaluating successor", created)
+		successor.Status != domaintask.StatusRunning || successor.Activity == nil {
+		t.Fatalf("Task owner list=%+v, want one succeeded work Task and one running activity successor", created)
 	}
+	assertLocalReadingCurrentActivity(t, successor, "shiro")
 	runs, err := tasks.ListRuns(ctx, domaintask.RunFilter{})
 	if err != nil || len(runs) != 1 || runs[0].TaskID != workTask.TaskID || !domaintask.IsRunTerminal(runs[0].Status) {
 		t.Fatalf("Task Runs=%+v err=%v, want exactly one terminal Run on the Shiro work Task", runs, err)

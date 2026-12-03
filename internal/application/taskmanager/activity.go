@@ -75,7 +75,7 @@ func (m *Manager) SetCurrentActivityInTransaction(ctx context.Context, taskID mo
 }
 
 // PrepareTerminalActivityTransition clears current markers and creates a
-// minimal evaluating Task for the current participants. Typed/private owners
+// local reading Task for participants without another active root. Typed/private owners
 // call this only after their own authorization checks and before their
 // existing terminal Task/Run writes in the same transaction.
 func (m *Manager) PrepareTerminalActivityTransition(ctx context.Context, task domaintask.Task) (domaintask.Task, error) {
@@ -765,7 +765,7 @@ func (m *Manager) CompleteAndTransitionCurrentActivity(ctx context.Context, acto
 
 // CompleteObservedGameActivity closes one observer-confirmed runless shared
 // Game Task and atomically gives every still-current participant a passive
-// evaluating Task. The exact session and every participant revision are CAS
+// local reading Task. The exact session and every participant revision are CAS
 // inputs so stale observer results cannot end a replacement session.
 func (m *Manager) CompleteObservedGameActivity(ctx context.Context, gameTaskID modulecore.TaskID, gameID, sessionID string, expectedParticipants map[string]uint64, terminalStatus domaintask.Status, summary string) (map[string]domaintask.Task, error) {
 	if m == nil || m.store == nil || ctx == nil || gameTaskID.Validate() != nil || !domaintask.IsTerminal(terminalStatus) ||
@@ -828,7 +828,7 @@ func (m *Manager) CompleteObservedGameActivity(ctx context.Context, gameTaskID m
 		txManager := m.withStore(tx)
 		replacements = make(map[string]domaintask.Task, len(actors))
 		for index, actorID := range actors {
-			draft := domaintask.Task{TaskID: transactionIDs[index+1], Title: "Evaluating next activity", Assignee: actorID, Route: domaintask.RouteGeneral}
+			draft, activity := domaintask.NewLocalReadingActivity(actorID, transactionIDs[index+1])
 			created, err := txManager.createInTransaction(ctx, draft, domaintask.SharedRoleContext{})
 			if err != nil {
 				return err
@@ -837,10 +837,7 @@ func (m *Manager) CompleteObservedGameActivity(ctx context.Context, gameTaskID m
 			if err != nil {
 				return err
 			}
-			created, err = txManager.setCurrentActivityInTransaction(ctx, created.TaskID, domaintask.ActivityMetadata{
-				Kind: domaintask.ActivityKindEvaluating, Label: "Evaluating next activity", Phase: "evaluating", Passive: true,
-				Participants: []domaintask.ActivityParticipant{{ActorID: actorID}},
-			})
+			created, err = txManager.setCurrentActivityInTransaction(ctx, created.TaskID, activity)
 			if err != nil {
 				return err
 			}
@@ -1125,9 +1122,9 @@ func (m *Manager) setCurrentActivityInTransaction(ctx context.Context, taskID mo
 }
 
 func (m *Manager) setCurrentActivityWithRevisionFloorInTransaction(ctx context.Context, taskID modulecore.TaskID, input domaintask.ActivityMetadata, revisionFloor map[string]uint64) (domaintask.Task, error) {
-	if input.Passive && input.Kind != domaintask.ActivityKindRest && input.Kind != domaintask.ActivityKindSleep &&
+	if input.Passive && input.Kind != domaintask.ActivityKindRest && input.Kind != domaintask.ActivityKindSleep && input.Kind != domaintask.ActivityKindHobby &&
 		input.Kind != domaintask.ActivityKindMoving && input.Kind != domaintask.ActivityKindEvaluating && input.Kind != domaintask.ActivityKindGame {
-		return domaintask.Task{}, errors.New("only rest, sleep, moving, evaluating, or game activity may be passive")
+		return domaintask.Task{}, errors.New("only rest, sleep, hobby, moving, evaluating, or game activity may be passive")
 	}
 	if len(input.Participants) == 0 {
 		return domaintask.Task{}, errors.New("activity participants are required")

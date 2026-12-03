@@ -25,7 +25,12 @@ func initializeAgentCurrentActivities(ctx context.Context, owner *taskmanager.Ma
 		return errors.New("canonical Task owner is unavailable")
 	}
 	for _, actorID := range agentHeartbeatActorIDs {
-		if _, err := owner.SnapshotCurrentActivities(ctx, []string{actorID}); err == nil {
+		if snapshots, err := owner.SnapshotCurrentActivities(ctx, []string{actorID}); err == nil {
+			if snapshot, found := snapshots[actorID]; found && snapshot.Task.Activity != nil && snapshot.Task.Activity.Kind == domaintask.ActivityKindEvaluating {
+				if err := migrateLegacyEvaluatingActivity(ctx, owner, ownerID, snapshot); err != nil {
+					return fmt.Errorf("migrate legacy evaluating activity for %s: %w", actorID, err)
+				}
+			}
 			continue
 		} else if !errors.Is(err, domaintask.ErrCurrentActivityNotFound) {
 			return fmt.Errorf("preflight current activity for %s: %w", actorID, err)
@@ -47,8 +52,13 @@ func initializeAgentCurrentActivities(ctx context.Context, owner *taskmanager.Ma
 		}
 	}
 	for _, actorID := range agentHeartbeatActorIDs {
-		_, err := owner.SnapshotCurrentActivities(ctx, []string{actorID})
+		snapshots, err := owner.SnapshotCurrentActivities(ctx, []string{actorID})
 		if err == nil {
+			if snapshot, found := snapshots[actorID]; found && snapshot.Task.Activity != nil && snapshot.Task.Activity.Kind == domaintask.ActivityKindEvaluating {
+				if err := migrateLegacyEvaluatingActivity(ctx, owner, ownerID, snapshot); err != nil {
+					return fmt.Errorf("migrate legacy evaluating activity for %s: %w", actorID, err)
+				}
+			}
 			continue
 		}
 		if !errors.Is(err, domaintask.ErrCurrentActivityNotFound) {
@@ -114,15 +124,9 @@ func initializeAgentCurrentActivities(ctx context.Context, owner *taskmanager.Ma
 		if restored {
 			continue
 		}
-		activity := domaintask.ActivityMetadata{
-			Kind: domaintask.ActivityKindEvaluating, Label: "Evaluating", Phase: "waiting", Passive: true,
-			Participants: []domaintask.ActivityParticipant{{ActorID: actorID}},
-		}
-		_, err = createCurrentActivityOrUseConcurrent(ctx, owner, domaintask.Task{
-			Title: "Agent activity: evaluating", ModuleID: agentActivityModuleID, OwnerID: ownerID,
-			Assignee: actorID, Route: domaintask.RouteCHAT, Priority: domaintask.PriorityLow,
-			InterruptPolicy: domaintask.InterruptSilent, ReadOnly: true,
-		}, activity)
+		draft, activity := domaintask.NewLocalReadingActivity(actorID, modulecore.NewTaskID())
+		draft.OwnerID = ownerID
+		_, err = createCurrentActivityOrUseConcurrent(ctx, owner, draft, activity)
 		if err != nil {
 			return fmt.Errorf("initialize current activity for %s: %w", actorID, err)
 		}
@@ -136,6 +140,28 @@ func initializeAgentCurrentActivities(ctx context.Context, owner *taskmanager.Ma
 		return fmt.Errorf("verify canonical current activities: %w", err)
 	}
 	return nil
+}
+
+func migrateLegacyEvaluatingActivity(ctx context.Context, owner *taskmanager.Manager, ownerID string, snapshot domaintask.CurrentActivitySnapshot) error {
+	if owner == nil || snapshot.Task.Activity == nil || snapshot.Task.Activity.Kind != domaintask.ActivityKindEvaluating ||
+		!snapshot.Participant.IsCurrent || snapshot.Participant.ActorID == "" {
+		return domaintask.ErrCurrentActivityConflict
+	}
+	draft, activity := domaintask.NewLocalReadingActivity(snapshot.Participant.ActorID, modulecore.NewTaskID())
+	draft.OwnerID = ownerID
+	_, err := owner.CompleteAndTransitionCurrentActivity(ctx, snapshot.Participant.ActorID, snapshot.Task.TaskID,
+		snapshot.Participant.Revision, domaintask.StatusCancelled, "legacy evaluating placeholder migrated to a local reading activity", draft, activity)
+	if errors.Is(err, domaintask.ErrCurrentActivityConflict) {
+		latest, readErr := owner.SnapshotCurrentActivities(ctx, []string{snapshot.Participant.ActorID})
+		if readErr != nil {
+			return readErr
+		}
+		current, found := latest[snapshot.Participant.ActorID]
+		if found && current.Task.Activity != nil && current.Task.Activity.Kind != domaintask.ActivityKindEvaluating {
+			return nil
+		}
+	}
+	return err
 }
 
 // createCurrentActivityOrUseConcurrent handles the startup race where an
@@ -727,6 +753,14 @@ func activityMetadataForActor(kind domaintask.ActivityKind, label, phase string,
 	}
 }
 
+func isPassiveLocalReadingActivity(task domaintask.Task) bool {
+	if task.Activity == nil || task.Activity.Kind != domaintask.ActivityKindHobby || task.Activity.Label != "reading" || !task.Activity.Passive {
+		return false
+	}
+	_, ok := domaintask.LocalReadingText(task)
+	return ok
+}
+
 func (r *agentRoutineRuntime) updateCurrentRoutinePhase(ctx context.Context, actorID string, kind domaintask.ActivityKind, label, phase string) error {
 	if r == nil || r.tasks == nil {
 		return errors.New("routine phase update requires the canonical Task owner")
@@ -957,12 +991,8 @@ func (r *agentRoutineRuntime) expiredPassiveActivityWork(ctx context.Context, ac
 				return domaintask.ErrCurrentActivityConflict
 			}
 			deadline := *latest.Task.Timing.DeadlineAt
-			draft := domaintask.Task{
-				Title: "Agent activity: evaluating", ModuleID: agentActivityModuleID, OwnerID: r.ownerID,
-				Assignee: actor, Route: domaintask.RouteCHAT, Priority: domaintask.PriorityLow,
-				InterruptPolicy: domaintask.InterruptSilent, ReadOnly: true,
-			}
-			activity := activityMetadataForActor(domaintask.ActivityKindEvaluating, "Evaluating", "waiting", true, actor, "")
+			draft, activity := domaintask.NewLocalReadingActivity(actor, modulecore.NewTaskID())
+			draft.OwnerID = r.ownerID
 			_, transitionErr := r.tasks.CompleteAndTransitionCurrentActivity(runCtx, actor, latest.Task.TaskID,
 				latest.Participant.Revision, domaintask.StatusSucceeded,
 				"passive activity interval elapsed at "+deadline.UTC().Format(time.RFC3339), draft, activity)
@@ -988,7 +1018,7 @@ func (r *agentRoutineRuntime) ensureExistingRoutineTaskCurrent(ctx context.Conte
 		if snapshot.Task.Activity.Kind == domaintask.ActivityKindMoving && snapshot.Task.ParentTaskID == taskID {
 			return r.tasks.Get(ctx, taskID)
 		}
-		if snapshot.Task.Activity.Kind != domaintask.ActivityKindEvaluating && snapshot.Task.Activity.Kind != domaintask.ActivityKindRest &&
+		if !isPassiveLocalReadingActivity(snapshot.Task) && snapshot.Task.Activity.Kind != domaintask.ActivityKindEvaluating && snapshot.Task.Activity.Kind != domaintask.ActivityKindRest &&
 			!(intent != nil && intent.Kind == agentroutine.ActivityWake && snapshot.Task.Activity.Kind == domaintask.ActivityKindSleep) {
 			return domaintask.Task{}, domaintask.ErrCurrentActivityConflict
 		}

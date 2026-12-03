@@ -26,6 +26,9 @@ func FormatPublicCurrentActivity(kind, label, phase, actorID string, revision ui
 		result.Label, result.Phase = publicChatLabel(label, actorID), "talking"
 	case "hobby":
 		result.Label, result.Phase = publicHobbyLabel(label, actorID), "active"
+		if label == "reading" && phase == "assigned" {
+			result.Label, result.Phase = "読書の割当済み", "assigned"
+		}
 	case "rest":
 		result.Label, result.Phase = "休憩中", "resting"
 	case "sleep":
@@ -88,16 +91,19 @@ func publicChatLabel(label, actorID string) string {
 }
 
 func publicHobbyLabel(label, actorID string) string {
+	if label == "reading" {
+		return "読書中"
+	}
 	translations := map[string]string{
 		"fashion": "ファッション", "video_creativity": "動画の企画", "film_research": "映画リサーチ",
 		"fitness_research": "トレーニング", "otaku_culture": "オタク文化", "creative_mirror_ideas": "ミラーポーズ",
-		"reading": "読書", "manga_culture": "マンガ文化", "music_culture": "音楽", "bl_story_ideas": "物語の企画",
+		"manga_culture": "マンガ文化", "music_culture": "音楽", "bl_story_ideas": "物語の企画",
 	}
 	allowed := map[string]map[string]struct{}{
 		"mio":    {"fashion": {}, "video_creativity": {}},
 		"shiro":  {"film_research": {}, "fitness_research": {}},
 		"kuro":   {"otaku_culture": {}, "creative_mirror_ideas": {}},
-		"midori": {"reading": {}, "manga_culture": {}, "music_culture": {}, "bl_story_ideas": {}},
+		"midori": {"manga_culture": {}, "music_culture": {}, "bl_story_ideas": {}},
 	}
 	if _, ok := allowed[actorID][label]; !ok {
 		return "趣味中"

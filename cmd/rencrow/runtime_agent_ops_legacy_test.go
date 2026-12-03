@@ -204,7 +204,7 @@ func captureLegacyOPSLog(t *testing.T) *bytes.Buffer {
 }
 
 // legacyOPSOnlyTask returns the one executed OPS Task and its Run, and verifies
-// that completion leaves exactly one passive current Evaluating successor.
+// that completion leaves exactly one passive current activity successor.
 func legacyOPSOnlyTask(t *testing.T, owner *taskmanager.Manager) (domaintask.Task, domaintask.Run) {
 	t.Helper()
 	tasks, err := owner.List(context.Background(), domaintask.Filter{Limit: 100})
@@ -212,7 +212,7 @@ func legacyOPSOnlyTask(t *testing.T, owner *taskmanager.Manager) (domaintask.Tas
 		t.Fatal(err)
 	}
 	if len(tasks) != 2 {
-		t.Fatalf("Task owner holds %d Tasks, want exactly one OPS Task and its Evaluating successor: %+v", len(tasks), tasks)
+		t.Fatalf("Task owner holds %d Tasks, want exactly one OPS Task and its activity successor: %+v", len(tasks), tasks)
 	}
 	var executed, successor domaintask.Task
 	for _, candidate := range tasks {
@@ -226,10 +226,10 @@ func legacyOPSOnlyTask(t *testing.T, owner *taskmanager.Manager) (domaintask.Tas
 		}
 	}
 	if executed.TaskID == "" || successor.TaskID == "" || !domaintask.IsTerminal(executed.Status) ||
-		successor.Status != domaintask.StatusRunning || successor.Activity == nil ||
-		successor.Activity.Kind != domaintask.ActivityKindEvaluating || !successor.Activity.Passive {
-		t.Fatalf("Tasks=%+v, want one terminal OPS execution and one passive Evaluating successor", tasks)
+		successor.Status != domaintask.StatusRunning {
+		t.Fatalf("Tasks=%+v, want one terminal OPS execution and one running activity successor", tasks)
 	}
+	assertLocalReadingCurrentActivity(t, successor, executed.Assignee)
 	runs, err := owner.ListRuns(context.Background(), domaintask.RunFilter{})
 	if err != nil {
 		t.Fatal(err)
@@ -238,11 +238,11 @@ func legacyOPSOnlyTask(t *testing.T, owner *taskmanager.Manager) (domaintask.Tas
 		t.Fatalf("Runs=%+v, want exactly one terminal Run for OPS Task %s", runs, executed.TaskID)
 	}
 	if successorRuns, err := owner.ListRuns(context.Background(), domaintask.RunFilter{TaskID: successor.TaskID}); err != nil || len(successorRuns) != 0 {
-		t.Fatalf("Evaluating successor Runs=%+v err=%v, want none", successorRuns, err)
+		t.Fatalf("successor Runs=%+v err=%v, want none", successorRuns, err)
 	}
 	current, err := owner.SnapshotCurrentActivities(context.Background(), []string{executed.Assignee})
 	if err != nil || current[executed.Assignee].Task.TaskID != successor.TaskID {
-		t.Fatalf("current activity=%+v err=%v, want Evaluating successor %s", current, err, successor.TaskID)
+		t.Fatalf("current activity=%+v err=%v, want reading successor %s", current, err, successor.TaskID)
 	}
 	return executed, runs[0]
 }

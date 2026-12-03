@@ -112,10 +112,10 @@ func TestAgentRoutineCapacityRetryUsesHeartbeatAndCompletesSameTaskIDs(t *testin
 			t.Fatalf("snapshot actor %s passive successor: %v", actor.ActorID, err)
 		}
 		successor := current[actor.ActorID].Task
-		if successor.Activity == nil || successor.Activity.Kind != domaintask.ActivityKindEvaluating ||
-			!successor.Activity.Passive || successor.Status != domaintask.StatusRunning {
-			t.Fatalf("actor %s current Task after routine completion = %+v, want a passive evaluating successor", actor.ActorID, successor)
+		if successor.Status != domaintask.StatusRunning {
+			t.Fatalf("actor %s current Task after routine completion = %+v, want a running successor", actor.ActorID, successor)
 		}
+		assertLocalReadingCurrentActivity(t, successor, actor.ActorID)
 		successorRuns, err := tasks.ListRuns(ctx, domaintask.RunFilter{TaskID: successor.TaskID})
 		if err != nil || len(successorRuns) != 0 {
 			t.Fatalf("actor %s passive successor Runs = %+v err=%v, want no execution Run", actor.ActorID, successorRuns, err)

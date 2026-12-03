@@ -1623,7 +1623,7 @@ func TestDistributedWorkerTerminalFailurePersistsFailedTaskAndRun(t *testing.T) 
 	for _, task := range tasks {
 		if task.TaskID == executionTaskID {
 			executionTask = task
-		} else if task.Activity != nil && task.Activity.Kind == domaintask.ActivityKindEvaluating {
+		} else if _, reading := domaintask.LocalReadingText(task); reading && task.Activity != nil && task.Activity.Kind == domaintask.ActivityKindHobby {
 			if _, exists := successors[task.Assignee]; exists {
 				t.Fatalf("duplicate passive successor for %s", task.Assignee)
 			}
@@ -1658,7 +1658,7 @@ func TestDistributedWorkerTerminalFailurePersistsFailedTaskAndRun(t *testing.T) 
 			t.Fatalf("current %s activity=%+v successor=%+v, want passive successor", actor, current[actor], successor)
 		}
 		if successorRuns, err := owner.ListRuns(context.Background(), domaintask.RunFilter{TaskID: successor.TaskID}); err != nil || len(successorRuns) != 0 {
-			t.Fatalf("%s Evaluating successor Runs=%+v err=%v, want none", actor, successorRuns, err)
+			t.Fatalf("%s reading successor Runs=%+v err=%v, want none", actor, successorRuns, err)
 		}
 	}
 	for _, msg := range worker.sentMessages {

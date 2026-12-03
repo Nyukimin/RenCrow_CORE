@@ -313,11 +313,12 @@ func TestCoderLoopTerminalPersistsFailedTaskAndRun(t *testing.T) {
 			successor = task
 		}
 	}
+	_, reading := domaintask.LocalReadingText(successor)
 	if executionTask.TaskID != rootTaskID || executionTask.Status != domaintask.StatusFailed || executionTask.Activity == nil ||
 		executionTask.Activity.Kind != domaintask.ActivityKindWork || successor.TaskID == "" ||
 		successor.Status != domaintask.StatusRunning || successor.Activity == nil ||
-		successor.Activity.Kind != domaintask.ActivityKindEvaluating || !successor.Activity.Passive {
-		t.Fatalf("execution=%+v successor=%+v, want failed execution and passive Evaluating successor", executionTask, successor)
+		successor.Activity.Kind != domaintask.ActivityKindHobby || !reading || !successor.Activity.Passive {
+		t.Fatalf("execution=%+v successor=%+v, want failed execution and assigned reading", executionTask, successor)
 	}
 	for _, run := range runs {
 		if run.TaskID != executionTask.TaskID || run.Status != domaintask.RunStatusFailed {

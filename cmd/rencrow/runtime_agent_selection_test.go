@@ -17,7 +17,7 @@ import (
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
 )
 
-func TestRoutineSelectionLeavesEvaluationDuringDeferredActivity(t *testing.T) {
+func TestRoutineSelectionPreservesCurrentActivityDuringDeferredActivity(t *testing.T) {
 	for _, pending := range []bool{false, true} {
 		name := "cooldown"
 		if pending {
@@ -141,10 +141,10 @@ func TestRoutineSelectionLeavesEvaluationDuringDeferredActivity(t *testing.T) {
 				t.Fatal(err)
 			}
 			successor := currentAfterExpiry["mio"]
-			if successor.Task.TaskID == task.TaskID || successor.Participant.Revision <= current["mio"].Participant.Revision ||
-				successor.Task.Activity == nil || successor.Task.Activity.Kind != domaintask.ActivityKindEvaluating {
-				t.Fatalf("rest expiry current=%+v; want a new higher-revision canonical evaluating Task", successor)
+			if successor.Task.TaskID == task.TaskID || successor.Participant.Revision <= current["mio"].Participant.Revision {
+				t.Fatalf("rest expiry current=%+v; want a new higher-revision canonical activity Task", successor)
 			}
+			assertLocalReadingCurrentActivity(t, successor.Task, "mio")
 			if pending {
 				saved, err := runtime.store.Load(ctx, "mio")
 				if err != nil {
@@ -183,10 +183,10 @@ func TestRoutineSelectionLeavesEvaluationDuringDeferredActivity(t *testing.T) {
 					t.Fatal(err)
 				}
 				if rebound["mio"].Task.TaskID == task.TaskID || rebound["mio"].Task.Activity == nil ||
-					rebound["mio"].Task.Activity.Kind != domaintask.ActivityKindEvaluating ||
 					rebound["mio"].Participant.Revision <= successor.Participant.Revision {
 					t.Fatalf("resumed diary current=%+v; want newer canonical successor after exact Task completion", rebound["mio"])
 				}
+				assertLocalReadingCurrentActivity(t, rebound["mio"].Task, "mio")
 			} else {
 				next, found, err := runtime.idleSource(nil)(ctx, "mio")
 				if err != nil || !found || !strings.Contains(next.ID, string(agentroutine.ActivityRelax)) {
@@ -206,7 +206,7 @@ func TestRoutineSelectionLeavesEvaluationDuringDeferredActivity(t *testing.T) {
 				rest := afterRelax["mio"]
 				if rest.Task.TaskID == task.TaskID || rest.Task.Activity == nil || rest.Task.Activity.Kind != domaintask.ActivityKindRest ||
 					!rest.Task.Activity.Passive || rest.Task.Timing == nil || rest.Task.Timing.DeadlineAt == nil || !rest.Task.Timing.DeadlineAt.After(clock) {
-					t.Fatalf("post-cooldown current=%+v; want new non-evaluating Rest Task with a future deadline", rest)
+					t.Fatalf("post-cooldown current=%+v; want a new passive Rest Task with a future deadline", rest)
 				}
 			}
 		})
@@ -328,6 +328,12 @@ func TestRoutineSelectionRestRevalidatesRoomAndCurrentTask(t *testing.T) {
 				t.Fatal(err)
 			}
 			work, found, err := runtime.idleSource(nil)(ctx, "mio")
+			if scenario == "unknown room" || scenario == "active WORLD operation" || scenario == "night shared room" {
+				if err != nil || found {
+					t.Fatalf("ineligible rest discovered: found=%t err=%v", found, err)
+				}
+				return
+			}
 			if err != nil || !found {
 				t.Fatalf("discovery=%t %v", found, err)
 			}
@@ -408,9 +414,10 @@ func TestRoutineSelectionRestoresLogicalSleepWindowAfterForegroundCompletion(t *
 		t.Fatalf("complete foreground Task: %v", err)
 	}
 	before, err := tasks.SnapshotCurrentActivities(ctx, []string{"mio"})
-	if err != nil || before["mio"].Task.Activity == nil || before["mio"].Task.Activity.Kind != domaintask.ActivityKindEvaluating {
-		t.Fatalf("foreground completion current=%+v err=%v; want Evaluating", before, err)
+	if err != nil {
+		t.Fatalf("foreground completion current=%+v err=%v", before, err)
 	}
+	assertLocalReadingCurrentActivity(t, before["mio"].Task, "mio")
 	runtime.world = nil // Logical sleep recovery is backed by the persisted CORE schedule, not a WORLD claim.
 	work, found, err := runtime.idleSource(nil)(ctx, "mio")
 	if err != nil || !found {
@@ -453,10 +460,10 @@ func TestRoutineSelectionRestoresLogicalSleepWindowAfterForegroundCompletion(t *
 		t.Fatalf("expired sleep-window Task=%+v err=%v; want the original passive Task terminal", finishedSleep, err)
 	}
 	postExpiry, err := tasks.SnapshotCurrentActivities(ctx, []string{"mio"})
-	if err != nil || postExpiry["mio"].Task.TaskID == sleep.Task.TaskID || postExpiry["mio"].Task.Activity == nil ||
-		postExpiry["mio"].Task.Activity.Kind != domaintask.ActivityKindEvaluating {
-		t.Fatalf("wake expiry current=%+v err=%v; want a new Evaluating Task", postExpiry, err)
+	if err != nil || postExpiry["mio"].Task.TaskID == sleep.Task.TaskID {
+		t.Fatalf("wake expiry current=%+v err=%v; want a new activity Task", postExpiry, err)
 	}
+	assertLocalReadingCurrentActivity(t, postExpiry["mio"].Task, "mio")
 	if next, found, err := runtime.dueRoutineSource()(ctx, "mio"); err != nil || !found || !strings.Contains(next.ID, string(agentroutine.ActivityWake)) {
 		t.Fatalf("post-wake routine selection=%q found=%t err=%v; want normal Wake work", next.ID, found, err)
 	}

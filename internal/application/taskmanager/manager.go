@@ -1111,17 +1111,14 @@ func (m *Manager) transitionTerminalCurrentActivity(ctx context.Context, task do
 	for _, prior := range fallbackActors {
 		participant, _ := currentParticipant(task, prior.ActorID)
 		started := now
-		fallback := domaintask.Task{
-			TaskID: modulecore.NewTaskID(), Title: "Evaluating next activity", Assignee: prior.ActorID,
-			Route:  domaintask.RouteGeneral,
-			Status: domaintask.StatusRunning, Priority: domaintask.PriorityNormal,
-			InterruptPolicy: domaintask.InterruptSilent, ReadOnly: true, CreatedAt: now, UpdatedAt: now, StartedAt: &started,
-			Activity: &domaintask.ActivityMetadata{
-				Kind: domaintask.ActivityKindEvaluating, Label: "Evaluating next activity", Phase: "evaluating",
-				Passive: true, Revision: 1,
-				Participants: []domaintask.ActivityParticipant{{ActorID: prior.ActorID, IsCurrent: true, Revision: participant.Revision + 2}},
-			},
-		}
+		fallback, fallbackActivity := domaintask.NewLocalReadingActivity(prior.ActorID, modulecore.NewTaskID())
+		fallback.Status = domaintask.StatusRunning
+		fallback.CreatedAt = now
+		fallback.UpdatedAt = now
+		fallback.StartedAt = &started
+		fallbackActivity.Revision = 1
+		fallbackActivity.Participants = []domaintask.ActivityParticipant{{ActorID: prior.ActorID, IsCurrent: true, Revision: participant.Revision + 2}}
+		fallback.Activity = &fallbackActivity
 		if err := writer.SaveNewPassiveActivityTask(ctx, fallback); err != nil {
 			return domaintask.Task{}, err
 		}

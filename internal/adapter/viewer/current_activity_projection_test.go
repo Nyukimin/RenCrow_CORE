@@ -11,6 +11,8 @@ func TestFormatPublicCurrentActivityUsesCuratedLabelsAndPhases(t *testing.T) {
 		{"chat", "chat-with-shiro", "unknown", "mio", "シロと会話中", "talking"},
 		{"chat", "private chat title", "unknown", "mio", "会話中", "talking"},
 		{"hobby", "fashion", "unknown", "mio", "ファッション中", "active"},
+		{"hobby", "reading", "assigned", "ao", "読書の割当済み", "assigned"},
+		{"hobby", "reading", "reading", "ao", "読書中", "active"},
 		{"hobby", "private hobby title", "unknown", "mio", "趣味中", "active"},
 		{"rest", "anything", "unknown", "mio", "休憩中", "resting"},
 		{"sleep", "anything", "sleep_window", "mio", "就寝予定", "sleep_window"},

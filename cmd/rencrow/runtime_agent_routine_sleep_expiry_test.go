@@ -366,10 +366,10 @@ func TestAgentRoutineExpiredSleepFinishesExactActiveWORLDCheckpoint(t *testing.T
 		t.Fatalf("sleep Task after deadline owner transition = %+v err=%v, want the exact passive interval closed", expiredSleep, err)
 	}
 	current, err = tasks.SnapshotCurrentActivities(ctx, []string{"aka"})
-	if err != nil || current["aka"].Task.Activity == nil ||
-		current["aka"].Task.Activity.Kind != domaintask.ActivityKindEvaluating {
-		t.Fatalf("current activity after sleep interval expiry = %+v err=%v, want evaluating before wake selection", current["aka"].Task.Activity, err)
+	if err != nil {
+		t.Fatalf("current activity after sleep interval expiry = %+v err=%v", current["aka"], err)
 	}
+	assertLocalReadingCurrentActivity(t, current["aka"].Task, "aka")
 	work, found, err = runtime.idleSource(nil)(ctx, "aka")
 	if err != nil || !found || !strings.HasSuffix(work.ID, ":wake") {
 		t.Fatalf("planned wake discovery after sleep Task expiry = %+v found=%t err=%v, want legitimate wake intent", work, found, err)

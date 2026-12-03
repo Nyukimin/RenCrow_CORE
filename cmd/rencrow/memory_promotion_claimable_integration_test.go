@@ -123,7 +123,7 @@ func (f *claimableIntegration) assertNoExecutionSubject() {
 	}
 }
 
-func (f *claimableIntegration) assertOneExecutionAndEvaluatingSuccessor() domaintask.Task {
+func (f *claimableIntegration) assertOneExecutionAndReadingSuccessor() domaintask.Task {
 	f.t.Helper()
 	ctx := context.Background()
 	tasks, err := f.tasks.List(ctx, domaintask.Filter{Limit: 100})
@@ -156,16 +156,16 @@ func (f *claimableIntegration) assertOneExecutionAndEvaluatingSuccessor() domain
 	if runs[0].TaskID != execution.TaskID || runs[0].RunID != actions[0].RunID || !domaintask.IsRunTerminal(runs[0].Status) {
 		f.t.Fatalf("Run=%+v Action=%+v, want the one terminal Run bound to the execution Task", runs[0], actions[0])
 	}
-	if successor.TaskID == "" || successor.Status != domaintask.StatusRunning || successor.Activity == nil ||
-		successor.Activity.Kind != domaintask.ActivityKindEvaluating || !successor.Activity.Passive {
-		f.t.Fatalf("successor Task=%+v, want one passive evaluating Task", successor)
+	if successor.TaskID == "" || successor.Status != domaintask.StatusRunning || successor.Activity == nil {
+		f.t.Fatalf("successor Task=%+v, want one running activity Task", successor)
 	}
+	assertLocalReadingCurrentActivity(f.t, successor, "midori")
 	if successorRuns, err := f.tasks.ListRuns(ctx, domaintask.RunFilter{TaskID: successor.TaskID}); err != nil || len(successorRuns) != 0 {
-		f.t.Fatalf("passive successor Runs=%+v err=%v, want no execution Run", successorRuns, err)
+		f.t.Fatalf("successor Runs=%+v err=%v, want no execution Run", successorRuns, err)
 	}
 	current, err := f.tasks.SnapshotCurrentActivities(ctx, []string{"midori"})
 	if err != nil || current["midori"].Task.TaskID != successor.TaskID {
-		f.t.Fatalf("current midori activity=%+v err=%v, want the passive successor", current, err)
+		f.t.Fatalf("current midori activity=%+v err=%v, want the reading successor", current, err)
 	}
 	return execution
 }
@@ -247,7 +247,7 @@ func TestActionMemoryPromotionRunnerAgainstTheRealClaim(t *testing.T) {
 				t.Fatalf("Processed=%v, want %v", result.Processed, tc.wantProcessed)
 			}
 			if tc.wantCreated {
-				f.assertOneExecutionAndEvaluatingSuccessor()
+				f.assertOneExecutionAndReadingSuccessor()
 			} else {
 				f.assertNoExecutionSubject()
 			}
@@ -271,7 +271,7 @@ func TestActionMemoryPromotionRunnerLeavesNothingOnEveryIdleTickAfterTheWorkIsDo
 	if err != nil || !result.Processed {
 		t.Fatalf("first RunOne result=%#v err=%v, want the job processed", result, err)
 	}
-	firstExecution := f.assertOneExecutionAndEvaluatingSuccessor()
+	firstExecution := f.assertOneExecutionAndReadingSuccessor()
 	for tick := 1; tick <= 20; tick++ {
 		f.clock = t0.Add(time.Duration(tick) * 11 * time.Second)
 		result, err := f.runner.RunOne(context.Background())
@@ -279,7 +279,7 @@ func TestActionMemoryPromotionRunnerLeavesNothingOnEveryIdleTickAfterTheWorkIsDo
 			f.t.Fatalf("tick %d result=%#v err=%v, want an idle tick", tick, result, err)
 		}
 	}
-	lastExecution := f.assertOneExecutionAndEvaluatingSuccessor()
+	lastExecution := f.assertOneExecutionAndReadingSuccessor()
 	if lastExecution.TaskID != firstExecution.TaskID {
 		t.Fatalf("idle ticks changed the execution Task from %s to %s", firstExecution.TaskID, lastExecution.TaskID)
 	}

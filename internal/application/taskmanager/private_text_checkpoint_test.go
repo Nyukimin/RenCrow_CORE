@@ -65,9 +65,12 @@ func TestTerminalForegroundRestoresActivePrivateRootWithoutChangingOtherActor(t 
 		t.Fatal(err)
 	}
 	current, err = manager.SnapshotCurrentActivities(ctx, []string{"mio", "shiro"})
-	if err != nil || current["mio"].Task.Activity == nil || current["mio"].Task.Activity.Kind != domaintask.ActivityKindEvaluating ||
+	if err != nil || current["mio"].Task.Activity == nil || current["mio"].Task.Activity.Kind != domaintask.ActivityKindHobby ||
 		current["shiro"].Task.TaskID != otherActorTask.TaskID {
-		t.Fatalf("current activities after private completion=%#v err=%v, want Mio Evaluating and Shiro unchanged", current, err)
+		t.Fatalf("current activities after private completion=%#v err=%v, want Mio reading and Shiro unchanged", current, err)
+	}
+	if text, ok := domaintask.LocalReadingText(current["mio"].Task); !ok || strings.TrimSpace(text) == "" {
+		t.Fatalf("private completion successor=%#v has no recoverable local text", current["mio"].Task)
 	}
 }
 
