@@ -1035,6 +1035,74 @@ func TestValidAgentWorkAcceptsOnlyBoundedNonblankInboxTitles(t *testing.T) {
 	}
 }
 
+func TestAgentWorkKeepsCanonicalCurrentTaskWhenTaskQueueIsUnavailable(t *testing.T) {
+	observed := time.Date(2026, 12, 3, 6, 0, 0, 0, time.UTC)
+	work := viewerAgentWork{ObservedAt: observed, Actors: make([]viewerAgentWorkActor, 0, len(canonicalActorIDs))}
+	for _, actorID := range canonicalActorIDs {
+		actor := viewerAgentWorkActor{
+			ActorID: actorID, HeartbeatState: "running",
+			Availability: agentWorkAvailability{
+				Heartbeat: "available", Tasks: "available", RunQueue: "available",
+				BoardInbox: "available", ForegroundWaiters: "available",
+			},
+			QueueCompleteness: "complete", CurrentTasks: []json.RawMessage{}, WaitingQueue: []json.RawMessage{},
+			BoardInboxQueue:   []agentBoardInboxItem{},
+			ForegroundWaiters: &agentForegroundWaiters{Count: 0, Items: []agentForegroundWaiter{}},
+		}
+		if actorID == "shiro" {
+			actor.Availability.Tasks = "unavailable"
+			actor.Availability.RunQueue = "unavailable"
+			actor.QueueCompleteness = "incomplete"
+			actor.CurrentTasks = []json.RawMessage{json.RawMessage(`{"task_id":"shiro-current","title":"作業中","status":"running","queue_class":"task_only"}`)}
+			actor.WaitingQueue = nil
+		} else if actorID == "ao" {
+			actor.Availability.Tasks = "unavailable"
+			actor.Availability.RunQueue = "unavailable"
+			actor.QueueCompleteness = "incomplete"
+			actor.CurrentTasks = nil
+			actor.WaitingQueue = nil
+		}
+		work.Actors = append(work.Actors, actor)
+	}
+	if !validAgentWork(work) {
+		t.Fatal("canonical current Task should remain valid when Task queue listing is unavailable")
+	}
+
+	snapshot := studioSnapshot{Observed: observed, Agents: []studioAgent{}}
+	projectAgentWork(&snapshot, work)
+	var shiro *studioAgent
+	for i := range snapshot.Agents {
+		if snapshot.Agents[i].ID == "shiro" {
+			shiro = &snapshot.Agents[i]
+			break
+		}
+	}
+	var currentTask struct {
+		TaskID string `json:"task_id"`
+	}
+	if shiro != nil && shiro.CurrentTasks != nil && len(*shiro.CurrentTasks) == 1 {
+		if err := json.Unmarshal((*shiro.CurrentTasks)[0], &currentTask); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if shiro == nil || shiro.CurrentTasks == nil || len(*shiro.CurrentTasks) != 1 ||
+		currentTask.TaskID != "shiro-current" || len(shiro.TaskRefs) != 1 || shiro.TaskStackHead == nil ||
+		shiro.TaskStackHead.ID != "shiro-current" || shiro.TaskQueue != nil || shiro.Availability == nil ||
+		shiro.Availability.Tasks != "partial" || shiro.Availability.RunQueue != "unavailable" {
+		t.Fatalf("Shiro independent current Task projection = %+v; want current retained and unknown queue omitted", shiro)
+	}
+	var ao *studioAgent
+	for i := range snapshot.Agents {
+		if snapshot.Agents[i].ID == "ao" {
+			ao = &snapshot.Agents[i]
+			break
+		}
+	}
+	if ao == nil || ao.Availability == nil || ao.Availability.Tasks != "unavailable" || ao.CurrentTasks != nil || ao.TaskQueue != nil {
+		t.Fatalf("AO current-unavailable projection = %+v; want unavailable with both task arrays omitted", ao)
+	}
+}
+
 func TestReadOwnerTokenUsesProtectedTokenValidation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agent-ops.token")
 	const token = "core-agent-work-owner-token-012345"

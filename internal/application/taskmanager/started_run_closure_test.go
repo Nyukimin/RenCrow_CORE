@@ -174,6 +174,117 @@ func TestCloseStartedRunUsesIndependentAdmission(t *testing.T) {
 	}
 }
 
+type retryableAdmissionBusyError struct{}
+
+func (retryableAdmissionBusyError) Error() string {
+	return "Task persistence admission is busy (cause=sync_writer)"
+}
+func (retryableAdmissionBusyError) TaskAdmissionBusy() bool { return true }
+func (retryableAdmissionBusyError) Unwrap() error           { return taskpersistence.ErrTaskAdmissionBusy }
+func (retryableAdmissionBusyError) CauseCode() string       { return "sync_writer" }
+
+type closeCodeTestError string
+
+func (e closeCodeTestError) Error() string     { return "private diagnostic detail" }
+func (e closeCodeTestError) CauseCode() string { return string(e) }
+
+func TestStartedRunCloseErrorCodeReadsOnlyTheCloseFailure(t *testing.T) {
+	providerCause := closeCodeTestError("sync_writer")
+	closeFailure := errors.New("private completion failure")
+	joined := errors.Join(providerCause, &startedRunCompletionFailure{err: closeFailure})
+	if got := StartedRunCloseErrorCode(joined); got != "other" {
+		t.Fatalf("StartedRunCloseErrorCode() = %q, want close failure class, not provider cause class", got)
+	}
+	joined = errors.Join(errors.New("private provider body"), &startedRunCompletionFailure{err: closeCodeTestError("sync_writer")})
+	if got := StartedRunCloseErrorCode(joined); got != "task_admission_busy_sync_writer" {
+		t.Fatalf("StartedRunCloseErrorCode() = %q, want allowlisted close-side sync_writer class", got)
+	}
+}
+
+type busyOnceCompletionStore struct {
+	domaintask.Store
+	queue   *persistencequeue.Queue[persistencequeue.PersistenceCommand]
+	tickets interface {
+		TaskTransactionWithTicket(context.Context, modulecore.TaskID, func(domaintask.Store) error) (persistencequeue.Ticket, error)
+	}
+
+	mu            sync.Mutex
+	busyRemaining int
+	admissions    int
+}
+
+func (s *busyOnceCompletionStore) MatchesPersistenceQueue(queue *persistencequeue.Queue[persistencequeue.PersistenceCommand]) bool {
+	return s != nil && s.queue == queue
+}
+
+func (s *busyOnceCompletionStore) TaskTransactionWithTicket(ctx context.Context, taskID modulecore.TaskID, fn func(domaintask.Store) error) (persistencequeue.Ticket, error) {
+	s.mu.Lock()
+	s.admissions++
+	if s.busyRemaining > 0 {
+		s.busyRemaining--
+		s.mu.Unlock()
+		return 0, retryableAdmissionBusyError{}
+	}
+	s.mu.Unlock()
+	return s.tickets.TaskTransactionWithTicket(ctx, taskID, fn)
+}
+
+func TestCloseStartedRunRetriesOnlyRetryableAdmissionBeforeExactCompletionCAS(t *testing.T) {
+	manager, _, task, run := startQueueBackedRunForClosureAs(t, "mio")
+	base, ok := manager.store.(*taskpersistence.JSONLStore)
+	if !ok {
+		t.Fatalf("Task store = %T, want indexed JSONL owner", manager.store)
+	}
+	store := &busyOnceCompletionStore{
+		Store:         base,
+		queue:         manager.sharedPersistenceQueue(),
+		tickets:       base,
+		busyRemaining: 1,
+	}
+	manager.store = store
+	actorID := "mio"
+	cause := errors.New("provider error body is private")
+	err := manager.CloseStartedRun(context.Background(), task.TaskID, run.RunID, actorID, RunOutcomeOf(cause, ""), cause)
+	if !errors.Is(err, cause) || errors.Is(err, ErrStartedRunNotClosed) {
+		t.Fatalf("CloseStartedRun = %v, want the provider cause after successful retry", err)
+	}
+	gotTask, err := manager.Get(context.Background(), task.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotRun, err := manager.GetRun(context.Background(), run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotTask.Status != domaintask.StatusFailed || gotRun.Status != domaintask.RunStatusFailed || gotRun.Assignee != actorID {
+		t.Fatalf("Task/Run = %s/%s assignee=%q, want failed/failed %s", gotTask.Status, gotRun.Status, gotRun.Assignee, actorID)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.busyRemaining != 0 || store.admissions != 2 {
+		t.Fatalf("completion admissions=%d busyRemaining=%d, want one busy rejection then one exact CAS admission", store.admissions, store.busyRemaining)
+	}
+}
+
+func TestCloseStartedRunDoesNotRetryNonBusyAdmissionFailure(t *testing.T) {
+	manager, _, task, run := startQueueBackedRunForClosure(t)
+	// A closed writer queue is a terminal queue failure, not temporary admission
+	// contention. Closing it makes the admission contract fail without a ticket.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := manager.sharedPersistenceQueue().Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	err := manager.CloseStartedRun(context.Background(), task.TaskID, run.RunID, "shiro", RunOutcome{Status: domaintask.StatusFailed}, nil)
+	if !errors.Is(err, ErrStartedRunNotClosed) {
+		t.Fatalf("CloseStartedRun = %v, want non-retryable queue failure", err)
+	}
+	got, getErr := manager.GetRun(context.Background(), run.RunID)
+	if getErr != nil || got.Status != domaintask.RunStatusRunning {
+		t.Fatalf("Run = %#v err=%v, want running after non-retryable admission failure", got, getErr)
+	}
+}
+
 func TestCloseStartedRunPreservesActorOwnershipAndIsIdempotent(t *testing.T) {
 	manager, _, task, run := startQueueBackedRunForClosure(t)
 	for _, actorID := range []string{"mio", "", "   "} {
@@ -204,6 +315,10 @@ func TestCloseStartedRunPreservesActorOwnershipAndIsIdempotent(t *testing.T) {
 }
 
 func startQueueBackedRunForClosure(t *testing.T) (*Manager, *persistencequeue.Queue[persistencequeue.PersistenceCommand], domaintask.Task, domaintask.Run) {
+	return startQueueBackedRunForClosureAs(t, "shiro")
+}
+
+func startQueueBackedRunForClosureAs(t *testing.T, actorID string) (*Manager, *persistencequeue.Queue[persistencequeue.PersistenceCommand], domaintask.Task, domaintask.Run) {
 	t.Helper()
 	root, err := os.MkdirTemp(".", ".started-run-closure-")
 	if err != nil {
@@ -239,7 +354,7 @@ func startQueueBackedRunForClosure(t *testing.T) (*Manager, *persistencequeue.Qu
 		t.Fatal(err)
 	}
 	task, run, err := manager.CreateAndStartRun(context.Background(), domaintask.Task{
-		Title: "close", Route: domaintask.RouteGeneral, Assignee: "shiro",
+		Title: "close", Route: domaintask.RouteGeneral, OwnerID: actorID, Assignee: actorID,
 	}, domaintask.SharedRoleContext{})
 	if err != nil {
 		t.Fatal(err)

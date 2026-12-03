@@ -126,7 +126,7 @@ func TestEvaluateAndRevalidateSearchesRelatedAndPersistsSevenDimensions(t *testi
 	}}
 	evaluator := &revalidationEvaluatorStub{}
 	service := NewService(store, nil).WithClock(func() time.Time { return now }).WithRevalidationEvaluator(evaluator)
-	item, err := service.EvaluateAndRevalidate(context.Background(), "subject")
+	item, err := service.EvaluateAndRevalidate(backlogActionContext(t), "subject")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestRunEligibleRevalidationsIsBoundedAndSkipsHold(t *testing.T) {
 	hold.NextReviewTrigger = "dependency complete"
 	store := &memoryItemStore{items: []domainbacklog.Item{eligible("oldest", 10*24*time.Hour), eligible("second", 9*24*time.Hour), eligible("young", 2*24*time.Hour), hold}}
 	service := NewService(store, nil).WithClock(func() time.Time { return now }).WithRevalidationEvaluator(&revalidationEvaluatorStub{})
-	report, err := service.RunEligibleRevalidations(context.Background(), 1)
+	report, err := service.RunEligibleRevalidations(backlogActionContext(t), 1)
 	if err != nil {
 		t.Fatal(err)
 	}

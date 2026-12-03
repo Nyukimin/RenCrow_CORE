@@ -39,12 +39,59 @@ import (
 // (Heartbeat, OPS ingress, Tool attempts). Each write gets its own budget.
 const StartedRunTerminalWriteTimeout = 60 * time.Second
 
+const (
+	startedRunCompletionRetryInitialDelay = 100 * time.Millisecond
+	startedRunCompletionRetryMaxDelay     = time.Second
+)
+
 // ErrStartedRunNotClosed marks an error that carries a failed terminal write:
 // the Run, and with it the Task, is still running and holds its execution slot.
 // A caller that does not report a plain cancellation must still report an error
 // that carries this marker, because a cancelled run is the likely moment for the
 // terminal write to fail too.
 var ErrStartedRunNotClosed = errors.New("started run was not closed")
+
+type startedRunCompletionFailure struct {
+	err error
+}
+
+func (e *startedRunCompletionFailure) Error() string {
+	if e == nil || e.err == nil {
+		return "started run completion failed"
+	}
+	return e.err.Error()
+}
+
+func (e *startedRunCompletionFailure) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.err
+}
+
+// StartedRunCloseErrorCode returns a safe, allowlisted diagnostic for the
+// TaskManager close failure in an error returned by CloseStartedRun. It
+// deliberately ignores any separate work/provider cause joined into the error.
+func StartedRunCloseErrorCode(err error) string {
+	var failure *startedRunCompletionFailure
+	if !errors.As(err, &failure) || failure == nil {
+		return "other"
+	}
+	var coded interface{ CauseCode() string }
+	if errors.As(failure.err, &coded) {
+		switch coded.CauseCode() {
+		case "state_lock", "sync_writer", "concurrent_admitted", "index_lock", "store_lock", "transaction_lock":
+			return "task_admission_busy_" + coded.CauseCode()
+		}
+	}
+	if errors.Is(failure.err, context.DeadlineExceeded) {
+		return "deadline_exceeded"
+	}
+	if errors.Is(failure.err, context.Canceled) {
+		return "cancelled"
+	}
+	return "other"
+}
 
 // RunOutcome is how a started Run ended: the terminal status of its Task and
 // the summary recorded with it.
@@ -102,14 +149,30 @@ func (m *Manager) CloseStartedRun(ctx context.Context, taskID modulecore.TaskID,
 	defer cancel()
 	var err error
 	if m.RunCompletionAdmissionAvailable() {
-		ticket, admitErr := m.admitRunCompletionForActor(closeCtx, taskID, runID, actorID, outcome.Status, outcome.Summary, "")
-		if admitErr != nil {
-			err = admitErr
-		} else {
-			err = m.WaitRunCompletion(closeCtx, ticket, taskID, runID, outcome.Status)
-			if err == nil {
-				err = m.VerifyRunCompletion(closeCtx, taskID, runID, actorID, outcome.Status)
+		delay := startedRunCompletionRetryInitialDelay
+		for {
+			ticket, admitErr := m.admitRunCompletionForActor(closeCtx, taskID, runID, actorID, outcome.Status, outcome.Summary, "")
+			if admitErr == nil {
+				err = m.WaitRunCompletion(closeCtx, ticket, taskID, runID, outcome.Status)
+				if err == nil {
+					err = m.VerifyRunCompletion(closeCtx, taskID, runID, actorID, outcome.Status)
+				}
+				break
 			}
+			if ticket != 0 || !isTaskAdmissionBusy(admitErr) {
+				err = admitErr
+				break
+			}
+			select {
+			case <-closeCtx.Done():
+				err = errors.Join(admitErr, closeCtx.Err())
+			case <-time.After(delay):
+				delay = min(delay*2, startedRunCompletionRetryMaxDelay)
+				// A new admission re-reads the exact Run and repeats the owner CAS;
+				// only pre-ticket busy rejection reaches this retry path.
+				continue
+			}
+			break
 		}
 	} else {
 		run, loadErr := m.GetRun(closeCtx, runID)
@@ -124,9 +187,15 @@ func (m *Manager) CloseStartedRun(ctx context.Context, taskID modulecore.TaskID,
 		}
 	}
 	if err != nil {
-		return errors.Join(cause, fmt.Errorf("%w: complete run: %w", ErrStartedRunNotClosed, err))
+		failure := &startedRunCompletionFailure{err: err}
+		return errors.Join(cause, fmt.Errorf("%w: complete run: %w", ErrStartedRunNotClosed, failure))
 	}
 	return cause
+}
+
+func isTaskAdmissionBusy(err error) bool {
+	var busy interface{ TaskAdmissionBusy() bool }
+	return errors.As(err, &busy) && busy.TaskAdmissionBusy()
 }
 
 // AbortStartedRun closes a Run whose work never began, because the preparation

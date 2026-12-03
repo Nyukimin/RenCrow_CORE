@@ -57,6 +57,13 @@ func (e *TaskAdmissionBusyError) CauseCode() string {
 	return string(e.causeCode)
 }
 
+// TaskAdmissionBusy reports that the admitted Task transaction was rejected
+// before it entered the owner transaction. Callers may retry it within their
+// own budget.
+func (e *TaskAdmissionBusyError) TaskAdmissionBusy() bool {
+	return e != nil
+}
+
 func taskAdmissionBusy(cause taskAdmissionBusyCause) error {
 	return &TaskAdmissionBusyError{causeCode: cause}
 }

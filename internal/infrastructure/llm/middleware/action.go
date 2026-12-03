@@ -149,7 +149,7 @@ func (p *actionProvider) begin(ctx context.Context, operation string) (context.C
 			if callErr == nil {
 				log.Printf("[LLM][settlement] run_close_failed task_id=%s run_id=%s action_id=%s error=%q", identity.TaskID, identity.RunID, action.ActionID, err)
 			} else {
-				log.Printf("[LLM][settlement] run_close_failed task_id=%s run_id=%s action_id=%s provider_error_redacted=true", identity.TaskID, identity.RunID, action.ActionID)
+				log.Printf("[LLM][settlement] run_close_failed task_id=%s run_id=%s action_id=%s provider_error_redacted=true close_error_code=%s", identity.TaskID, identity.RunID, action.ActionID, taskmanager.StartedRunCloseErrorCode(err))
 			}
 		}
 		return err

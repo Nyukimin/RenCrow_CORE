@@ -377,7 +377,7 @@ func validAgentWork(work viewerAgentWork) bool {
 		if actor.Availability.Tasks == "available" && (actor.CurrentTasks == nil || actor.WaitingQueue == nil) {
 			return false
 		}
-		if actor.Availability.Tasks == "unavailable" && (actor.CurrentTasks != nil || actor.WaitingQueue != nil) {
+		if actor.Availability.Tasks == "unavailable" && actor.WaitingQueue != nil {
 			return false
 		}
 		if actor.Availability.BoardInbox == "available" && actor.BoardInboxQueue == nil {
@@ -461,21 +461,22 @@ func projectAgentWork(snapshot *studioSnapshot, work viewerAgentWork) {
 		} else if actor.Availability.Heartbeat == "available" {
 			freshness = studioObservationFreshness(snapshot.Observed, work.ObservedAt)
 		}
+		availability := actor.Availability
+		if availability.Tasks == "unavailable" && actor.CurrentTasks != nil {
+			availability.Tasks = "partial"
+		}
 		agent := studioAgent{
 			ID: actor.ActorID, ActorID: actor.ActorID, Name: coreActors[actor.ActorID], Kind: "core", Role: coreRoles[actor.ActorID],
-			State: state, HeartbeatState: actor.HeartbeatState, Availability: &actor.Availability,
+			State: state, HeartbeatState: actor.HeartbeatState, Availability: &availability,
 			QueueCompleteness: actor.QueueCompleteness,
 			ActivityKind:      actor.ActivityKind, ActivityTitle: actor.ActivityTitle,
 			TaskRefs: []coreRef{}, Source: ref("agent_work", actor.ActorID), Observed: &work.ObservedAt, Freshness: freshness,
 		}
-		if actor.Availability.Tasks == "unavailable" {
-			// The CORE response uses null when Task data is unavailable. Omit the
-			// arrays so the UI cannot mistake unknown work for an empty queue.
-		} else {
+		if actor.CurrentTasks != nil {
+			// The canonical current activity is read independently from the
+			// assignee Task queue, so retain it when only queue listing failed.
 			current := append([]json.RawMessage{}, actor.CurrentTasks...)
-			queue := append([]json.RawMessage{}, actor.WaitingQueue...)
 			agent.CurrentTasks = &current
-			agent.TaskQueue = &queue
 			agent.TaskRefs = []coreRef{}
 			agent.TaskStackHead = nil
 			for _, row := range actor.CurrentTasks {
@@ -491,6 +492,10 @@ func projectAgentWork(snapshot *studioSnapshot, work viewerAgentWork) {
 					}
 				}
 			}
+		}
+		if actor.Availability.Tasks != "unavailable" {
+			queue := append([]json.RawMessage{}, actor.WaitingQueue...)
+			agent.TaskQueue = &queue
 		}
 		if actor.Availability.BoardInbox == "available" {
 			inbox := append([]agentBoardInboxItem{}, actor.BoardInboxQueue...)

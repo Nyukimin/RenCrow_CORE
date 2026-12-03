@@ -12,12 +12,16 @@ import (
 	appbacklog "github.com/Nyukimin/RenCrow_CORE/internal/application/backlog"
 	domainbacklog "github.com/Nyukimin/RenCrow_CORE/internal/domain/backlog"
 	methodology "github.com/Nyukimin/RenCrow_CORE/internal/domain/developmentmethodology"
+	"github.com/Nyukimin/RenCrow_CORE/internal/domain/execution"
 	workstreampersistence "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/workstream"
 )
 
 type methodologyPromoteEvaluator struct{}
 
-func (methodologyPromoteEvaluator) Evaluate(context.Context, appbacklog.RevalidationEvaluationInput) (appbacklog.RevalidationEvaluation, error) {
+func (methodologyPromoteEvaluator) Evaluate(ctx context.Context, _ appbacklog.RevalidationEvaluationInput) (appbacklog.RevalidationEvaluation, error) {
+	if _, err := execution.IdentityFromContext(ctx); err != nil {
+		return appbacklog.RevalidationEvaluation{}, err
+	}
 	return appbacklog.RevalidationEvaluation{Proposal: appbacklog.RevalidationProposal{
 		Decision: domainbacklog.RevalidationDecisionPromote, Reason: "matured specification is ready",
 		Necessity: "required", Duplication: "none", Mergeability: "not applicable",

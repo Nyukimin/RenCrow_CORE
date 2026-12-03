@@ -74,7 +74,7 @@ func (s *Service) EvaluateAndRevalidate(ctx context.Context, id string) (domainb
 	return s.EvaluateAndRevalidateOnTrigger(ctx, id, "")
 }
 
-func (s *Service) EvaluateAndRevalidateOnTrigger(ctx context.Context, id, trigger string) (domainbacklog.Item, error) {
+func (s *Service) EvaluateAndRevalidateOnTrigger(ctx context.Context, id, trigger string) (result domainbacklog.Item, resultErr error) {
 	if s == nil || s.evaluator == nil {
 		return domainbacklog.Item{}, ErrRevalidationEvaluatorUnavailable
 	}
@@ -99,6 +99,13 @@ func (s *Service) EvaluateAndRevalidateOnTrigger(ctx context.Context, id, trigge
 	if err != nil {
 		return domainbacklog.Item{}, err
 	}
+	// The scan has selected an eligible item. Bind the review to its owner
+	// before calling the provider so nested operations share the review Run.
+	ctx, finish, err := s.beginAction(ctx, "Atlas候補の再評価・"+string(item.BacklogItemID))
+	if err != nil {
+		return domainbacklog.Item{}, err
+	}
+	defer func() { resultErr = finishAction(resultErr, finish) }()
 	evaluation, err := s.evaluator.Evaluate(ctx, RevalidationEvaluationInput{
 		Item:         item,
 		RelatedItems: relatedRevalidationItems(item, items, 24),

@@ -657,6 +657,10 @@ func assertTaskAdmissionBusyCause(t *testing.T, err error, want string) {
 	if busyErr.CauseCode() != want {
 		t.Fatalf("admission cause code = %q, want %q (error: %v)", busyErr.CauseCode(), want, err)
 	}
+	var taskAdmissionBusy interface{ TaskAdmissionBusy() bool }
+	if !errors.As(err, &taskAdmissionBusy) || !taskAdmissionBusy.TaskAdmissionBusy() {
+		t.Fatalf("admission error %T (%v) is not marked as a pre-transaction Task admission busy rejection", err, err)
+	}
 	wantMessage := ErrTaskAdmissionBusy.Error() + " (cause=" + want + ")"
 	if err.Error() != wantMessage {
 		t.Fatalf("admission error message = %q, want %q", err.Error(), wantMessage)
