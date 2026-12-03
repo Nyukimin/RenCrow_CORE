@@ -22,7 +22,7 @@ func TestBeginActionLeavesNothingWhenExecutionCapacityIsUnavailable(t *testing.T
 	}
 	service := NewService(nil, nil).WithExecutionOwners(actionmanager.New(actionStore), saturated.Manager, "shiro")
 
-	for _, name := range []string{"atlas_acquire_runnable", "atlas_recover", "atlas_revise"} {
+	for _, name := range []string{"atlas_recover", "atlas_revise"} {
 		if _, _, err := service.beginAction(context.Background(), name); !errors.Is(err, taskmanager.ErrParallelLimit) {
 			t.Fatalf("beginAction(%s) error=%v, want ErrParallelLimit", name, err)
 		}

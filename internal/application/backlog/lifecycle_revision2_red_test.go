@@ -484,7 +484,7 @@ func TestRevision2AcquireRunnableReturnsNoneWhileQueueFrozen(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := NewService(items, ws)
-	result, err := service.AcquireRunnable(backlogActionContext(t))
+	result, err := service.AcquireRunnable(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,7 +504,7 @@ func TestRevision2AcquireRunnableResumesExistingLeaseHolder(t *testing.T) {
 	}}}
 	ws := &memoryWorkstreamStore{}
 	service := NewService(items, ws).WithEvidenceVerifier(revision2Verifier{})
-	first, err := service.AcquireRunnable(backlogActionContext(t))
+	first, err := service.AcquireRunnable(context.Background())
 	if err != nil || !first.Acquired || first.Item.ImplementationUnit != "unit-resume" {
 		t.Fatalf("initial acquire=%+v err=%v", first, err)
 	}
@@ -514,7 +514,7 @@ func TestRevision2AcquireRunnableResumesExistingLeaseHolder(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("stage continuation=%v", err)
 	}
-	second, err := service.AcquireRunnable(backlogActionContext(t))
+	second, err := service.AcquireRunnable(context.Background())
 	if err != nil || !second.Acquired || second.Item.ImplementationUnit != first.Item.ImplementationUnit || second.Item.DeliveryState != domainbacklog.DeliverySpec || second.Lease.HolderUnitID != first.Lease.HolderUnitID {
 		t.Fatalf("resumed acquire=%+v err=%v", second, err)
 	}

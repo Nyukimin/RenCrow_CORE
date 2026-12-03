@@ -1082,17 +1082,13 @@ func (s *Service) resumeLiveVerifiedClosureForItem(ctx context.Context, item dom
 	if item.DeliveryState != domainbacklog.DeliveryLiveVerified {
 		return domainbacklog.Item{}, false, nil
 	}
-	unitID := strings.TrimSpace(item.ImplementationUnit)
-	if unitID == "" {
-		unitID = strings.TrimSpace(string(item.BacklogItemID))
-	}
-	revision := item.ImplementationRevision
-	if revision < 1 {
-		revision = 1
+	ownedCtx, finish, err := s.beginAction(ctx, "Complete verified Atlas item: "+string(item.BacklogItemID))
+	if err != nil {
+		return domainbacklog.Item{}, false, err
 	}
 	request := ReviseRequest{TargetDeliveryState: domainbacklog.DeliveryDone}
-	done, closeErr := s.completeLiveVerifiedClosure(ctx, item, request)
-	return done, true, closeErr
+	done, closeErr := s.completeLiveVerifiedClosure(ownedCtx, item, request)
+	return done, true, finishAction(closeErr, finish)
 }
 
 // Recover removes terminal/orphaned durable leases. It intentionally does not

@@ -324,22 +324,13 @@ func (s *Service) cancelQueueFreeze(ctx context.Context, lifecycleStore Lifecycl
 // AcquireRunnable first resumes the existing implementation lease holder.
 // Only when no lease exists does it select a dependency-eligible queued item.
 // Queue freezes are a normal no-item result, not a fallback to another item.
-func (s *Service) AcquireRunnable(ctx context.Context) (result AcquireRunnableResult, resultErr error) {
+func (s *Service) AcquireRunnable(ctx context.Context) (AcquireRunnableResult, error) {
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
 	if s.runnerExecution != nil {
 		return AcquireRunnableResult{}, fmt.Errorf("%w: runner execution is active", ErrLifecycleConflict)
 	}
-	ownedCtx, finish, err := s.beginAction(ctx, "atlas_acquire_runnable")
-	if err != nil {
-		return AcquireRunnableResult{}, err
-	}
-	result, resultErr = s.acquireRunnable(ownedCtx)
-	resultErr = finishAction(resultErr, finish)
-	return result, resultErr
-}
-
-func (s *Service) acquireRunnable(ctx context.Context) (AcquireRunnableResult, error) {
+	// Queue selection and lease acquisition precede admission of the actual work.
 	if _, frozen, err := s.ActiveQueueFreeze(ctx); err != nil {
 		return AcquireRunnableResult{}, err
 	} else if frozen {
