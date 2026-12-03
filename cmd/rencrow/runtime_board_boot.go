@@ -396,6 +396,26 @@ func (b *boardCommunicationBoot) currentComposition() *boardCommunicationComposi
 	return b.composition
 }
 
+// ensureComposition performs the same bounded connection/readiness path used
+// by the lifecycle when the heartbeat scheduler wins the startup race. It
+// does not invent an idle result: transport or pin failures are returned to
+// the scheduler as BOARD errors.
+func (b *boardCommunicationBoot) ensureComposition(ctx context.Context) (*boardCommunicationComposition, error) {
+	if b == nil || ctx == nil {
+		return nil, ErrBoardCommunicationCompositionUnavailable
+	}
+	if composition := b.currentComposition(); composition != nil {
+		return composition, nil
+	}
+	if _, err := b.openGeneration(ctx); err != nil {
+		return nil, err
+	}
+	if composition := b.currentComposition(); composition != nil {
+		return composition, nil
+	}
+	return nil, ErrBoardCommunicationCompositionUnavailable
+}
+
 func (b *boardCommunicationBoot) closeClient() {
 	if b == nil {
 		return

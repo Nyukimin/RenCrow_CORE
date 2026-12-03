@@ -41,6 +41,44 @@ func (p *boardCompositionIntegrationConversation) GenerateConversation(_ context
 	}, nil
 }
 
+func TestScheduledBoardInboxOpensConnectionBeforeLifecycle(t *testing.T) {
+	ctx := context.Background()
+	pin := boardConnectionTestPin()
+	pin.PrincipalID = domainconversation.BoardCommunicationMeetingMioPrincipalID
+	store := newBoardConnectionTestStore(t)
+	if _, err := store.PinBoardConnection(ctx, pin); err != nil {
+		t.Fatal(err)
+	}
+	wire := newBoardInboxWireHarness(t, pin)
+	scope := boardInboxTestScope(pin)
+	settings := boardConnectionTestSettings(wire.server.URL)
+	settings.AllowedChannelIDs = scope.AllowedChannelIDs
+	settings.ExpectedPrincipalID = pin.PrincipalID
+	settings.Transport.TokenSource = func(context.Context) ([]byte, error) { return []byte(boardInboxTestBearer), nil }
+	boot := &boardCommunicationBoot{
+		store: store, sessions: sessionpersistence.NewJSONSessionRepository(t.TempDir()),
+		mio: agent.NewMioAgent(nil, nil, nil, nil, nil, nil), conversation: &boardCompositionIntegrationConversation{},
+		service:  newBoardCommunicationService(boardCommunicationServiceDeps{enabled: true}),
+		settings: settings, inboxScope: scope, ownerID: pin.OwnerID,
+	}
+	defer boot.closeClient()
+	wire.identityStatus = http.StatusServiceUnavailable
+	if _, err := boot.ensureComposition(ctx); err == nil || boot.currentComposition() != nil {
+		t.Fatal("unavailable BOARD must fail the scan")
+	}
+	wire.identityStatus = http.StatusOK
+	comp, err := boot.ensureComposition(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := comp.PlanScheduledBoardWork(ctx, "mio"); err != nil || found || wire.inboxReads != 1 {
+		t.Fatalf("first scan: found=%t inbox reads=%d err=%v", found, wire.inboxReads, err)
+	}
+	if _, err := boot.openGeneration(ctx); err != nil || comp != boot.currentComposition() {
+		t.Fatalf("lifecycle did not reuse the scheduler connection: %v", err)
+	}
+}
+
 func TestBoardCommunicationCompositionRecoversOrphanOwnerSessionAndRunsRealMio(t *testing.T) {
 	ctx := context.Background()
 	databasePath := filepath.Join(t.TempDir(), "board-composition.sqlite")

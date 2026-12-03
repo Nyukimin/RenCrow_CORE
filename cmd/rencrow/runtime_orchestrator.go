@@ -366,9 +366,9 @@ func configureAgentHeartbeatScheduler(cfg *config.Config, deps *Dependencies, ro
 			}
 			return agentheartbeat.Work{}, false, nil
 		}
-		composition := boot.currentComposition()
-		if composition == nil {
-			return agentheartbeat.Work{}, false, ErrBoardCommunicationCompositionUnavailable
+		composition, err := boot.ensureComposition(ctx)
+		if err != nil {
+			return agentheartbeat.Work{}, false, err
 		}
 		return composition.PlanScheduledBoardWork(ctx, actor)
 	}
