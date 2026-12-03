@@ -95,6 +95,7 @@ WORLD連携では、COREが `life.home.fashion_show` と `life.home.reading` を
 | 設定 | 値と用途 |
 | --- | --- |
 | `heartbeat.enabled`、`heartbeat.agent_scheduler_enabled` | 既存のハートビートと10秒のエージェント着手判定を有効にする。 |
+| `heartbeat.paused_actors` | 自動着手を一時停止する担当者IDの一覧。現在タスクと受信箱を保持する。一覧から外して設定を反映すると、通常の優先順で巡回を再開する。既定は空。 |
 | `heartbeat.routine.enabled` | 日課と日記を有効にする。既定は無効。 |
 | `local_agent_ops.enabled`、`local_agent_ops.user_id` | 日課Taskのローカル所有者を既存のCOREの設定で指定する。 |
 | `board_communication` | 既存の本人別のBOARD認証を使う。BOARDの管理者がチャンネルID `diary` を登録し、日記の書き手と閲覧者にこのチャンネルの権限を与える。Mioは `rencrow-comm`、他の7名はCOREの小文字IDと同じBOARD principalを使う。 |

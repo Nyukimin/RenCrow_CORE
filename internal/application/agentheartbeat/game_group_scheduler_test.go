@@ -56,6 +56,27 @@ func TestGameGroupReservationIsAtomicAndFencesLegacyAcquisition(t *testing.T) {
 	}
 }
 
+func TestPausedActorsBlockGameGroupAdmission(t *testing.T) {
+	scheduler := New([]string{"mio", "aka"}, Sources{PausedActors: map[string]struct{}{"aka": {}}}, nil)
+	reserved, err := scheduler.TryReserveGameGroup(context.Background(), "paused-game", "game", []string{"mio", "aka"})
+	if err != nil {
+		t.Fatalf("TryReserveGameGroup error = %v", err)
+	}
+	if reserved {
+		t.Fatal("GAME group containing a paused actor was admitted")
+	}
+	ctx := context.Background()
+	if ok, err := scheduler.CanLaunchLegacyGame([]string{"mio", "aka"}); ok || !errors.Is(err, ErrActorPaused) {
+		t.Fatalf("legacy game with paused player: allowed=%t err=%v", ok, err)
+	}
+	if _, err := scheduler.AcquireGameTaskTurn(ctx, "aka", domaintask.PriorityLow, "game", "key", "session"); !errors.Is(err, ErrActorPaused) {
+		t.Fatalf("existing GAME task turn: %v", err)
+	}
+	if _, err := scheduler.AcquireGameTurn(ctx, "aka", domaintask.PriorityLow, "game"); !errors.Is(err, ErrActorPaused) {
+		t.Fatalf("existing legacy game turn: %v", err)
+	}
+}
+
 func TestGameGroupTurnBypassesQueuedOrdinaryWaiterAndClosingFencesTurns(t *testing.T) {
 	scheduler := New([]string{"aka"}, Sources{}, nil)
 	if reserved, err := scheduler.TryReserveGameGroup(context.Background(), "task-2", "herzog_zwei", []string{"aka"}); err != nil || !reserved {

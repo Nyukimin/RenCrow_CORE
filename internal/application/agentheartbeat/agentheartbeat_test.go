@@ -36,6 +36,38 @@ func TestSelectUsesPriorityAgeAndStableID(t *testing.T) {
 	}
 }
 
+func TestPausedActorSuppressesAutonomousDiscoveryButAllowsExplicitAcquire(t *testing.T) {
+	var calls atomic.Int32
+	scheduler := New([]string{"aka"}, Sources{
+		Board: func(context.Context, string) (Work, bool, error) {
+			calls.Add(1)
+			return Work{}, false, nil
+		},
+		Private: func(context.Context, string) (Work, bool, error) {
+			calls.Add(1)
+			return Work{}, false, nil
+		},
+		Idle: func(context.Context, string) (Work, bool, error) {
+			calls.Add(1)
+			return Work{}, false, nil
+		},
+		PausedActors: map[string]struct{}{"aka": {}},
+	}, nil)
+	if scheduler.CanStartIdle("aka") {
+		t.Fatal("paused actor remains eligible for autonomous idle work")
+	}
+	scheduler.Tick(context.Background())
+	time.Sleep(25 * time.Millisecond)
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("paused actor autonomous source calls = %d, want 0", got)
+	}
+	release, err := scheduler.Acquire(context.Background(), "aka", domaintask.PriorityHigh)
+	if err != nil {
+		t.Fatalf("explicit Acquire for paused actor: %v", err)
+	}
+	release()
+}
+
 func TestTickIsolatesBlockedAgentFromOtherAgent(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

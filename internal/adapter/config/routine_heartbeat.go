@@ -20,6 +20,9 @@ var (
 )
 
 func (c *Config) validateRoutineHeartbeat() error {
+	if err := validateHeartbeatPausedActors(c.Heartbeat.PausedActors); err != nil {
+		return err
+	}
 	routine := c.Heartbeat.Routine
 	if err := c.validateRoutineMedia(); err != nil {
 		return err
@@ -128,6 +131,20 @@ func (c *Config) validateRoutineHeartbeat() error {
 		if lifeToken == readToken {
 			return errors.New("heartbeat.routine.world_life_token_file must use a bearer token distinct from world_read_token_file")
 		}
+	}
+	return nil
+}
+
+func validateHeartbeatPausedActors(actors []string) error {
+	seen := make(map[string]struct{}, len(actors))
+	for _, actorID := range actors {
+		if !routineActorID(actorID) || strings.TrimSpace(actorID) != actorID {
+			return errors.New("heartbeat.paused_actors must contain canonical CORE actor IDs")
+		}
+		if _, exists := seen[actorID]; exists {
+			return errors.New("heartbeat.paused_actors must not contain duplicate actor IDs")
+		}
+		seen[actorID] = struct{}{}
 	}
 	return nil
 }

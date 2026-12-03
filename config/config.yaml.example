@@ -471,6 +471,7 @@ subagent:
 heartbeat:
   enabled: false
   agent_scheduler_enabled: false # CORE actor admission and 10-second task/BOARD selection loop
+  paused_actors: []        # 自動着手を一時停止する担当者のID。空なら全員が対象。
   interval: 30            # チェック間隔（分）、最小5分
   channel: "line"         # 通知先: line / telegram / discord / slack
   chat_id: "${RENCROW_HEARTBEAT_CHAT_ID}"  # 各チャネルの送信先ID

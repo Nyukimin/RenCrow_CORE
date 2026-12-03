@@ -551,6 +551,7 @@ func (c EconomicObjectiveConfig) DraftOnlyEnabled() bool {
 type HeartbeatConfig struct {
 	Enabled               bool                     `yaml:"enabled"`                 // ハートビート（定期タスク）の有効化（デフォルト: false）
 	AgentSchedulerEnabled bool                     `yaml:"agent_scheduler_enabled"` // エージェント着手ハートビートの有効化（デフォルト: false）
+	PausedActors          []string                 `yaml:"paused_actors"`           // 自動heartbeat対象外にするcanonical actor IDs
 	Interval              int                      `yaml:"interval"`                // チェック間隔（分）、最小5分（デフォルト: 30）
 	Channel               string                   `yaml:"channel"`                 // 通知先チャネル（line, telegram, discord, slack）
 	ChatID                string                   `yaml:"chat_id"`                 // 通知先ID（LINE user ID / Telegram chat ID / Discord channel ID / Slack channel ID）

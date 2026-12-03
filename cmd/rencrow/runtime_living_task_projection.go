@@ -5,19 +5,21 @@ import (
 	"fmt"
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/viewer"
+	"github.com/Nyukimin/RenCrow_CORE/internal/application/agentheartbeat"
 	domaintask "github.com/Nyukimin/RenCrow_CORE/internal/domain/task"
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
 )
 
 type runtimeLivingTaskProjectionReader struct {
-	tasks boardAgentWorkTaskOwner
+	scheduler *agentheartbeat.Scheduler
+	tasks     boardAgentWorkTaskOwner
 }
 
 func newRuntimeLivingTaskProjectionReader(deps *Dependencies) viewer.LivingHeartbeatActivityReader {
 	if deps == nil {
 		return runtimeLivingTaskProjectionReader{}
 	}
-	return runtimeLivingTaskProjectionReader{tasks: deps.taskManager}
+	return runtimeLivingTaskProjectionReader{tasks: deps.taskManager, scheduler: deps.agentHeartbeat}
 }
 
 func (r runtimeLivingTaskProjectionReader) CurrentRunningTaskIDs(ctx context.Context) (map[string][]modulecore.TaskID, error) {
@@ -97,6 +99,20 @@ func (r runtimeLivingTaskProjectionReader) CurrentActivities(ctx context.Context
 			activity.RoutineAvailability, activity.OngoingActivity = "available", "waiting"
 		}
 		result[actorID] = activity
+	}
+	// A paused automatic slot retains its assigned Task. Its execution state
+	// comes from the scheduler, including any explicit foreground reservation.
+	if r.scheduler != nil {
+		slots, _ := r.scheduler.LivingSnapshot(ctx, nil)
+		for _, slot := range slots {
+			if slot.State == "paused" {
+				activity := result[slot.ActorID]
+				activity.State = slot.State
+				activity.ActivityKind, activity.GameID = "", ""
+				activity.RoutineAvailability, activity.OngoingActivity = "", ""
+				result[slot.ActorID] = activity
+			}
+		}
 	}
 	return result, nil
 }

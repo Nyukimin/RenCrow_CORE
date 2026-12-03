@@ -25,6 +25,7 @@ var (
 	ErrGameActorReserved = errors.New("actor is reserved by an active GAME Task")
 	ErrGameGroupReleased = errors.New("GAME Task actor reservation was released")
 	ErrGameGroupMissing  = errors.New("GAME Task actor reservation is unavailable")
+	ErrActorPaused       = errors.New("actor is paused for automatic work")
 )
 
 // Work describes a task discovered without claiming or executing it. Run owns
@@ -98,6 +99,10 @@ type Sources struct {
 	// IdleRequiresBoard blocks Idle unless Board is configured and successfully
 	// confirms no work. A nil Board is unavailable when this is true.
 	IdleRequiresBoard bool
+	// PausedActors suppresses autonomous source discovery and GAME-group
+	// admission for these registered actors. Visibility and explicit foreground
+	// admission remain unchanged.
+	PausedActors map[string]struct{}
 }
 
 type Scheduler struct {
@@ -331,6 +336,7 @@ func (s *Scheduler) livingSnapshot(ctx context.Context, titleLookup func(context
 	}, 0, len(actors))
 	for _, actor := range actors {
 		state := s.agents[actor]
+		_, paused := s.sources.PausedActors[actor]
 		activity := LivingActivity{ActorID: actor, State: "waiting"}
 		switch {
 		case state.active != nil:
@@ -351,6 +357,10 @@ func (s *Scheduler) livingSnapshot(ctx context.Context, titleLookup func(context
 					taskID        modulecore.TaskID
 				}{activityIndex: len(activities), taskID: state.active.visibilityTaskID})
 			}
+		case paused:
+			// Paused automatic slots remain visible without being reported as
+			// available while no explicit foreground lease owns the actor.
+			activity.State = "paused"
 		case state.scanning:
 			activity.State = "checking"
 		}
@@ -542,6 +552,12 @@ func (s *Scheduler) TryReserveGameGroup(ctx context.Context, launchKey, gameID s
 	if s.closed {
 		s.mu.Unlock()
 		return false, ErrSchedulerClosed
+	}
+	for _, actor := range group.actors {
+		if _, paused := s.sources.PausedActors[actor]; paused {
+			s.mu.Unlock()
+			return false, nil
+		}
 	}
 	var wakeCtx context.Context
 	wakeTick := s.tickGeneration
@@ -742,6 +758,9 @@ func (s *Scheduler) CanLaunchLegacyGame(actors []string) (bool, error) {
 		if state == nil {
 			return false, fmt.Errorf("GAME group actor %q is not registered", actor)
 		}
+		if _, paused := s.sources.PausedActors[actor]; paused {
+			return false, ErrActorPaused
+		}
 		if state.gameGroup != nil {
 			return false, nil
 		}
@@ -915,6 +934,9 @@ func (s *Scheduler) acquire(
 	}
 	if s == nil {
 		return nil, ErrSchedulerClosed
+	}
+	if _, paused := s.sources.PausedActors[actor]; paused && activityKind == ActivityKindGame {
+		return nil, ErrActorPaused
 	}
 	if current, ok := ctx.Value(reservationContextKey{}).(*reservation); ok && current.scheduler == s && current.owns(actor) {
 		s.mu.Lock()
@@ -1093,7 +1115,8 @@ func (s *Scheduler) CanStartIdle(actorID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	state := s.agents[actorID]
-	return !s.closed && state != nil && state.gameGroup == nil && state.gameController == nil && state.active == nil && len(state.waiters) == 0
+	_, paused := s.sources.PausedActors[actorID]
+	return !s.closed && !paused && state != nil && state.gameGroup == nil && state.gameController == nil && state.active == nil && len(state.waiters) == 0
 }
 
 // Select returns the highest-priority work, then the oldest item, then the
@@ -1125,7 +1148,8 @@ func (s *Scheduler) kickScanMode(parent context.Context, actor string, tickGener
 	state := s.agents[actor]
 	groupControllerOnly := state != nil && state.gameGroup != nil
 	activePrivate := state != nil && state.active != nil && state.active.background && state.active.source == workSourcePrivate && !state.active.idle
-	if state == nil || s.closed || parent.Err() != nil {
+	_, paused := s.sources.PausedActors[actor]
+	if state == nil || s.closed || paused || parent.Err() != nil {
 		s.mu.Unlock()
 		return
 	}
@@ -1208,7 +1232,6 @@ func (s *Scheduler) scanActor(parent, scanCtx context.Context, actor string, all
 			s.kickScanMode(next, actor, nextTick, nextAllowIdle)
 		}
 	}()
-
 	boardOnly := expectedActive != nil
 	var work Work
 	var source workSource
@@ -1468,6 +1491,9 @@ func (s *Scheduler) startIdleGroup(parent context.Context, actor string, work Wo
 			return
 		}
 		seen[participant] = struct{}{}
+		if _, paused := s.sources.PausedActors[participant]; paused {
+			return
+		}
 		actors = append(actors, participant)
 	}
 

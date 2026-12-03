@@ -499,6 +499,7 @@ func configureAgentHeartbeatScheduler(cfg *config.Config, deps *Dependencies, ro
 	sources := agentheartbeat.Sources{
 		DueRoutine: dueRoutineSource, Board: boardSource, Private: privateSource, Idle: idleSource,
 		IdleRequiresBoard: cfg.Heartbeat.Routine.Enabled && cfg.BoardCommunication.Enabled,
+		PausedActors:      pausedHeartbeatActors(cfg.Heartbeat.PausedActors),
 	}
 	sources.Idle = externalGameResumeIdleSource(sources.Idle, deps)
 	sources.DueRoutine = wrapWorkSourceWithGameResume(sources.DueRoutine, deps)
@@ -544,6 +545,14 @@ func configureAgentHeartbeatScheduler(cfg *config.Config, deps *Dependencies, ro
 	if deps.responseFirst != nil && deps.responseFirst.runtime != nil {
 		deps.responseFirst.runtime.SetActorAdmission(deps.agentAdmission)
 	}
+}
+
+func pausedHeartbeatActors(actorIDs []string) map[string]struct{} {
+	paused := make(map[string]struct{}, len(actorIDs))
+	for _, actorID := range actorIDs {
+		paused[actorID] = struct{}{}
+	}
+	return paused
 }
 
 func configuredNewsSearchProvider(cfg *config.Config) string {

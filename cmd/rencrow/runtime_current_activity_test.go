@@ -99,6 +99,39 @@ func (r currentActivityGameReader) SessionSummary(context.Context, string) (game
 	return r.summary, nil
 }
 
+func TestPausedHeartbeatKeepsCurrentAssignmentVisible(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	owner, closeStore := newCurrentActivityTestOwner(t)
+	defer closeStore()
+	if err := initializeAgentCurrentActivities(ctx, owner, "mio", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	scanned := make(chan struct{}, 1)
+	s := agentheartbeat.New(agentHeartbeatActorIDs, agentheartbeat.Sources{
+		PausedActors: map[string]struct{}{"aka": {}},
+		Board: func(context.Context, string) (agentheartbeat.Work, bool, error) {
+			select {
+			case scanned <- struct{}{}:
+			default:
+			}
+			return agentheartbeat.Work{}, false, nil
+		},
+	}, nil)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = s.Start(ctx) }()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-scanned:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no active actor scanned")
+	}
+	v, err := (runtimeLivingTaskProjectionReader{tasks: owner, scheduler: s}).CurrentActivities(ctx)
+	if err != nil || len(v) != len(agentHeartbeatActorIDs) || v["aka"].State != "paused" || v["aka"].Task.TaskID == "" || v["mio"].State == "paused" {
+		t.Fatalf("paused actor projection: count=%d aka=%q mio=%q err=%v", len(v), v["aka"].State, v["mio"].State, err)
+	}
+}
+
 func TestCurrentActivityBootstrapCreatesOneCanonicalTaskPerActor(t *testing.T) {
 	ctx := context.Background()
 	owner, closeStore := newCurrentActivityTestOwner(t)

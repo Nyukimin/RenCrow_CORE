@@ -77,6 +77,31 @@ func TestRoutineHeartbeatRequiresRuntimeAndBoardOwners(t *testing.T) {
 	}
 }
 
+func TestRoutineHeartbeatPausedActorsValidateCanonicalUniqueIDs(t *testing.T) {
+	cfg := validRoutineHeartbeatConfig()
+	cfg.Heartbeat.PausedActors = []string{"aka", "ao", "kin", "gin"}
+	if err := cfg.validateRoutineHeartbeat(); err != nil {
+		t.Fatalf("valid paused actor list: %v", err)
+	}
+	for _, tt := range []struct {
+		name string
+		list []string
+		want string
+	}{
+		{name: "unknown", list: []string{"lumina"}, want: "canonical CORE actor IDs"},
+		{name: "whitespace", list: []string{" aka"}, want: "canonical CORE actor IDs"},
+		{name: "duplicate", list: []string{"aka", "aka"}, want: "duplicate actor IDs"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			caseCfg := validRoutineHeartbeatConfig()
+			caseCfg.Heartbeat.PausedActors = tt.list
+			if err := caseCfg.validateRoutineHeartbeat(); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("validateRoutineHeartbeat error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestRoutineHeartbeatAllowsDiaryOnlyScopeWithoutRooms(t *testing.T) {
 	cfg := validRoutineHeartbeatConfig()
 	cfg.Heartbeat.Routine.SharedRooms = nil
