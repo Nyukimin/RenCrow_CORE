@@ -56,18 +56,24 @@ type LeadAgentRunRecord struct {
 	StartedEventID modulecore.EventID
 }
 
-func resolveLeadAgentRun(ctx context.Context, lifecycle *taskLifecycle, taskID modulecore.TaskID, recorder SuperAgentRuntimeRecorder, controller SuperAgentRunController) (modulecore.RunID, error) {
-	if lifecycle == nil {
+// resolveLeadAgentRun consumes the exact identity already verified and bound
+// by this turn's activation, before the Lead Agent or its subagents start.
+func (a *taskLifecycleActivation) resolveLeadAgentRun(taskID modulecore.TaskID, actor string, recorder SuperAgentRuntimeRecorder, controller SuperAgentRunController) (modulecore.RunID, error) {
+	if a.lifecycle == nil {
 		if recorder != nil || controller != nil {
 			return "", fmt.Errorf("active run for task %s is unavailable", taskID)
 		}
 		return "", nil
 	}
-	run, err := lifecycle.activeRunForTask(ctx, taskID)
+	canonicalActor, err := canonicalCoreActor(actor)
 	if err != nil {
 		return "", fmt.Errorf("resolve active run for lead agent: %w", err)
 	}
-	return run.RunID, nil
+	execution := a.actorTasks[canonicalActor]
+	if execution.taskID != taskID || execution.runID == "" {
+		return "", fmt.Errorf("resolve active run for lead agent: no bound execution for task %s and actor %s", taskID, canonicalActor)
+	}
+	return execution.runID, nil
 }
 
 func validateLeadAgentIdentity(taskID modulecore.TaskID, runID modulecore.RunID, actor string) (string, error) {

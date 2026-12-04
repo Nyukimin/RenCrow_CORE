@@ -969,7 +969,7 @@ func (o *MessageOrchestrator) ProcessMessage(ctx context.Context, req ProcessMes
 					return nil, activateErr
 				}
 				turntiming.Mark(ctx, turntiming.PointLeadRunResolutionStarted)
-				leadRunID, err = resolveLeadAgentRun(ctx, o.taskLifecycle, taskID, o.superAgentRuns, o.superAgentRunController)
+				leadRunID, err = taskActivation.resolveLeadAgentRun(taskID, actor, o.superAgentRuns, o.superAgentRunController)
 				turntiming.Mark(ctx, turntiming.PointLeadRunResolutionEnded)
 				if err != nil {
 					earlyStream.fail(err)
@@ -1123,7 +1123,7 @@ func (o *MessageOrchestrator) ProcessMessage(ctx context.Context, req ProcessMes
 			return ProcessMessageResponse{}, activateErr
 		}
 		turntiming.Mark(ctx, turntiming.PointLeadRunResolutionStarted)
-		leadRunID, err = resolveLeadAgentRun(ctx, o.taskLifecycle, taskID, o.superAgentRuns, o.superAgentRunController)
+		leadRunID, err = taskActivation.resolveLeadAgentRun(taskID, actor, o.superAgentRuns, o.superAgentRunController)
 		turntiming.Mark(ctx, turntiming.PointLeadRunResolutionEnded)
 		if err != nil {
 			return ProcessMessageResponse{}, err

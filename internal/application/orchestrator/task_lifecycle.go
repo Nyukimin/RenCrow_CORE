@@ -82,9 +82,14 @@ type taskLifecycleActivation struct {
 	routingEventID  modulecore.EventID
 	route           routing.Route
 	rootAssignee    string
-	actorTasks      map[string]modulecore.TaskID
+	actorTasks      map[string]activatedTaskExecution
 	cleanups        []func()
 	timingActivated bool
+}
+
+type activatedTaskExecution struct {
+	taskID modulecore.TaskID
+	runID  modulecore.RunID
 }
 
 func newTaskLifecycleActivation(lifecycle *taskLifecycle, events taskLifecycleEventPort, req ProcessMessageRequest, attachedTask *domaintask.Task, rootAssignee string) (*taskLifecycleActivation, func()) {
@@ -96,7 +101,7 @@ func newTaskLifecycleActivation(lifecycle *taskLifecycle, events taskLifecycleEv
 		rootTaskID:   modulecore.TaskID(req.RootTaskID),
 		traceID:      modulecore.TraceID(req.TraceID),
 		rootAssignee: rootAssignee,
-		actorTasks:   make(map[string]modulecore.TaskID),
+		actorTasks:   make(map[string]activatedTaskExecution),
 	}
 	return activation, func() {
 		for index := len(activation.cleanups) - 1; index >= 0; index-- {
@@ -141,8 +146,8 @@ func (a *taskLifecycleActivation) Activate(ctx context.Context, route routing.Ro
 			return "", attachedTaskMismatchf("attached task assignee mismatch: saved=%s decided=%s", savedActor, actor)
 		}
 	}
-	if existing := a.actorTasks[actor]; existing != "" {
-		return existing, nil
+	if existing := a.actorTasks[actor]; existing.taskID != "" {
+		return existing.taskID, nil
 	}
 	if a.routingEventID == "" {
 		routingFrom := taskLifecycleMio
@@ -171,7 +176,7 @@ func (a *taskLifecycleActivation) Activate(ctx context.Context, route routing.Ro
 		if a.attachedTask != nil {
 			return "", fmt.Errorf("attached task requires configured lifecycle")
 		}
-		a.actorTasks[actor] = a.rootTaskID
+		a.actorTasks[actor] = activatedTaskExecution{taskID: a.rootTaskID}
 		return a.rootTaskID, nil
 	}
 	if a.attachedTask != nil {
@@ -198,10 +203,11 @@ func (a *taskLifecycleActivation) Activate(ctx context.Context, route routing.Ro
 		if recordTiming {
 			turntiming.Mark(ctx, turntiming.PointTaskAssignmentRecorded)
 		}
-		if err := a.bindExecutionIdentity(ctx, a.rootTaskID, actor, recordTiming); err != nil {
+		runID, err := a.bindExecutionIdentity(ctx, a.rootTaskID, actor, recordTiming)
+		if err != nil {
 			return a.rootTaskID, err
 		}
-		a.actorTasks[actor] = a.rootTaskID
+		a.actorTasks[actor] = activatedTaskExecution{taskID: a.rootTaskID, runID: runID}
 		return a.rootTaskID, nil
 	}
 
@@ -253,10 +259,11 @@ func (a *taskLifecycleActivation) Activate(ctx context.Context, route routing.Ro
 	if err != nil {
 		return taskID, err
 	}
-	if err := a.bindExecutionIdentity(ctx, taskID, actor, recordTiming); err != nil {
+	runID, err := a.bindExecutionIdentity(ctx, taskID, actor, recordTiming)
+	if err != nil {
 		return taskID, err
 	}
-	a.actorTasks[actor] = taskID
+	a.actorTasks[actor] = activatedTaskExecution{taskID: taskID, runID: runID}
 	return taskID, nil
 }
 
@@ -270,33 +277,36 @@ func (a *taskLifecycleActivation) userSelectedDirectExecution(route routing.Rout
 	return true
 }
 
-func (a *taskLifecycleActivation) bindExecutionIdentity(ctx context.Context, taskID modulecore.TaskID, actor string, recordTiming bool) error {
+func (a *taskLifecycleActivation) bindExecutionIdentity(ctx context.Context, taskID modulecore.TaskID, actor string, recordTiming bool) (modulecore.RunID, error) {
 	if a == nil || a.lifecycle == nil {
-		return nil
+		return "", nil
 	}
 	if err := taskID.Validate(); err != nil {
-		return fmt.Errorf("execution task ID is invalid: %w", err)
+		return "", fmt.Errorf("execution task ID is invalid: %w", err)
 	}
 	canonicalActor, err := canonicalCoreActor(actor)
 	if err != nil {
-		return err
+		return "", err
 	}
 	// Read Task and Run from one owner snapshot. Independent admitted reads
 	// can otherwise race the persistence worker between identity checks.
 	tasks, taskRuns, err := a.lifecycle.manager.ReadTaskRuns(ctx, []modulecore.TaskID{taskID})
 	if err != nil {
-		return fmt.Errorf("resolve execution task %s: %w", taskID, err)
+		return "", fmt.Errorf("resolve execution task %s: %w", taskID, err)
 	}
 	task := tasks[taskID]
 	if task.TaskID != taskID {
-		return fmt.Errorf("execution task identity mismatch: got %s want %s", task.TaskID, taskID)
+		return "", fmt.Errorf("execution task identity mismatch: got %s want %s", task.TaskID, taskID)
+	}
+	if domaintask.IsOwnerManagedTask(task) {
+		return "", fmt.Errorf("resolve execution task %s: %w", taskID, domaintask.ErrTypedTaskRequiresOwner)
 	}
 	taskActor, err := canonicalCoreActor(task.Assignee)
 	if err != nil {
-		return fmt.Errorf("execution task %s assignee is invalid: %w", taskID, err)
+		return "", fmt.Errorf("execution task %s assignee is invalid: %w", taskID, err)
 	}
 	if taskActor != canonicalActor {
-		return fmt.Errorf("execution task %s assignee mismatch: saved=%s want=%s", taskID, taskActor, canonicalActor)
+		return "", fmt.Errorf("execution task %s assignee mismatch: saved=%s want=%s", taskID, taskActor, canonicalActor)
 	}
 	active := make([]domaintask.Run, 0, 1)
 	for _, run := range taskRuns[taskID] {
@@ -306,20 +316,20 @@ func (a *taskLifecycleActivation) bindExecutionIdentity(ctx context.Context, tas
 	}
 	run, err := selectActiveTaskRun(taskID, active)
 	if err != nil {
-		return fmt.Errorf("resolve execution Run for task %s: %w", taskID, err)
+		return "", fmt.Errorf("resolve execution Run for task %s: %w", taskID, err)
 	}
 	if run.TaskID != taskID {
-		return fmt.Errorf("execution Run %s belongs to task %s, want %s", run.RunID, run.TaskID, taskID)
+		return "", fmt.Errorf("execution Run %s belongs to task %s, want %s", run.RunID, run.TaskID, taskID)
 	}
 	runActor, err := canonicalCoreActor(run.Assignee)
 	if err != nil {
-		return fmt.Errorf("execution Run %s assignee is invalid: %w", run.RunID, err)
+		return "", fmt.Errorf("execution Run %s assignee is invalid: %w", run.RunID, err)
 	}
 	if runActor != canonicalActor {
-		return fmt.Errorf("execution Run %s assignee mismatch: run=%s want=%s", run.RunID, runActor, canonicalActor)
+		return "", fmt.Errorf("execution Run %s assignee mismatch: run=%s want=%s", run.RunID, runActor, canonicalActor)
 	}
 	if err := a.events.BindExecutionIdentity(taskID, run.RunID, canonicalExecutionActorKind, canonicalActor); err != nil {
-		return fmt.Errorf("bind execution identity for task %s: %w", taskID, err)
+		return "", fmt.Errorf("bind execution identity for task %s: %w", taskID, err)
 	}
 	if recordTiming {
 		turntiming.Mark(ctx, turntiming.PointTaskIdentityBound)
@@ -328,7 +338,7 @@ func (a *taskLifecycleActivation) bindExecutionIdentity(ctx context.Context, tas
 	a.cleanups = append(a.cleanups, func() {
 		a.events.ReleaseExecutionIdentity(boundTaskID)
 	})
-	return nil
+	return run.RunID, nil
 }
 
 func newTaskLifecycle(manager TaskLifecycleManager) *taskLifecycle {

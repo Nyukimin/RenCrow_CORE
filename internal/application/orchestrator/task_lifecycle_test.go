@@ -531,6 +531,19 @@ func TestTaskLifecycleActivationReusesRootRouteAndAddsActualShiroChild(t *testin
 	if mioTaskID != rootID || shiroTaskID == rootID {
 		t.Fatalf("activation tasks = Mio %s Shiro %s root %s", mioTaskID, shiroTaskID, rootID)
 	}
+	for actor, taskID := range map[string]modulecore.TaskID{"mio": mioTaskID, "shiro": shiroTaskID} {
+		bound, ok := events.executionIdentities.Resolve(taskID)
+		runID, err := activation.resolveLeadAgentRun(taskID, actor, nil, nil)
+		if !ok || err != nil || runID != bound.RunID {
+			t.Fatalf("resolveLeadAgentRun(%s, %s) = %s, %v, want bound %s", taskID, actor, runID, err, bound.RunID)
+		}
+	}
+	if _, err := activation.resolveLeadAgentRun(shiroTaskID, "mio", nil, nil); err == nil {
+		t.Fatal("Mio acquired Shiro's bound execution")
+	}
+	if retryTaskID, err := activation.Activate(ctx, routing.RouteCHAT, "mio", "same activation"); err != nil || retryTaskID != mioTaskID {
+		t.Fatalf("repeated Mio activation = %s, %v, want %s", retryTaskID, err, mioTaskID)
+	}
 	if got, want := manager.calls, []string{"Create", "RecordRouting", "RecordAssignment", "Start", "Create", "RecordAssignment", "Start"}; !equalStrings(got, want) {
 		t.Fatalf("lifecycle calls = %#v, want %#v", got, want)
 	}
@@ -1250,8 +1263,8 @@ func TestTaskLifecycleBindsIdentityFromOneOwnerSnapshot(t *testing.T) {
 	base.runs[run.RunID] = run
 	manager := &snapshotIdentityManager{recordingTaskLifecycleManager: base}
 	activation := &taskLifecycleActivation{lifecycle: newTaskLifecycle(manager), events: newRecordingTaskLifecycleEventPort()}
-	if err := activation.bindExecutionIdentity(context.Background(), id, "mio", false); err != nil {
-		t.Fatal(err)
+	if got, err := activation.bindExecutionIdentity(context.Background(), id, "mio", false); err != nil || got != run.RunID {
+		t.Fatalf("bindExecutionIdentity() = %s, %v, want %s", got, err, run.RunID)
 	}
 	if manager.snapshotCalls != 1 {
 		t.Fatalf("snapshot calls=%d, want one", manager.snapshotCalls)

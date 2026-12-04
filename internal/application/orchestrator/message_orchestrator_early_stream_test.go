@@ -178,6 +178,22 @@ func newEarlyStreamOrchestrator(t *testing.T, provider *earlyStreamProvider) (*M
 	return orch, req, manager, bridge, engine
 }
 
+type earlyStreamTaskManager struct {
+	*recordingTaskLifecycleManager
+	answerStartComplete <-chan struct{}
+}
+
+func (m *earlyStreamTaskManager) ListRuns(ctx context.Context, filter domaintask.RunFilter) ([]domaintask.Run, error) {
+	select {
+	case <-m.answerStartComplete:
+		return m.recordingTaskLifecycleManager.ListRuns(ctx, filter)
+	default:
+		// The activation snapshot can succeed while a subsequent admission
+		// collides with the same turn's pending Task persistence.
+		return nil, errors.New("explicit Task persistence admission is busy (cause=state_lock)")
+	}
+}
+
 func TestMioAnswerStartPreparesRunBeforeProviderCompletes(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan earlyStreamProviderObservation, 1)
@@ -195,6 +211,7 @@ func TestMioAnswerStartPreparesRunBeforeProviderCompletes(t *testing.T) {
 		}},
 	}
 	orch, req, manager, bridge, preparedEngine := newEarlyStreamOrchestrator(t, provider)
+	orch.SetTaskLifecycleManager(&earlyStreamTaskManager{recordingTaskLifecycleManager: manager, answerStartComplete: release})
 	req.mioAnswerDeltaSink = newMioAnswerDeltaSink()
 	req.mioAnswerDeltaSink.drain = func() error {
 		if preparedEngine.lastGuard == nil || preparedEngine.lastGuard.released {
@@ -212,7 +229,12 @@ func TestMioAnswerStartPreparesRunBeforeProviderCompletes(t *testing.T) {
 		done <- processResult{response: response, err: err}
 	}()
 
-	observation := <-started
+	var observation earlyStreamProviderObservation
+	select {
+	case observation = <-started:
+	case result := <-done:
+		t.Fatalf("ProcessMessage finished before answer_start was prepared: %v", result.err)
+	}
 	if observation.starts != 1 || observation.runningRun != 1 || observation.ttsStarts != 1 {
 		t.Fatalf("at answer_start lifecycle starts=%d running runs=%d TTS starts=%d; want one of each before provider completion", observation.starts, observation.runningRun, observation.ttsStarts)
 	}

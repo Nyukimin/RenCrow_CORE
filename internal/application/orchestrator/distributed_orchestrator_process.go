@@ -305,7 +305,7 @@ func (o *DistributedOrchestrator) ProcessMessage(ctx context.Context, req Proces
 	if err != nil {
 		return ProcessMessageResponse{}, err
 	}
-	leadRunID, err := resolveLeadAgentRun(ctx, o.taskLifecycle, taskID, o.superAgentRuns, o.superAgentRunController)
+	leadRunID, err := taskActivation.resolveLeadAgentRun(taskID, actor, o.superAgentRuns, o.superAgentRunController)
 	if err != nil {
 		return ProcessMessageResponse{}, err
 	}
