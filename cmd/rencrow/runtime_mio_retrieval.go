@@ -143,7 +143,12 @@ func (r *runtimeMioRetrieval) retrieveResearch(ctx context.Context, input domain
 	}
 	terminal := &domainagent.MioResearchTerminal{
 		RunID: result.RunID, Status: result.Status, Missing: append([]string(nil), result.Missing...),
-		Report: result.Report,
+		Report: result.Report, SearchTermination: result.SearchTermination,
+	}
+	if result.VerifiedEvidence != nil {
+		terminal.Evidence = &domainagent.MioResearchEvidence{
+			Documents: result.VerifiedEvidence.Documents, IndependentSources: result.VerifiedEvidence.IndependentSources,
+		}
 	}
 	for _, receipt := range result.Receipts {
 		if receipt.Digest != "" {

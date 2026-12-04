@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/config"
@@ -161,8 +162,15 @@ func TestResearchProviderRetentionDoesNotAuthorizeDirectFetching(t *testing.T) {
 	}
 }
 
+type researchSearchProviderFunc func(context.Context, modulewebgather.SearchRequest) (modulewebgather.SearchResponse, error)
+
+func (f researchSearchProviderFunc) Search(ctx context.Context, req modulewebgather.SearchRequest) (modulewebgather.SearchResponse, error) {
+	return f(ctx, req)
+}
+
 type researchBrowserSearchFixture struct {
 	searches []string
+	empty    bool
 }
 
 func (f *researchBrowserSearchFixture) Run(_ context.Context, req browseractor.RunRequest) (browseractor.RunResponse, error) {
@@ -171,11 +179,15 @@ func (f *researchBrowserSearchFixture) Run(_ context.Context, req browseractor.R
 		return browseractor.RunResponse{}, err
 	}
 	f.searches = append(f.searches, page.Query().Get("q"))
+	var links []browseractor.CaptureLink
+	if !f.empty {
+		links = []browseractor.CaptureLink{{URL: "https://example.org/evidence", Title: "Source"}}
+	}
 	return browseractor.RunResponse{
 		Status: browseractor.StatusCompleted, FinalURL: req.StartURL,
 		Actions: []browseractor.ActionResult{{
 			Type: "capture", Status: browseractor.StatusCompleted,
-			Capture: &browseractor.Capture{Kind: "links", SourceURL: req.StartURL, Links: []browseractor.CaptureLink{{URL: "https://example.org/evidence", Title: "Source"}}},
+			Capture: &browseractor.Capture{Kind: "links", SourceURL: req.StartURL, Links: links},
 		}},
 	}, nil
 }
@@ -192,9 +204,15 @@ func TestResearchUsesConfiguredGoogleBrowserForOrdinarySearch(t *testing.T) {
 	}
 	cfg.BrowserActor.Enabled = true
 	cfg.BrowserActor.AllowedOrigins = []string{webgather.GoogleBrowserSearchOrigin}
-	workerProviders := map[string]modulewebgather.SearchProvider{}
+	var alternateSearches []modulewebgather.SearchRequest
+	workerProviders := map[string]modulewebgather.SearchProvider{
+		"bing_rss": researchSearchProviderFunc(func(_ context.Context, req modulewebgather.SearchRequest) (modulewebgather.SearchResponse, error) {
+			alternateSearches = append(alternateSearches, req)
+			return modulewebgather.SearchResponse{Results: []modulewebgather.SearchResult{{URL: "https://example.org/alternate", Title: "Alternate"}}}, nil
+		}),
+	}
 	providers, err := configureResearchSearchProviders(cfg, workerProviders)
-	if err != nil || providers[google] == nil || len(workerProviders) != 0 {
+	if err != nil || providers[google] == nil || len(workerProviders) != 1 || workerProviders[google] != nil {
 		t.Fatalf("Research provider configuration = %v, %v", providers, err)
 	}
 	browser := &researchBrowserSearchFixture{}
@@ -206,6 +224,7 @@ func TestResearchUsesConfiguredGoogleBrowserForOrdinarySearch(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	for _, query := range []string{"映画 ゴジラ", "作家 夏目漱石", "書籍 吾輩は猫である"} {
+		browser.empty = strings.HasPrefix(query, "書籍")
 		request, err := toolloop.NormalizeResearchRequest(query+"を検索だけお願いします", query)
 		if err != nil || request.Provider != "" {
 			t.Fatalf("normal research request = %+v, %v", request, err)
@@ -214,13 +233,24 @@ func TestResearchUsesConfiguredGoogleBrowserForOrdinarySearch(t *testing.T) {
 			TaskID: string(core.NewTaskID()), RunID: string(core.NewRunID()), TraceID: string(core.NewTraceID()),
 			RequestID: string(core.NewRequestID()), Actor: "mio", DataScope: "user", OwnerID: "user:test", PolicyRevision: e.PolicyRevision,
 		}
+		expectedCalls, expectedProvider, expectedURL := 1, google, "https://example.org/evidence"
+		if browser.empty {
+			expectedCalls, expectedProvider, expectedURL = 2, "bing_rss", "https://example.org/alternate"
+		}
 		result, err := e.Run(ctx, env, request)
-		if err != nil || result.Status != "succeeded" || result.Counts.SearchCalls != 1 || len(result.Candidates) != 1 {
+		if err != nil || result.Status != "succeeded" || result.Counts.SearchCalls != expectedCalls ||
+			len(result.SearchPath) != expectedCalls || result.SearchTermination != "candidates_found" || len(result.Candidates) != 1 {
 			t.Fatalf("Research result for %q = %+v, %v", query, result, err)
 		}
 		candidate := result.Candidates[0]
-		if candidate.ProviderID != google || candidate.URL != "https://example.org/evidence" || browser.searches[len(browser.searches)-1] != query {
-			t.Fatalf("Google query or candidate provenance lost: %v, %+v", browser.searches, candidate)
+		if candidate.ProviderID != expectedProvider || candidate.URL != expectedURL || browser.searches[len(browser.searches)-1] != query {
+			t.Fatalf("focused query or candidate provenance lost: %v, %+v", browser.searches, candidate)
 		}
+		if result.SearchPath[0].ProviderID != google || browser.empty && result.SearchPath[1].Trigger != "no_candidates" {
+			t.Fatalf("search path = %+v", result.SearchPath)
+		}
+	}
+	if len(alternateSearches) != 1 || alternateSearches[0].Query != "書籍 吾輩は猫である" {
+		t.Fatalf("alternate searches = %+v", alternateSearches)
 	}
 }

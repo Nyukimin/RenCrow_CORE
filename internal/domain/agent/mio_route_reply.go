@@ -80,11 +80,18 @@ type MioRetrievalResult struct {
 // MioResearchTerminal is the source-owned terminal status and receipts. It is
 // carried on the fenced draft and never passed back to an LLM continuation.
 type MioResearchTerminal struct {
-	RunID    string   `json:"run_id"`
-	Status   string   `json:"status"`
-	Missing  []string `json:"missing,omitempty"`
-	Receipts []string `json:"receipts,omitempty"`
-	Report   string   `json:"report,omitempty"`
+	RunID             string               `json:"run_id"`
+	Status            string               `json:"status"`
+	Missing           []string             `json:"missing,omitempty"`
+	Receipts          []string             `json:"receipts,omitempty"`
+	Report            string               `json:"report,omitempty"`
+	SearchTermination string               `json:"search_termination,omitempty"`
+	Evidence          *MioResearchEvidence `json:"verified_evidence,omitempty"`
+}
+
+type MioResearchEvidence struct {
+	Documents          int `json:"documents"`
+	IndependentSources int `json:"independent_sources"`
 }
 
 // MioChatDraft is an opaque, turn-local handoff from route selection to the
@@ -277,6 +284,10 @@ func (m *MioAgent) AdoptResearchTerminal(ctx context.Context, t conversation.Tur
 	}
 	terminal.Missing = append([]string(nil), terminal.Missing...)
 	terminal.Receipts = append([]string(nil), terminal.Receipts...)
+	if terminal.Evidence != nil {
+		evidence := *terminal.Evidence
+		terminal.Evidence = &evidence
+	}
 	draft.researchTerminal = &terminal
 	return nil
 }
@@ -299,6 +310,15 @@ func mioResearchTerminalResponse(result MioResearchTerminal) string {
 	response := "Research receipt: run " + result.RunID + ", status " + result.Status + "." + receiptText
 	if len(result.Missing) > 0 {
 		response += " Missing required outputs: " + strings.Join(result.Missing, ", ") + "."
+	}
+	if result.SearchTermination != "" {
+		response += " Search termination " + result.SearchTermination + "."
+	}
+	if result.Evidence != nil {
+		response += fmt.Sprintf(" Verified documents %d, independent sources %d.", result.Evidence.Documents, result.Evidence.IndependentSources)
+	}
+	if result.Status == "partial" && strings.TrimSpace(result.Report) != "" {
+		response = strings.TrimSpace(result.Report) + "\n\n" + response
 	}
 	return response
 }

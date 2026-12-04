@@ -123,6 +123,19 @@ func TestMioResearchWaitingInputRemainsNonterminalAndNamesRequiredInput(t *testi
 	}
 }
 
+func TestMioResearchPartialResponsePreservesVerifiedReportAndGap(t *testing.T) {
+	response := mioResearchTerminalResponse(MioResearchTerminal{
+		RunID: "run_01a21c1b-cc68-7361-808f-6e7e79d80625", Status: "partial", Report: "Verified report",
+		Missing: []string{"independent_sources"}, SearchTermination: "retry_exhausted",
+		Evidence: &MioResearchEvidence{Documents: 1, IndependentSources: 1},
+	})
+	for _, want := range []string{"Verified report", "status partial", "independent_sources", "retry_exhausted", "Verified documents 1"} {
+		if !strings.Contains(response, want) {
+			t.Fatalf("Research response lacks %q: %q", want, response)
+		}
+	}
+}
+
 type preparationCapabilityConversationEngine struct {
 	*mockConversationEngine
 	supported bool

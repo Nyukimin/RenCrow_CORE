@@ -23,7 +23,7 @@ require (
 )
 
 require (
-	github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine v0.0.0-20261128102636-ae70a5a29200
+	github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine v0.0.0-20261204144820-098bec5fe5ea
 	github.com/andybalholm/brotli v1.1.1 // indirect
 	github.com/andybalholm/cascadia v1.3.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect

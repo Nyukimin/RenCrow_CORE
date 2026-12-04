@@ -38,6 +38,7 @@ func TestRuntimeMioResearchUsesSharedRunAndPreservesStructuredOriginalRequest(t 
 	terminal := contract.Result{
 		SchemaVersion: contract.ResultSchema, RunID: "run_01a21c1b-cc68-7361-808f-6e7e79d80625", Status: "succeeded",
 		Report: "Verified report", Receipts: []contract.Receipt{{Digest: "receipt-digest"}},
+		SearchTermination: "evidence_met", VerifiedEvidence: &contract.VerifiedEvidence{Documents: 1, IndependentSources: 1, RequirementsMet: true},
 	}
 	runner := &mioWebQueryStub{response: tool.NewSuccess(terminal)}
 	result, err := newRuntimeMioRetrieval(nil, nil).withWebQueries(runner).Retrieve(ctx, input, domainagent.MioRetrievalRequest{
@@ -45,6 +46,9 @@ func TestRuntimeMioResearchUsesSharedRunAndPreservesStructuredOriginalRequest(t 
 	})
 	if err != nil || result.Status != domainagent.MioRetrievalStatusFound || result.Research == nil || result.Research.Status != "succeeded" {
 		t.Fatalf("Research terminal = %#v, err=%v", result, err)
+	}
+	if result.Research.SearchTermination != "evidence_met" || result.Research.Evidence == nil || result.Research.Evidence.Documents != 1 || result.Research.Evidence.IndependentSources != 1 {
+		t.Fatalf("Research verified evidence was not projected: %+v", result.Research)
 	}
 	if len(runner.calls) != 1 || runner.calls[0] != "research.run" {
 		t.Fatalf("Research calls = %v, want one research.run", runner.calls)
