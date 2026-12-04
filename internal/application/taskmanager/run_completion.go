@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/persistencequeue"
@@ -41,7 +42,7 @@ func (m *Manager) CompleteRun(
 	}
 
 	var completed domaintask.Task
-	err := m.taskTransaction(ctx, taskID, func(txManager *Manager) error {
+	complete := func(txManager *Manager) error {
 		if err := txManager.validateRunExecutionInTransaction(ctx, taskID, runID, actorID); err != nil {
 			return err
 		}
@@ -51,11 +52,89 @@ func (m *Manager) CompleteRun(
 		var err error
 		completed, err = txManager.updateStatusInTransaction(ctx, taskID, status, summary, waitingReason, nil)
 		return err
-	})
+	}
+	var err error
+	usedActivityTransaction := false
+	if domaintask.IsTerminal(status) && m != nil && m.store != nil {
+		if _, supported := m.store.(domaintask.ActivityTaskTransaction); supported {
+			for attempt := 0; ; attempt++ {
+				activityTaskIDs, activityErr := m.completionActivityTaskIDs(ctx, taskID)
+				if activityErr != nil {
+					return domaintask.Task{}, activityErr
+				}
+				if len(activityTaskIDs) == 0 {
+					break
+				}
+				usedActivityTransaction = true
+				err = m.activityTransaction(ctx, activityTaskIDs, func(store Store) error {
+					txManager := m.withStore(store)
+					currentIDs, snapshotErr := txManager.completionActivityTaskIDs(ctx, taskID)
+					if snapshotErr != nil {
+						return snapshotErr
+					}
+					if !sameActivityTaskIDs(activityTaskIDs, currentIDs) {
+						return errActivityAssignmentSnapshotChanged
+					}
+					return complete(txManager)
+				})
+				if !errors.Is(err, errActivityAssignmentSnapshotChanged) || attempt >= activityAdmissionConflictRetries {
+					break
+				}
+			}
+		}
+	}
+	if !usedActivityTransaction {
+		err = m.taskTransaction(ctx, taskID, complete)
+	}
 	if err != nil {
 		return domaintask.Task{}, err
 	}
 	return completed, nil
+}
+
+func sameActivityTaskIDs(before, after []modulecore.TaskID) bool {
+	if len(before) != len(after) {
+		return false
+	}
+	before = append([]modulecore.TaskID(nil), before...)
+	after = append([]modulecore.TaskID(nil), after...)
+	sort.Slice(before, func(i, j int) bool { return before[i] < before[j] })
+	sort.Slice(after, func(i, j int) bool { return after[i] < after[j] })
+	for index := range before {
+		if before[index] != after[index] {
+			return false
+		}
+	}
+	return true
+}
+
+// completionActivityTaskIDs returns the Task IDs whose activity leases are
+// needed when terminal completion may hand the actor back to another running
+// root. The candidate read is only a preflight; ActivityTransaction acquires
+// the sorted set before re-reading the candidate in the existing transition,
+// so concurrent activity assignment cannot mutate either Task mid-commit.
+func (m *Manager) completionActivityTaskIDs(ctx context.Context, taskID modulecore.TaskID) ([]modulecore.TaskID, error) {
+	task, err := m.Get(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if task.Activity == nil {
+		return nil, nil
+	}
+	ids := []modulecore.TaskID{taskID}
+	for _, participant := range task.Activity.Participants {
+		if !participant.IsCurrent {
+			continue
+		}
+		candidate, found, err := m.activeRootActivityForActor(ctx, participant.ActorID, taskID)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			ids = append(ids, candidate.TaskID)
+		}
+	}
+	return uniqueActivityTaskIDs(ids), nil
 }
 
 // AdmitRunCompletion performs the same Task-owner CAS as CompleteRun, but
