@@ -134,7 +134,7 @@ func registerRuntimeIdleChatDailySource(deps *Dependencies, cfg *config.Config) 
 			seedTiming.Timezone = runtimeDailyNone[string]("config.idlechat.enabled", "idlechat_disabled")
 			seedTiming.Recurrence = runtimeDailyNone[modulecore.TaskRecurrence]("config.idlechat.enabled", "idlechat_disabled")
 		} else if idleEnabled && orchestrator != nil {
-			seedTiming.Timezone = runtimeDailyKnown("JST", "idlechat.daily_seed_snapshot.timezone")
+			seedTiming.Timezone = runtimeDailyKnown("Asia/Tokyo", "idlechat.daily_seed_snapshot.timezone")
 			seedTiming.Recurrence = runtimeDailyKnown(modulecore.TaskRecurrence{Frequency: "daily", Times: []string{seed.Schedule}}, "idlechat.daily_seed_snapshot.schedule")
 		} else {
 			seedTiming.Timezone = runtimeDailyUnknown[string]("idlechat.daily_seed_snapshot", "scheduler_unavailable")

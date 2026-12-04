@@ -167,6 +167,17 @@ func (s *BackfillService) RunOnce(ctx context.Context) (BackfillResult, error) {
 		ArtifactDir: filepath.Dir(s.dbPath),
 	})
 	if err != nil {
+		var crawlerError *CrawlerServiceError
+		if errors.As(err, &crawlerError) && strings.TrimSpace(crawlerError.Code) == "SOURCE_NOT_FOUND" {
+			// The gateway reserves SOURCE_NOT_FOUND for the requested seed URL.
+			// Keep the run failed while durably excluding this URL from automated
+			// backfill selection; a 404 for a sidecar route/job is not sufficient.
+			if _, recordErr := db.ExecContext(ctx, `INSERT INTO fetch_log(url,status,fetched_at,error)
+VALUES(?, 'http_404', CURRENT_TIMESTAMP, ?)
+ON CONFLICT(url) DO UPDATE SET status=excluded.status, fetched_at=excluded.fetched_at, error=excluded.error`, target.URL, err.Error()); recordErr != nil {
+				return result, errors.Join(err, fmt.Errorf("record source 404: %w", recordErr))
+			}
+		}
 		if errors.Is(err, ErrCrawlerUnavailable) {
 			result.Status = "unavailable"
 		}
@@ -205,6 +216,7 @@ SELECT movie_id, COALESCE(movie_title, ''), movie_url
 FROM movie_people
 WHERE COALESCE(movie_id, '') != ''
   AND COALESCE(movie_url, '') != ''
+  AND NOT EXISTS (SELECT 1 FROM fetch_log WHERE fetch_log.url = movie_people.movie_url AND fetch_log.status = 'http_404')
   AND NOT EXISTS (SELECT 1 FROM movies WHERE movies.movie_id = movie_people.movie_id)
 GROUP BY movie_id, movie_title, movie_url
 ORDER BY COALESCE(movie_title, ''), movie_id
@@ -218,6 +230,7 @@ SELECT person_id, COALESCE(person_name, ''), person_url
 FROM movie_people
 WHERE COALESCE(person_id, '') != ''
   AND COALESCE(person_url, '') != ''
+  AND NOT EXISTS (SELECT 1 FROM fetch_log WHERE fetch_log.url = movie_people.person_url AND fetch_log.status = 'http_404')
   AND NOT EXISTS (SELECT 1 FROM people WHERE people.person_id = movie_people.person_id)
 GROUP BY person_id, person_name, person_url
 ORDER BY COALESCE(person_name, ''), person_id

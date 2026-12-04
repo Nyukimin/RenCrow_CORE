@@ -126,6 +126,7 @@ func seedBackfillDBPath(t *testing.T) (string, *sql.DB) {
 		t.Fatalf("open sqlite: %v", err)
 	}
 	if _, err := db.Exec(`
+CREATE TABLE fetch_log(url TEXT PRIMARY KEY, status TEXT NOT NULL, fetched_at TEXT DEFAULT CURRENT_TIMESTAMP, error TEXT);
 CREATE TABLE movies(movie_id TEXT PRIMARY KEY, title TEXT NOT NULL, url TEXT NOT NULL, synopsis TEXT);
 CREATE TABLE people(person_id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, profile_json TEXT, biography TEXT);
 CREATE TABLE movie_people(

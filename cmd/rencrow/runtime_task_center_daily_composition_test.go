@@ -8,9 +8,47 @@ import (
 	"time"
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/config"
+	"github.com/Nyukimin/RenCrow_CORE/internal/application/idlechat"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/taskcenter"
+	"github.com/Nyukimin/RenCrow_CORE/internal/domain/session"
 	"github.com/Nyukimin/RenCrow_CORE/internal/domain/tool"
 )
+
+func TestRuntimeIdleChatDailySeedProjectionUsesIANAZone(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.IdleChat.Enabled = true
+	deps := &Dependencies{
+		idleChatOrch: idlechat.NewIdleChatOrchestrator(nil, session.NewCentralMemory(), []string{"mio", "shiro"}, 5, 10, 0.7, nil, ""),
+	}
+	t.Cleanup(deps.idleChatOrch.Stop)
+	registerRuntimeIdleChatDailySource(deps, cfg)
+	finalizeTaskCenterDaily(deps)
+
+	scope, err := tool.NewToolExecutionScope(
+		"idlechat-daily-projection-test", tool.ActorKindUser, "test-user", "test-user",
+		[]string{tool.DataScopePublic}, tool.AuthenticationSourceHTTP,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := deps.taskCenterCenter.ListDaily(tool.WithToolExecutionScope(context.Background(), scope), taskcenter.DailyQuery{Limit: 100})
+	if err != nil {
+		t.Fatalf("ListDaily() error = %v", err)
+	}
+	for _, definition := range result.Definitions {
+		if definition.DefinitionID != idleChatDailySeedDefinitionID {
+			continue
+		}
+		if hasDailyIssueCode(definition.Issues, taskcenter.DailyIssueInvalidProjection) {
+			t.Fatalf("enabled seed projection contains invalid_projection: %+v", definition.Issues)
+		}
+		if definition.Timing.Timezone.State != taskcenter.DailyValueKnown || definition.Timing.Timezone.Value == nil || *definition.Timing.Timezone.Value != "Asia/Tokyo" {
+			t.Fatalf("seed timezone projection = %+v, want known Asia/Tokyo", definition.Timing.Timezone)
+		}
+		return
+	}
+	t.Fatal("enabled IdleChat seed definition was not registered")
+}
 
 func TestRuntimeTaskCenterDailyCompositionPreservesUnavailableOwnerCoverage(t *testing.T) {
 	t.Setenv("RENCROW_MOVIE_CATALOG_BACKFILL_DISABLED", "")
