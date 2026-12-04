@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	domainagent "github.com/Nyukimin/RenCrow_CORE/internal/domain/agent"
@@ -71,6 +72,13 @@ type mioRetrievalRouteFixture struct {
 
 func newMioRetrievalRouteFixture(t *testing.T, responses ...string) *mioRetrievalRouteFixture {
 	t.Helper()
+	req := defaultReq()
+	req.UserMessage = "何時に出発するんだっけ？"
+	return newMioRetrievalRouteFixtureForRequest(t, req, responses...)
+}
+
+func newMioRetrievalRouteFixtureForRequest(t *testing.T, req ProcessMessageRequest, responses ...string) *mioRetrievalRouteFixture {
+	t.Helper()
 	taskManager := newRecordingTaskLifecycleManager()
 	engine := &chatReplyConversationEngine{manager: taskManager}
 	preparedEngine := &earlyStreamPreparedChatEngine{chatReplyConversationEngine: engine}
@@ -80,8 +88,6 @@ func newMioRetrievalRouteFixture(t *testing.T, responses ...string) *mioRetrieva
 		infrarouting.NewLLMClassifier(provider, "current Mio classifier route policy"),
 		chatReplyRuleDictionary{}, nil, nil, preparedEngine,
 	).WithSystemPrompt("canonical Mio persona")
-	req := defaultReq()
-	req.UserMessage = "何時に出発するんだっけ？"
 	if err := ensureProcessRequestIdentity(&req); err != nil {
 		t.Fatalf("ensureProcessRequestIdentity: %v", err)
 	}
@@ -172,6 +178,74 @@ func TestMessageRouteDispatcherContinuesRetrievedMioAnswerOnSameTurn(t *testing.
 	}
 	if len(fixture.bridge.pushes) != 1 || fixture.bridge.pushes[0] != response {
 		t.Fatalf("TTS pushes = %#v, want final answer once", fixture.bridge.pushes)
+	}
+}
+
+func TestMessageRouteDispatcherWaitsForResearchOwnerWithinCallerDeadline(t *testing.T) {
+	const (
+		query        = "パラサイト 半地下の家族 制作背景"
+		objective    = "映画『パラサイト 半地下の家族』の制作背景をまとめてください"
+		ownerLatency = 31 * time.Second
+		runID        = "run_550e8400-e29b-41d4-a716-446655440000"
+	)
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		wantErr error
+	}{
+		{name: "owner terminal after the lookup budgets", timeout: time.Minute},
+		{name: "caller deadline", timeout: 20 * time.Second, wantErr: context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				req := ProcessMessageRequest{
+					SessionID: newMockCanonicalSessionID("viewer", "viewer-user"),
+					Channel:   "viewer", ChatID: "viewer-user", To: "mio", UserMessage: objective,
+				}
+				fixture := newMioRetrievalRouteFixtureForRequest(t, req,
+					`{"schema_version":2,"route":"CHAT","outcome":{"kind":"retrieve","requests":[{"source_kind":"research","query":"`+query+`","references":[],"information_needed":"映画情報"}]}}`,
+				)
+				ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
+				defer cancel()
+				start := time.Now()
+				var gotRequest domainagent.MioRetrievalRequest
+				var gotInput domainconversation.TurnInput
+				fixture.dispatcher.SetMioRetrievalPort(mioRetrievalPortFunc(func(ctx context.Context, input domainconversation.TurnInput, request domainagent.MioRetrievalRequest) (domainagent.MioRetrievalResult, error) {
+					gotRequest, gotInput = request, input
+					select {
+					case <-ctx.Done():
+						return domainagent.MioRetrievalResult{}, ctx.Err()
+					case <-time.After(ownerLatency):
+						return domainagent.MioRetrievalResult{
+							SourceKind: request.SourceKind, Status: domainagent.MioRetrievalStatusFound,
+							Research: &domainagent.MioResearchTerminal{RunID: runID, Status: "failed", SearchTermination: "search_failed"},
+						}, nil
+					}
+				}))
+
+				response, err := fixture.execute(ctx, t)
+				if gotRequest.SourceKind != domainagent.MioRetrievalSourceResearch || gotRequest.Query != query ||
+					gotInput.ViewerRecipient() != "mio" || gotInput.MessageText() != objective || gotInput.TurnID() != fixture.input.TurnID() {
+					t.Fatalf("Research received request=%+v recipient=%q objective=%q turn=%s", gotRequest, gotInput.ViewerRecipient(), gotInput.MessageText(), gotInput.TurnID())
+				}
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("Research returned after %s: response=%q err=%v, want err=%v", time.Since(start), response, err, tc.wantErr)
+				}
+				if tc.wantErr != nil {
+					if time.Since(start) != tc.timeout || response != "" || fixture.engine.commitCalls != 0 {
+						t.Fatalf("cancelled turn after %s: response=%q commits=%d", time.Since(start), response, fixture.engine.commitCalls)
+					}
+					return
+				}
+				if !strings.Contains(response, "Research receipt: run "+runID+", status failed.") ||
+					!strings.Contains(response, "Search termination search_failed.") {
+					t.Fatalf("response = %q, want the owner's terminal receipt", response)
+				}
+				if len(fixture.provider.requests) != 1 || fixture.engine.commitCalls != 1 {
+					t.Fatalf("LLM generations=%d conversation commits=%d, want one of each", len(fixture.provider.requests), fixture.engine.commitCalls)
+				}
+			})
+		})
 	}
 }
 

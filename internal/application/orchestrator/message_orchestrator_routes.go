@@ -656,14 +656,21 @@ func (d *messageRouteDispatcher) completeMioRetrieval(ctx context.Context, input
 		if round >= maxMioRetrievalRounds {
 			return domainagent.ErrMioRetrievalRoundsExceeded
 		}
-		if err := sequenceCtx.Err(); err != nil {
+		researchRound := len(outcome.Requests) == 1 && outcome.Requests[0].SourceKind == domainagent.MioRetrievalSourceResearch
+		roundCtx := sequenceCtx
+		if researchRound {
+			// Research owns its execution deadline. Keep the enclosing turn's
+			// cancellation and allow the owner to return its recorded terminal.
+			roundCtx = ctx
+		}
+		if err := roundCtx.Err(); err != nil {
 			return err
 		}
-		results, err := d.retrieveMioResults(sequenceCtx, input, outcome.Requests, &budget)
+		results, err := d.retrieveMioResults(roundCtx, input, outcome.Requests, &budget)
 		if err != nil {
 			return err
 		}
-		if len(outcome.Requests) == 1 && outcome.Requests[0].SourceKind == domainagent.MioRetrievalSourceResearch {
+		if researchRound {
 			if len(results) != 1 || results[0].Research == nil {
 				return errors.New("Mio Research terminal receipt is unavailable")
 			}
@@ -673,7 +680,7 @@ func (d *messageRouteDispatcher) completeMioRetrieval(ctx context.Context, input
 			if !ok {
 				return errors.New("Mio Research terminal adopter is unavailable")
 			}
-			return adopter.AdoptResearchTerminal(sequenceCtx, input, draft, *results[0].Research)
+			return adopter.AdoptResearchTerminal(roundCtx, input, draft, *results[0].Research)
 		}
 		continuation, ok := d.mio.(interface {
 			ContinueChatDraft(context.Context, domainconversation.TurnInput, *domainagent.MioChatDraft, []domainagent.MioRetrievalResult) (domainagent.MioTurnOutcome, error)
@@ -724,12 +731,16 @@ func (d *messageRouteDispatcher) retrieveMioResults(ctx context.Context, input d
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			limit := mioRetrievalDatabaseLimit
-			if pending.request.SourceKind == domainagent.MioRetrievalSourceWebSearch {
-				limit = mioRetrievalWebLimit
+			requestCtx := fetchCtx
+			if pending.request.SourceKind != domainagent.MioRetrievalSourceResearch {
+				limit := mioRetrievalDatabaseLimit
+				if pending.request.SourceKind == domainagent.MioRetrievalSourceWebSearch {
+					limit = mioRetrievalWebLimit
+				}
+				var requestCancel context.CancelFunc
+				requestCtx, requestCancel = context.WithTimeout(fetchCtx, limit)
+				defer requestCancel()
 			}
-			requestCtx, requestCancel := context.WithTimeout(fetchCtx, limit)
-			defer requestCancel()
 			pending.result, pending.err = d.mioRetrieval.Retrieve(requestCtx, input, pending.request)
 			if pending.err == nil {
 				pending.err = validateMioRetrievalResponse(pending.request, pending.result)
