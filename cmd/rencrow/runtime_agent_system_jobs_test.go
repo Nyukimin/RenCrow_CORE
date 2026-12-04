@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,11 +16,14 @@ import (
 )
 
 type systemJobRunnerStub struct {
+	mu    sync.Mutex
 	calls int
 	err   error
 }
 
 func (s *systemJobRunnerStub) Run(context.Context, string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.calls++
 	return s.err
 }
@@ -65,6 +70,119 @@ func TestRunSystemJobCreatesCanonicalReceiptAndSupersedesPassiveReading(t *testi
 	stored, ok, err := store.LoadSystemJobCheckpoint(ctx, "mio", job.label)
 	if err != nil || !ok || stored.State != agentroutine.SystemJobCheckpointSucceeded || stored.RunID == "" {
 		t.Fatalf("successful checkpoint=%+v found=%t err=%v", stored, ok, err)
+	}
+}
+
+func TestRunSystemJobFailureClosesCanonicalRun(t *testing.T) {
+	ctx := context.Background()
+	tasks, closeTasks := newCurrentActivityTestOwner(t)
+	defer closeTasks()
+	job := scheduledSystemJob{label: "com.rencrow.log-rotate-guard", title: "ログ整理", job: config.RoutineSystemJobConfig{Enabled: true, ActorID: "mio"}}
+	occurrenceKey := time.Date(2026, 12, 4, 4, 20, 0, 0, time.UTC).Format(time.RFC3339)
+	store, err := agentroutine.Open(filepath.Join(t.TempDir(), "routine.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	checkpoint, err := store.SaveSystemJobCheckpoint(ctx, agentroutine.SystemJobCheckpoint{ActorID: "mio", JobLabel: job.label,
+		OccurrenceKey: occurrenceKey, State: agentroutine.SystemJobCheckpointPlanned, TaskID: modulecore.NewTaskID()}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runnerErr := errors.New("system job failed")
+	runner := &systemJobRunnerStub{err: runnerErr}
+	runtime := &agentRoutineRuntime{cfg: &config.Config{}, store: store, tasks: tasks, ownerID: "rencrow-owner",
+		systemJobRunner: runner, systemJobReleased: func(context.Context, string) (bool, error) { return true, nil }}
+	if err := runtime.runSystemJob(ctx, make(chan struct{}), "mio", job, checkpoint); !errors.Is(err, runnerErr) {
+		t.Fatalf("run system job error=%v, want runner failure", err)
+	}
+	runs, err := tasks.ListRuns(ctx, domaintask.RunFilter{TaskID: checkpoint.TaskID, Limit: 5})
+	if err != nil || len(runs) != 1 || runs[0].Status != domaintask.RunStatusFailed {
+		t.Fatalf("failed system job Run=%+v err=%v, want one failed Run", runs, err)
+	}
+}
+
+func TestRunSystemJobCheckpointWriteFailureClosesIssuedRun(t *testing.T) {
+	ctx := context.Background()
+	tasks, closeTasks := newCurrentActivityTestOwner(t)
+	defer closeTasks()
+	job := scheduledSystemJob{label: "com.rencrow.log-rotate-guard", title: "ログ整理", job: config.RoutineSystemJobConfig{Enabled: true, ActorID: "mio"}}
+	checkpoint := agentroutine.SystemJobCheckpoint{ActorID: "mio", JobLabel: job.label,
+		OccurrenceKey: time.Date(2026, 12, 4, 4, 22, 0, 0, time.UTC).Format(time.RFC3339), State: agentroutine.SystemJobCheckpointPlanned, TaskID: modulecore.NewTaskID()}
+	storePath := filepath.Join(t.TempDir(), "routine.sqlite")
+	store, err := agentroutine.Open(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint, err = store.SaveSystemJobCheckpoint(ctx, checkpoint, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	runner := &systemJobRunnerStub{}
+	runtime := &agentRoutineRuntime{cfg: &config.Config{}, store: store, tasks: tasks, ownerID: "rencrow-owner",
+		systemJobRunner: runner, systemJobReleased: func(context.Context, string) (bool, error) { return true, nil }}
+	if err := runtime.runSystemJob(ctx, make(chan struct{}), "mio", job, checkpoint); err == nil {
+		t.Fatal("checkpoint write failure returned nil")
+	}
+	runs, err := tasks.ListRuns(ctx, domaintask.RunFilter{TaskID: checkpoint.TaskID, Limit: 5})
+	if err != nil || len(runs) != 1 || runs[0].Status != domaintask.RunStatusFailed {
+		t.Fatalf("checkpoint-failure Run=%+v err=%v, want one failed Run", runs, err)
+	}
+	store, err = agentroutine.Open(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.store = store
+	if err := runtime.runSystemJob(ctx, make(chan struct{}), "mio", job, checkpoint); err != nil {
+		t.Fatalf("reconcile terminal checkpoint: %v", err)
+	}
+	if runner.calls != 0 {
+		t.Fatalf("terminal retry replayed system job %d times", runner.calls)
+	}
+	stored, ok, err := store.LoadSystemJobCheckpoint(ctx, "mio", job.label)
+	if err != nil || !ok || stored.State != agentroutine.SystemJobCheckpointFailed {
+		t.Fatalf("reconciled checkpoint=%+v found=%t err=%v, want failed", stored, ok, err)
+	}
+	_ = store.Close()
+}
+
+func TestRunSystemJobStaleCheckpointDoesNotCloseWinnerOrReplay(t *testing.T) {
+	ctx := context.Background()
+	tasks, closeTasks := newCurrentActivityTestOwner(t)
+	defer closeTasks()
+	job := scheduledSystemJob{label: "com.rencrow.log-rotate-guard", title: "ログ整理", job: config.RoutineSystemJobConfig{Enabled: true, ActorID: "mio"}}
+	checkpoint := agentroutine.SystemJobCheckpoint{ActorID: "mio", JobLabel: job.label,
+		OccurrenceKey: time.Date(2026, 12, 4, 4, 25, 0, 0, time.UTC).Format(time.RFC3339), State: agentroutine.SystemJobCheckpointPlanned, TaskID: modulecore.NewTaskID()}
+	store, err := agentroutine.Open(filepath.Join(t.TempDir(), "routine.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	checkpoint, err = store.SaveSystemJobCheckpoint(ctx, checkpoint, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &systemJobRunnerStub{}
+	newRuntime := func() *agentRoutineRuntime {
+		return &agentRoutineRuntime{cfg: &config.Config{}, store: store, tasks: tasks, ownerID: "rencrow-owner",
+			systemJobRunner: runner, systemJobReleased: func(context.Context, string) (bool, error) { return true, nil }}
+	}
+	results := make(chan error, 2)
+	go func() { results <- newRuntime().runSystemJob(ctx, make(chan struct{}), "mio", job, checkpoint) }()
+	go func() { results <- newRuntime().runSystemJob(ctx, make(chan struct{}), "mio", job, checkpoint) }()
+	first, second := <-results, <-results
+	if (first == nil) == (second == nil) {
+		t.Fatalf("concurrent stale checkpoint results = %v, %v; want one conflict", first, second)
+	}
+	if runner.calls != 1 {
+		t.Fatalf("runner calls=%d, want exactly one winner execution", runner.calls)
+	}
+	runs, err := tasks.ListRuns(ctx, domaintask.RunFilter{TaskID: checkpoint.TaskID, Limit: 5})
+	if err != nil || len(runs) != 1 || runs[0].Status != domaintask.RunStatusSucceeded {
+		t.Fatalf("winner Run=%+v err=%v, want one succeeded Run", runs, err)
 	}
 }
 

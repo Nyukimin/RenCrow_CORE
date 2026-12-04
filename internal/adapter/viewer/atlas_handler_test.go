@@ -262,7 +262,7 @@ func (atlasHTTPRevalidationEvaluator) Evaluate(context.Context, appbacklog.Reval
 func TestAtlasOwnerNormalRevalidationUsesRenCrowEvaluator(t *testing.T) {
 	start := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
 	store := &atlasHTTPItemStore{items: []domainbacklog.Item{atlasMaturationHTTPItem("normal", start)}}
-	service := appbacklog.NewService(store, nil).
+	service := withAtlasTestExecutionOwners(t, appbacklog.NewService(store, nil)).
 		WithClock(func() time.Time { return start.Add(7 * 24 * time.Hour) }).
 		WithRevalidationEvaluator(atlasHTTPRevalidationEvaluator{})
 	handler := NewAtlasHandler(service, "ren", []byte(atlasOwnerHTTPToken))

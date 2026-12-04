@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/viewer"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/agentheartbeat"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/agentroutine"
+	"github.com/Nyukimin/RenCrow_CORE/internal/application/taskmanager"
 	"github.com/Nyukimin/RenCrow_CORE/internal/domain/task"
 	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/systemjobcli"
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
@@ -196,6 +196,7 @@ func (r *agentRoutineRuntime) runSystemJob(ctx context.Context, stop <-chan stru
 	taskID := checkpoint.TaskID
 	started, err := r.tasks.Get(ctx, taskID)
 	var runID modulecore.RunID
+	var issued bool
 	if err != nil {
 		if !errors.Is(err, task.ErrNotFound) {
 			return err
@@ -214,6 +215,7 @@ func (r *agentRoutineRuntime) runSystemJob(ctx context.Context, stop <-chan stru
 			return err
 		}
 		runID = run.RunID
+		issued = true
 	} else {
 		if started.ModuleID != "system_jobs" || started.Assignee != actorID || started.Title != job.title || started.Activity == nil || started.Activity.Kind != task.ActivityKindRoutine ||
 			!containsSystemJobOccurrenceEvidence(started.Evidence, checkpoint.OccurrenceKey) {
@@ -224,46 +226,74 @@ func (r *agentRoutineRuntime) runSystemJob(ctx context.Context, stop <-chan stru
 			return errors.Join(listErr, errors.New("preallocated system job Task has no unique canonical Run"))
 		}
 		runID = runs[0].RunID
+		if isTerminalSystemJobRunStatus(runs[0].Status) {
+			return r.reconcileTerminalSystemJobCheckpoint(ctx, checkpoint, started.TaskID, runID, runs[0].Status)
+		}
+	}
+	// A failed CAS belongs to another invocation. Only close a pre-execution
+	// Run on a storage error when this invocation issued it or claimed it.
+	closePreparationFailure := func(err error, owned bool) error {
+		if !owned || errors.Is(err, agentroutine.ErrConflict) {
+			return err
+		}
+		return r.tasks.CloseStartedRun(ctx, started.TaskID, runID, actorID,
+			taskmanager.RunOutcome{Status: task.StatusFailed, Summary: "system job checkpoint persistence failed"}, err)
 	}
 	checkpoint.TaskID, checkpoint.RunID, checkpoint.State = started.TaskID, runID, agentroutine.SystemJobCheckpointPrepared
 	checkpoint, err = r.store.SaveSystemJobCheckpoint(ctx, checkpoint, checkpoint.Revision)
 	if err != nil {
-		return err
+		return closePreparationFailure(err, issued)
 	}
 	checkpoint.State = agentroutine.SystemJobCheckpointRunning
 	checkpoint, err = r.store.SaveSystemJobCheckpoint(ctx, checkpoint, checkpoint.Revision)
 	if err != nil {
-		return err
+		return closePreparationFailure(err, true)
 	}
-	if err := r.systemJobRunner.Run(activityCtx, job.label); err != nil {
-		state := agentroutine.SystemJobCheckpointFailed
+	runErr := r.systemJobRunner.Run(activityCtx, job.label)
+	outcome := taskmanager.RunOutcome{Status: task.StatusSucceeded, Summary: "system job completed"}
+	checkpoint.State = agentroutine.SystemJobCheckpointSucceeded
+	if runErr != nil {
+		outcome = taskmanager.RunOutcome{Status: task.StatusFailed, Summary: "system job execution failed: " + runErr.Error()}
+		checkpoint.State = agentroutine.SystemJobCheckpointFailed
 		if activityCtx.Err() != nil {
-			state = agentroutine.SystemJobCheckpointUnknown
+			checkpoint.State = agentroutine.SystemJobCheckpointUnknown
 		}
-		summary := "system job execution failed: " + err.Error()
-		persistCtx, persistCancel := privateTaskPersistenceContext(activityCtx)
-		_, completeErr := r.tasks.CompleteRun(persistCtx, started.TaskID, runID, actorID, task.StatusFailed, summary, "")
-		persistCancel()
-		if completeErr != nil {
-			return errors.Join(err, fmt.Errorf("close failed system job Run: %w", completeErr))
-		}
-		checkpoint.State = state
-		persistCtx, persistCancel = privateTaskPersistenceContext(activityCtx)
-		_, saveErr := r.store.SaveSystemJobCheckpoint(persistCtx, checkpoint, checkpoint.Revision)
-		persistCancel()
-		return errors.Join(err, saveErr)
+	}
+	if closeErr := r.tasks.CloseStartedRun(activityCtx, started.TaskID, runID, actorID, outcome, nil); closeErr != nil {
+		return errors.Join(runErr, closeErr)
 	}
 	persistCtx, persistCancel := privateTaskPersistenceContext(activityCtx)
-	_, err = r.tasks.CompleteRun(persistCtx, started.TaskID, runID, actorID, task.StatusSucceeded, "system job completed", "")
-	persistCancel()
-	if err != nil {
-		return err
+	defer persistCancel()
+	_, saveErr := r.store.SaveSystemJobCheckpoint(persistCtx, checkpoint, checkpoint.Revision)
+	return errors.Join(runErr, saveErr)
+}
+
+func isTerminalSystemJobRunStatus(status task.RunStatus) bool {
+	return status == task.RunStatusSucceeded || status == task.RunStatusFailed || status == task.RunStatusCancelled
+}
+
+func (r *agentRoutineRuntime) reconcileTerminalSystemJobCheckpoint(ctx context.Context, checkpoint agentroutine.SystemJobCheckpoint, taskID modulecore.TaskID, runID modulecore.RunID, status task.RunStatus) error {
+	terminal := agentroutine.SystemJobCheckpointFailed
+	if status == task.RunStatusSucceeded {
+		terminal = agentroutine.SystemJobCheckpointSucceeded
 	}
-	checkpoint.State = agentroutine.SystemJobCheckpointSucceeded
-	persistCtx, persistCancel = privateTaskPersistenceContext(activityCtx)
-	_, err = r.store.SaveSystemJobCheckpoint(persistCtx, checkpoint, checkpoint.Revision)
-	persistCancel()
-	return err
+	states := []agentroutine.SystemJobCheckpointState{agentroutine.SystemJobCheckpointPrepared, terminal}
+	if terminal == agentroutine.SystemJobCheckpointSucceeded {
+		states = []agentroutine.SystemJobCheckpointState{agentroutine.SystemJobCheckpointPrepared, agentroutine.SystemJobCheckpointRunning, terminal}
+	}
+	checkpoint.TaskID, checkpoint.RunID = taskID, runID
+	for _, state := range states {
+		if checkpoint.State == state {
+			continue
+		}
+		checkpoint.State = state
+		next, err := r.store.SaveSystemJobCheckpoint(ctx, checkpoint, checkpoint.Revision)
+		if err != nil {
+			return err
+		}
+		checkpoint = next
+	}
+	return nil
 }
 
 func (r *agentRoutineRuntime) recoverRunningSystemJob(ctx context.Context, actorID string, job scheduledSystemJob, checkpoint agentroutine.SystemJobCheckpoint) error {

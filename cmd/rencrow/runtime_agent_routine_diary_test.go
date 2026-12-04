@@ -287,8 +287,13 @@ func TestExecuteDiaryRefreshesPublishedReflectionVersionWithoutChangingBody(t *t
 	if _, err := runtime.store.Save(ctx, state, state.Revision); err != nil {
 		t.Fatalf("Save current-version cooldown state: %v", err)
 	}
-	if work, found, err := runtime.idleSource(nil)(ctx, actorID); err != nil || found {
-		t.Fatalf("idleSource after current-version publication = %q, found=%t, err=%v; want cooldown to remain in force", work.ID, found, err)
+	work, found, err = runtime.idleSource(nil)(ctx, actorID)
+	if err != nil || !found || !strings.HasPrefix(work.ID, "local-reading:") {
+		t.Fatalf("idleSource after current-version publication = %q, found=%t, err=%v; want non-diary local-reading fallback while cooldown remains in force", work.ID, found, err)
+	}
+	current, err := runtime.store.Load(ctx, actorID)
+	if err != nil || !current.CooldownUntil.After(runtime.now()) {
+		t.Fatalf("current-version cooldown state = %s, err=%v; want cooldown to remain in force", current.CooldownUntil, err)
 	}
 }
 
