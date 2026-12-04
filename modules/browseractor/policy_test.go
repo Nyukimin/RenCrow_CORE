@@ -12,6 +12,7 @@ func TestClassifyRisk(t *testing.T) {
 		want string
 	}{
 		{name: "read only", req: RunRequest{Actions: []Action{{Type: "open"}, {Type: "snapshot"}}}, want: RiskReadOnly},
+		{name: "capture is read only", req: RunRequest{Actions: []Action{{Type: "capture", Selector: "main article", Value: "links"}}}, want: RiskReadOnly},
 		{name: "draft input", req: RunRequest{Actions: []Action{{Type: "open"}, {Type: "fill", Selector: "#name", Value: "x"}}}, want: RiskDraftInput},
 		{name: "navigation", req: RunRequest{Actions: []Action{{Type: "open"}, {Type: "click", Selector: "#next"}}}, want: RiskNavigation},
 		{name: "submit keyword", req: RunRequest{Actions: []Action{{Type: "click", Selector: "#send"}}}, want: RiskExternalEffect},
@@ -61,6 +62,11 @@ func TestValidatePlayMediaActionAndContract(t *testing.T) {
 		{name: "video chunk", action: Action{Type: "play_media", Value: "video", StartMS: 1200, MaxPlayMS: 12000}, valid: true},
 		{name: "audio chunk", action: Action{Type: "play_media", Value: "audio", MaxPlayMS: 30000}, valid: true},
 		{name: "unknown media kind", action: Action{Type: "play_media", Value: "film", MaxPlayMS: 1000}},
+		{name: "capture text", action: Action{Type: "capture", Selector: "main", Value: "text"}, valid: true},
+		{name: "capture links", action: Action{Type: "capture", Selector: "main a", Value: "links"}, valid: true},
+		{name: "capture selector required", action: Action{Type: "capture", Value: "text"}},
+		{name: "capture kind required", action: Action{Type: "capture", Selector: "main"}},
+		{name: "capture kind constrained", action: Action{Type: "capture", Selector: "main", Value: "html"}},
 		{name: "unbounded chunk", action: Action{Type: "play_media", Value: "audio", MaxPlayMS: 30001}},
 		{name: "nonpositive chunk", action: Action{Type: "play_media", Value: "audio"}},
 		{name: "negative offset", action: Action{Type: "play_media", Value: "audio", StartMS: -1, MaxPlayMS: 1000}},

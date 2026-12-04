@@ -73,6 +73,13 @@ func ValidateAction(action Action) error {
 		if strings.TrimSpace(action.Selector) == "" {
 			return fmt.Errorf("selector is required")
 		}
+	case "capture":
+		if strings.TrimSpace(action.Selector) == "" {
+			return fmt.Errorf("selector is required")
+		}
+		if action.Value != "text" && action.Value != "links" {
+			return fmt.Errorf("capture value must be text or links")
+		}
 	case "fill":
 		if strings.TrimSpace(action.Selector) == "" {
 			return fmt.Errorf("selector is required")

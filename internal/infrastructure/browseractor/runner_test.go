@@ -113,6 +113,29 @@ func TestRunnerRunPassesJSONToSidecar(t *testing.T) {
 	}
 }
 
+func TestRunnerRunParsesTypedCaptureResult(t *testing.T) {
+	runner := NewRunner(Config{NodeBinary: "node"}).WithCommandRunner(
+		func(context.Context, string, []string, []byte) ([]byte, []byte, int, error) {
+			return []byte(`{"status":"completed","actions":[{"type":"capture","status":"completed","capture":{"kind":"links","source_url":"https://example.test/page","links":[{"url":"https://example.test/item","title":"Item"}],"truncated":true}}]}`), nil, 0, nil
+		},
+	)
+	resp, err := runner.Run(context.Background(), modulebrowser.RunRequest{
+		StartURL: "https://example.test/page",
+		Actions:  []modulebrowser.Action{{Type: "capture", Selector: "main a", Value: "links"}},
+	})
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if len(resp.Actions) != 1 || resp.Actions[0].Capture == nil {
+		t.Fatalf("typed capture result missing: %+v", resp.Actions)
+	}
+	capture := resp.Actions[0].Capture
+	if capture.Kind != "links" || capture.SourceURL != "https://example.test/page" || !capture.Truncated ||
+		len(capture.Links) != 1 || capture.Links[0].URL != "https://example.test/item" || capture.Links[0].Title != "Item" {
+		t.Fatalf("unexpected typed capture result: %+v", capture)
+	}
+}
+
 func TestRunnerRunAppliesProfileStoragePath(t *testing.T) {
 	var reqSeen modulebrowser.RunRequest
 	runner := NewRunner(Config{

@@ -27,6 +27,12 @@ Boundary note:
 
 `modules/browseractor` defines the safety and DTO contract only. Runtime execution, browser profile persistence, trace storage, and external side effects stay in application, infrastructure, or tool-specific adapters until a later migration phase.
 
+## Structured capture action
+
+`browser.run` supports the existing action shape `{ "type": "capture", "selector": "...", "value": "text" | "links" }`. The selector is required and the capture kind is restricted to `text` or `links`. Capture is classified as `read_only`, like other read-only browser actions.
+
+The corresponding action result may include typed `capture` data: `kind`, `source_url`, and `truncated`, plus `text` for text capture or `links` for link capture. Each link contains its resolved `url` and visible `title`. The module defines this result contract; browser execution remains with the configured runner.
+
 Design references:
 
 - [../DESIGN.md](../DESIGN.md)

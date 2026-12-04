@@ -67,6 +67,21 @@ type ActionResult struct {
 	CompletedAt string    `json:"completed_at,omitempty"`
 	Error       string    `json:"error,omitempty"`
 	Playback    *Playback `json:"playback,omitempty"`
+	Capture     *Capture  `json:"capture,omitempty"`
+}
+
+// Capture contains structured text or link data returned by a browser capture action.
+type Capture struct {
+	Kind      string        `json:"kind"`
+	SourceURL string        `json:"source_url"`
+	Text      string        `json:"text,omitempty"`
+	Links     []CaptureLink `json:"links,omitempty"`
+	Truncated bool          `json:"truncated"`
+}
+
+type CaptureLink struct {
+	URL   string `json:"url"`
+	Title string `json:"title"`
 }
 
 // Playback contains only typed execution evidence returned by the Browser Actor.

@@ -298,7 +298,7 @@ func (r *ToolRunner) registerToolMetadata() {
 		r.metadata["browser.run"] = tool.ToolMetadata{
 			ToolID: "browser.run", Version: "0.1.0", Category: "query",
 			Origin:      tool.OriginRenCrowTools,
-			Description: "Headless browser 操作を 1 run として実行し、screenshot / snapshot / network / console artifact を保存する。",
+			Description: "Headless browser 操作を 1 run として実行し、text / links capture と screenshot / snapshot / network / console artifact を扱う。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
