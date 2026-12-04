@@ -75,7 +75,7 @@ func (p observedMioResearchProcessor) ProcessMessage(ctx context.Context, req or
 	return response, err
 }
 
-func (*mioResearchOutcomeProvider) Name() string { return "mio-research-approval-fixture" }
+func (*mioResearchOutcomeProvider) Name() string { return "mio-research-outcome-fixture" }
 
 func (p *mioResearchOutcomeProvider) Generate(_ context.Context, req llm.GenerateRequest) (llm.GenerateResponse, error) {
 	p.calls++
