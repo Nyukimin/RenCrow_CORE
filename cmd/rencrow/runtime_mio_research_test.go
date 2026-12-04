@@ -2,15 +2,224 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/config"
+	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/viewer"
+	"github.com/Nyukimin/RenCrow_CORE/internal/application/orchestrator"
+	coreresearch "github.com/Nyukimin/RenCrow_CORE/internal/application/research"
+	"github.com/Nyukimin/RenCrow_CORE/internal/application/taskmanager"
+	webgatherapp "github.com/Nyukimin/RenCrow_CORE/internal/application/webgather"
 	domainagent "github.com/Nyukimin/RenCrow_CORE/internal/domain/agent"
 	"github.com/Nyukimin/RenCrow_CORE/internal/domain/conversation"
 	domainexecution "github.com/Nyukimin/RenCrow_CORE/internal/domain/execution"
+	"github.com/Nyukimin/RenCrow_CORE/internal/domain/llm"
+	domaintask "github.com/Nyukimin/RenCrow_CORE/internal/domain/task"
 	"github.com/Nyukimin/RenCrow_CORE/internal/domain/tool"
+	conversationpersistence "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation"
+	sessionpersistence "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/session"
+	taskpersistence "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/task"
+	infrarouting "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/routing"
+	webgatherinfra "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/webgather"
+	"github.com/Nyukimin/RenCrow_CORE/modules/browseractor"
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
+	modulewebgather "github.com/Nyukimin/RenCrow_CORE/modules/webgather"
 	contract "github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/contract"
 )
+
+type failedMioResearchBrowser struct {
+	request browseractor.RunRequest
+}
+
+func (b *failedMioResearchBrowser) Run(_ context.Context, req browseractor.RunRequest) (browseractor.RunResponse, error) {
+	b.request = req
+	return browseractor.RunResponse{}, errors.New("first results page is unavailable in fixture")
+}
+
+type observedMioResearchRunner struct {
+	tool.RunnerV2
+	response *tool.ToolResponse
+}
+
+type mioResearchOutcomeProvider struct {
+	requests []byte
+	calls    int
+}
+
+type mioResearchConversationOwner struct {
+	*conversationpersistence.RealConversationManager
+}
+
+// This fixture exercises the durable L1 commit without the Redis follower.
+func (mioResearchConversationOwner) ConversationTurnTargets() []conversation.ConversationTurnTarget {
+	return nil
+}
+
+type observedMioResearchProcessor struct {
+	orchestrator.Orchestrator
+	done chan error
+}
+
+func (p observedMioResearchProcessor) ProcessMessage(ctx context.Context, req orchestrator.ProcessMessageRequest) (orchestrator.ProcessMessageResponse, error) {
+	response, err := p.Orchestrator.ProcessMessage(ctx, req)
+	p.done <- err
+	return response, err
+}
+
+func (*mioResearchOutcomeProvider) Name() string { return "mio-research-approval-fixture" }
+
+func (p *mioResearchOutcomeProvider) Generate(_ context.Context, req llm.GenerateRequest) (llm.GenerateResponse, error) {
+	p.calls++
+	if req.OnLogicalOutcomeEvent == nil {
+		return llm.GenerateResponse{}, errors.New("Mio Research fixture requires the CMD structured stream")
+	}
+	err := req.OnLogicalOutcomeEvent(llm.LogicalOutcomeEvent{
+		Kind: llm.LogicalOutcomeRetrievalRequest, SchemaVersion: 3, Route: "CHAT", RetrievalRequests: p.requests,
+	})
+	return llm.GenerateResponse{}, err
+}
+
+func (r *observedMioResearchRunner) ExecuteV2(ctx context.Context, name string, args map[string]any) (*tool.ToolResponse, error) {
+	response, err := r.RunnerV2.ExecuteV2(ctx, name, args)
+	r.response = response
+	return response, err
+}
+
+func TestAuthenticatedCMDMioResearchRecordsAndPublishesFailedTerminal(t *testing.T) {
+	const (
+		token    = "viewer-send-research-owner-token-0123456789"
+		question = "宮部みゆき『火車』の文庫版のISBNを、出版社のページで確認して"
+		query    = "宮部みゆき 火車 文庫 ISBN 出版社"
+		google   = modulewebgather.GoogleBrowserSearchProvider
+	)
+	root := t.TempDir()
+	tokenPath := filepath.Join(root, "agent-ops.token")
+	if err := os.WriteFile(tokenPath, []byte(token), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		WorkspaceDir:  root,
+		LocalAgentOps: config.LocalAgentOpsConfig{Enabled: true, AuthTokenFile: tokenPath, UserID: "ren"},
+	}
+	cfg.Storage.Databases.ConversationL1 = filepath.Join(root, "l1.db")
+	deps := newViewerBridgeLegacyAdmissionDependencies(t)
+	t.Cleanup(func() { shutdownRuntimeQueue(t, deps.persistenceQueue) })
+	taskStore := deps.taskStore.(*taskpersistence.JSONLStore)
+	if err := taskStore.SetPersistenceQueue(deps.persistenceQueue); err != nil {
+		t.Fatal(err)
+	}
+	tasks := taskmanager.New(taskStore, taskmanager.DefaultParallelLimits(), taskmanager.WithIDIndex())
+	deps.taskManager = tasks
+	hub := viewer.NewEventHub(32)
+	deps.eventHub, deps.eventRelay.hub = hub, hub
+	repo := sessionpersistence.NewJSONSessionRepository(t.TempDir())
+	deps.sessionRepository = repo
+	toolRuntime := buildToolRuntimeWithCapabilities(tasks, cfg, nil, nil, nil, nil, nil, deps.canonicalEventStore)
+	conv := buildConversationRuntime(cfg, primaryLLMProviders{}, toolRuntime.ChatRunnerV2, toolRuntime.WorkerRunnerV2, runtimeStorageOwnerBundle{})
+	t.Cleanup(func() { _ = conv.Closer.Close() })
+	conversationOwner := new(conversationpersistence.RealConversationManager).WithL1Store(conv.L1Store)
+	chatEngine := conversationpersistence.NewRealConversationEngine(mioResearchConversationOwner{conversationOwner}, conversation.DefaultMioPersona()).
+		WithPreparedRecallRuntime(conv.PreparedRecallRuntime)
+	cfg.Research = config.ResearchConfig{Enabled: true, ArtifactRoot: filepath.Join(root, "research"), PermittedProviders: []string{google}}
+	cfg.BrowserActor.Enabled = true
+	cfg.BrowserActor.AllowedOrigins = []string{webgatherinfra.GoogleBrowserSearchOrigin}
+	providers, err := configureResearchSearchProviders(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browser := &failedMioResearchBrowser{}
+	providers[google] = webgatherinfra.NewGoogleBrowserSearchProvider(browser)
+	engine, artifacts, err := buildResearchEngine(cfg, webgatherapp.NewSearchUseCase(nil, providers), researchTestFetcher{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = artifacts.Close() })
+	toolRuntime.WorkerRunnerV2.WithResearchEngine(engine).
+		WithResearchResultRecorder(&coreresearch.ResultRecorder{Store: artifacts, Tasks: tasks})
+	provider := &mioResearchOutcomeProvider{requests: []byte(`[{"source_kind":"research","query":"` + query + `","references":[],"information_needed":"出版社のISBN情報"}]`)}
+	mio := domainagent.NewMioAgent(provider, infrarouting.NewLLMClassifier(provider, "fixture"), &runtimeClassifierTestRules{}, nil, nil, chatEngine)
+	orch := orchestrator.NewMessageOrchestrator(repo, mio, nil, nil, nil, nil, nil, nil)
+	orch.SetEventListener(deps.eventRelay)
+	orch.SetTaskLifecycleManager(tasks)
+	worker := &observedMioResearchRunner{RunnerV2: toolRuntime.WorkerRuntimeRunnerV2}
+	orch.SetMioRetrievalPort(newRuntimeMioRetrieval(nil, nil).withWebQueries(worker))
+	events, _, _, _ := hub.SubscribeForReplayWithControlAndPrivateMioDeltas("ren")
+	defer hub.Unsubscribe(events)
+	processor := observedMioResearchProcessor{Orchestrator: orch, done: make(chan error, 1)}
+	handler := buildViewerBridgeHandlers(cfg, deps, "", ttsEntryRuntime{}, repo).ViewerSendFromOrch(processor)
+	request := httptest.NewRequest(http.MethodPost, "/viewer/send", strings.NewReader(`{"message":"`+question+`","to":"mio"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("X-RenCrow-Client", "RenCrow_CMD")
+	request.Header.Set("X-RenCrow-Interaction-Profile", "cmd-chat")
+	request.RemoteAddr, request.Host = "127.0.0.1:12345", "127.0.0.1:18790"
+	attachViewerBridgeTestPresence(t, deps, request)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("authenticated CMD admission status=%d body=%s", response.Code, response.Body.String())
+	}
+	timeout := time.NewTimer(5 * time.Second)
+	defer timeout.Stop()
+	for {
+		select {
+		case data := <-events:
+			var event orchestrator.OrchestratorEvent
+			if err := json.Unmarshal(data, &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.Type == "viewer.error" {
+				if worker.response != nil && worker.response.Error != nil {
+					t.Fatalf("authenticated CMD Mio Research error: %s; Worker error: %+v", event.Content, *worker.response.Error)
+				}
+				t.Fatalf("authenticated CMD Mio Research error: %s; Worker response: %+v", event.Content, worker.response)
+			}
+			if event.Type != "agent.response" {
+				continue
+			}
+			if !hub.ClaimOwnerScopedLiveEvent("ren", events, data) || event.To != "user" ||
+				!strings.Contains(event.Content, "status failed.") || !strings.Contains(event.Content, "Search termination no_eligible_retry.") {
+				t.Fatalf("Mio final did not publish the private Research failure receipt: %+v", event)
+			}
+			select {
+			case err := <-processor.done:
+				if err != nil {
+					t.Fatalf("Mio turn finalization failed: %v", err)
+				}
+			case <-timeout.C:
+				t.Fatal("Mio turn did not finalize after private publication")
+			}
+			task, err := tasks.Get(context.Background(), event.TaskID)
+			if err != nil || task.Status != domaintask.StatusFailed || task.ResearchResult == nil || task.ResearchResult.OwnerID != "ren" ||
+				task.ResearchResult.ActorID != "mio" || task.ResearchResult.Status != "failed" {
+				t.Fatalf("Task status=%s, result projection=%+v, error=%v", task.Status, task.ResearchResult, err)
+			}
+			runs, err := tasks.ListRuns(context.Background(), domaintask.RunFilter{TaskID: event.TaskID})
+			if err != nil || len(runs) != 1 || runs[0].RunID != event.RunID || runs[0].Status != domaintask.RunStatusFailed {
+				t.Fatalf("Research Task Run closure = %+v, error=%v", runs, err)
+			}
+			record, err := artifacts.Load(context.Background(), task.ResearchResult.ResearchRunID)
+			browserURL, urlErr := url.Parse(browser.request.StartURL)
+			if err != nil || urlErr != nil || browserURL.Query().Get("q") != query || record.Request.Objective != question ||
+				record.Envelope.OwnerID != "ren" || record.Envelope.RunID != string(event.RunID) || provider.calls != 1 ||
+				len(record.Result.SearchPath) != 1 || record.Result.SearchPath[0].ProviderID != google || record.Result.SearchPath[0].State != "failed" {
+				t.Fatalf("Research request lineage: browser URL=%q, recorded=%+v, search path=%+v, owner load error=%v, provider calls=%d", browser.request.StartURL, record.Envelope, record.Result.SearchPath, err, provider.calls)
+			}
+			return
+		case <-timeout.C:
+			t.Fatal("authenticated CMD Mio Research produced no final event")
+		}
+	}
+}
 
 func TestRuntimeMioResearchUsesSharedRunAndPreservesStructuredOriginalRequest(t *testing.T) {
 	original := `{"schema_version":"rencrow.research.request.v1","mode":"collect","objective":"Collect primary sources about the 2026-11-01 release","query":"explicit structured query","source_kinds":["pypi"],"outputs":{"report":{"required":true,"format":"markdown"},"save":[],"evidence":{"min_documents":1,"min_independent_sources":1,"require_primary_for_material_claims":true}},"limits":{"search_calls":3,"candidates":5,"fetch_attempts":4,"max_documents":3,"deadline_seconds":120,"analysis_calls":2},"cost_profile":"zero_incremental_cost"}`

@@ -1081,12 +1081,22 @@ func (o *MessageOrchestrator) ProcessMessage(ctx context.Context, req ProcessMes
 		o.routeDecisions.releaseChatDraft(ctx, routeResult.ChatDraft)
 	}()
 	decision := routeResult.Decision
+	outcome, hasOutcome := routeResult.ChatDraft.Outcome()
+	researchDraft := hasOutcome && outcome.Kind == agent.MioTurnOutcomeRetrieve &&
+		len(outcome.Requests) == 1 && outcome.Requests[0].SourceKind == agent.MioRetrievalSourceResearch
 	if decision.Route != routing.RouteCHAT || routeResult.ChatDraft == nil {
 		effect := "non-CHAT route execution"
 		if decision.Route == routing.RouteCHAT {
 			effect = "CHAT route execution without a combined draft"
 		}
 		ctx, err = synchronousPersistenceBeforeEffect(ctx, effect)
+		if err != nil {
+			return ProcessMessageResponse{}, err
+		}
+	} else if researchDraft {
+		// The Research owner's durable audit writes cannot join the in-memory
+		// CHAT lease. Transition before activating the execution Task and Run.
+		ctx, err = synchronousPersistenceBeforeEffect(ctx, "Mio Research")
 		if err != nil {
 			return ProcessMessageResponse{}, err
 		}

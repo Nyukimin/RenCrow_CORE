@@ -10,6 +10,7 @@ import (
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/config"
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/viewer"
+	"github.com/Nyukimin/RenCrow_CORE/internal/application/orchestrator"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/persistencequeue"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/taskmanager"
 	domainagent "github.com/Nyukimin/RenCrow_CORE/internal/domain/agent"
@@ -151,6 +152,25 @@ func admitRuntimeLegacyViewerChat(
 			log.Printf("[Viewer] RAM admission release failed error_type=%T", err)
 		}
 	}
+	admitFinal := func(ctx context.Context, traceID modulecore.TraceID) (func(), error) {
+		if traceID != identity.TraceID {
+			return nil, errors.New("final publication trace does not match Viewer admission")
+		}
+		final, err := persistencequeue.Admit(queue, 1, runtimeViewerChatAdmissionBytes)
+		if err != nil {
+			return nil, err
+		}
+		release, err := relay.BindChat(traceID, persistencequeue.WithAdmission(ctx, final))
+		if err != nil {
+			return nil, errors.Join(err, final.Release())
+		}
+		return func() {
+			release()
+			if err := final.Release(); err != nil {
+				log.Printf("[Viewer] final publication admission release failed error_type=%T", err)
+			}
+		}, nil
+	}
 	fallback := func(fallbackContext context.Context) (context.Context, error) {
 		if fallbackContext == nil {
 			return nil, persistencequeue.ErrNilContext
@@ -173,7 +193,7 @@ func admitRuntimeLegacyViewerChat(
 		if err := releaseAdmission(); err != nil {
 			return nil, fmt.Errorf("release unused Viewer CHAT persistence capacity: %w", err)
 		}
-		return persistencequeue.WithAdmission(fallbackContext, nil), nil
+		return orchestrator.WithMioFinalPublicationAdmission(persistencequeue.WithAdmission(fallbackContext, nil), admitFinal), nil
 	}
 	return persistencequeue.WithSynchronousFallback(admittedContext, fallback), releaseChat, nil
 }

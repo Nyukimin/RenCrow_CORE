@@ -33,6 +33,15 @@ type canonicalSessionBindingUseRepository interface {
 	UseBinding(context.Context, conversation.SessionBinding, func() error) error
 }
 
+type mioFinalPublicationAdmissionKey struct{}
+type mioFinalPublicationAdmission func(context.Context, modulecore.TraceID) (func(), error)
+
+// WithMioFinalPublicationAdmission supplies a short event admission for a
+// guarded final response after the ingress has released its CHAT reservation.
+func WithMioFinalPublicationAdmission(ctx context.Context, admit func(context.Context, modulecore.TraceID) (func(), error)) context.Context {
+	return context.WithValue(ctx, mioFinalPublicationAdmissionKey{}, mioFinalPublicationAdmission(admit))
+}
+
 // sessionBoundMioPublicationQualification composes the retained private source
 // generation with the exact canonical Session binding at each writer claim.
 type sessionBoundMioPublicationQualification struct {
@@ -452,6 +461,18 @@ func (o *MessageOrchestrator) publishPrivateMioFinalResponse(
 		return guard.Use(func() error {
 			return useRepo.UseBinding(ctx, binding, publish)
 		})
+	}
+	if open, ok := ctx.Value(mioFinalPublicationAdmissionKey{}).(mioFinalPublicationAdmission); ok {
+		release, admissionErr := open(ctx, modulecore.TraceID(req.TraceID))
+		if admissionErr == nil && release == nil {
+			admissionErr = errors.New("admission did not provide a release function")
+		}
+		if admissionErr != nil {
+			ttsQualification.Release()
+			qualification.Release()
+			return nil, fmt.Errorf("reserve guarded Mio final publication: %w", admissionErr)
+		}
+		defer release()
 	}
 	_, err = o.events.PublishGuardedMioResponse(
 		"mio", response, taskID.String(), req.SessionID, req.Channel, req.ChatID, req.AgentMessageID,
