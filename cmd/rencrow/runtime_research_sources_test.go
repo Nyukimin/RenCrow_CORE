@@ -2,10 +2,17 @@ package main
 
 import (
 	"context"
+	"net/url"
 	"testing"
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/config"
 	coreresearch "github.com/Nyukimin/RenCrow_CORE/internal/application/research"
+	"github.com/Nyukimin/RenCrow_CORE/internal/application/toolloop"
+	webgatherapp "github.com/Nyukimin/RenCrow_CORE/internal/application/webgather"
+	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/webgather"
+	"github.com/Nyukimin/RenCrow_CORE/modules/browseractor"
+	"github.com/Nyukimin/RenCrow_CORE/modules/core"
+	modulewebgather "github.com/Nyukimin/RenCrow_CORE/modules/webgather"
 	c "github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/contract"
 	"github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/engine"
 	"github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/provider"
@@ -150,6 +157,70 @@ func TestResearchProviderRetentionDoesNotAuthorizeDirectFetching(t *testing.T) {
 		retained, _ := policy(context.Background(), c.Candidate{ProviderID: fixture.provider, URL: fixture.url})
 		if retained != fixture.retained {
 			t.Fatalf("provider-scoped retention leaked into another route: %+v retained=%v", fixture, retained)
+		}
+	}
+}
+
+type researchBrowserSearchFixture struct {
+	searches []string
+}
+
+func (f *researchBrowserSearchFixture) Run(_ context.Context, req browseractor.RunRequest) (browseractor.RunResponse, error) {
+	page, err := url.Parse(req.StartURL)
+	if err != nil {
+		return browseractor.RunResponse{}, err
+	}
+	f.searches = append(f.searches, page.Query().Get("q"))
+	return browseractor.RunResponse{
+		Status: browseractor.StatusCompleted, FinalURL: req.StartURL,
+		Actions: []browseractor.ActionResult{{
+			Type: "capture", Status: browseractor.StatusCompleted,
+			Capture: &browseractor.Capture{Kind: "links", SourceURL: req.StartURL, Links: []browseractor.CaptureLink{{URL: "https://example.org/evidence", Title: "Source"}}},
+		}},
+	}, nil
+}
+
+func TestResearchUsesConfiguredGoogleBrowserForOrdinarySearch(t *testing.T) {
+	ctx := context.Background()
+	const google = modulewebgather.GoogleBrowserSearchProvider
+	cfg := &config.Config{Research: config.ResearchConfig{
+		Enabled: true, ArtifactRoot: t.TempDir(), PermittedProviders: []string{google, "bing_rss"},
+		ProviderRetentionAllowedHosts: map[string][]string{google: {"example.org"}},
+	}}
+	if _, err := configureResearchSearchProviders(cfg, nil); err == nil {
+		t.Fatal("Google was configured without Browser Actor permission")
+	}
+	cfg.BrowserActor.Enabled = true
+	cfg.BrowserActor.AllowedOrigins = []string{webgather.GoogleBrowserSearchOrigin}
+	workerProviders := map[string]modulewebgather.SearchProvider{}
+	providers, err := configureResearchSearchProviders(cfg, workerProviders)
+	if err != nil || providers[google] == nil || len(workerProviders) != 0 {
+		t.Fatalf("Research provider configuration = %v, %v", providers, err)
+	}
+	browser := &researchBrowserSearchFixture{}
+	providers[google] = webgather.NewGoogleBrowserSearchProvider(browser)
+	searcher := webgatherapp.NewSearchUseCase(nil, providers)
+	e, store, err := buildResearchEngine(cfg, searcher, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	for _, query := range []string{"映画 ゴジラ", "作家 夏目漱石", "書籍 吾輩は猫である"} {
+		request, err := toolloop.NormalizeResearchRequest(query+"を検索だけお願いします", query)
+		if err != nil || request.Provider != "" {
+			t.Fatalf("normal research request = %+v, %v", request, err)
+		}
+		env := c.Envelope{
+			TaskID: string(core.NewTaskID()), RunID: string(core.NewRunID()), TraceID: string(core.NewTraceID()),
+			RequestID: string(core.NewRequestID()), Actor: "mio", DataScope: "user", OwnerID: "user:test", PolicyRevision: e.PolicyRevision,
+		}
+		result, err := e.Run(ctx, env, request)
+		if err != nil || result.Status != "succeeded" || result.Counts.SearchCalls != 1 || len(result.Candidates) != 1 {
+			t.Fatalf("Research result for %q = %+v, %v", query, result, err)
+		}
+		candidate := result.Candidates[0]
+		if candidate.ProviderID != google || candidate.URL != "https://example.org/evidence" || browser.searches[len(browser.searches)-1] != query {
+			t.Fatalf("Google query or candidate provenance lost: %v, %+v", browser.searches, candidate)
 		}
 	}
 }

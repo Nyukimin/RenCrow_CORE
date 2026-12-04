@@ -4,10 +4,14 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/config"
 	coreresearch "github.com/Nyukimin/RenCrow_CORE/internal/application/research"
+	browseractorinfra "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/browseractor"
+	webgatherinfra "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/webgather"
+	modulewebgather "github.com/Nyukimin/RenCrow_CORE/modules/webgather"
 	c "github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/contract"
 	"github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/engine"
 	"github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/provider"
@@ -97,7 +101,7 @@ func configureResearchSources(cfg config.ResearchConfig, web *coreresearch.Adapt
 	seen := map[string]bool{}
 	for id := range cfg.ProviderRetentionAllowedHosts {
 		switch id {
-		case "direct", "google_browser_manual", "bing_rss", "bing_news_rss", "rss_atom", "sitemap", "searxng", "yacy", "local_cache", provider.MediaWikiID, provider.PyPIID, provider.GitHubID, provider.HuggingFaceID, provider.ArxivID:
+		case "direct", "google_browser_manual", modulewebgather.GoogleBrowserSearchProvider, "bing_rss", "bing_news_rss", "rss_atom", "sitemap", "searxng", "yacy", "local_cache", provider.MediaWikiID, provider.PyPIID, provider.GitHubID, provider.HuggingFaceID, provider.ArxivID:
 		default:
 			return nil, nil, fmt.Errorf("Research retention host policy has an unknown provider %q", id)
 		}
@@ -120,7 +124,10 @@ func configureResearchSources(cfg config.ResearchConfig, web *coreresearch.Adapt
 		}
 		seen[id] = true
 		kinds := []string{"web"}
+		fetchText := true
 		switch id {
+		case modulewebgather.GoogleBrowserSearchProvider:
+			fetchText = directFetchReady
 		case "bing_rss", "bing_news_rss", "rss_atom", "sitemap", "searxng", "yacy", "local_cache":
 			if id == "rss_atom" || id == "sitemap" {
 				kinds = append(kinds, "rss")
@@ -162,7 +169,26 @@ func configureResearchSources(cfg config.ResearchConfig, web *coreresearch.Adapt
 		default:
 			return nil, nil, fmt.Errorf("research provider %q is not a registered free acquisition route", id)
 		}
-		caps = append(caps, c.Capability{ProviderID: id, SourceKinds: kinds, Search: true, FetchText: true, Enabled: true, Ready: true, FreeAllowed: true, RequiresURL: id == "rss_atom" || id == "sitemap"})
+		caps = append(caps, c.Capability{ProviderID: id, SourceKinds: kinds, Search: true, FetchText: fetchText, Enabled: true, Ready: true, FreeAllowed: true, RequiresURL: id == "rss_atom" || id == "sitemap"})
 	}
 	return routes, caps, nil
+}
+
+// Research provider order and Browser Actor origin permission are both
+// administrator-owned. Give Research its own map so the worker's existing
+// web_gather search catalog retains its independent provider policy.
+func configureResearchSearchProviders(cfg *config.Config, webProviders map[string]modulewebgather.SearchProvider) (map[string]modulewebgather.SearchProvider, error) {
+	if !slices.Contains(cfg.Research.PermittedProviders, modulewebgather.GoogleBrowserSearchProvider) {
+		return webProviders, nil
+	}
+	if !cfg.BrowserActor.Enabled || !slices.Contains(cfg.BrowserActor.AllowedOrigins, webgatherinfra.GoogleBrowserSearchOrigin) {
+		return nil, fmt.Errorf("Research google_browser requires browser_actor.enabled and %s in browser_actor.allowed_origins", webgatherinfra.GoogleBrowserSearchOrigin)
+	}
+	providers := make(map[string]modulewebgather.SearchProvider, len(webProviders)+1)
+	for id, provider := range webProviders {
+		providers[id] = provider
+	}
+	runner := browseractorinfra.NewRunner(browserActorConfigFromRuntime(cfg.BrowserActor))
+	providers[modulewebgather.GoogleBrowserSearchProvider] = webgatherinfra.NewGoogleBrowserSearchProvider(runner)
+	return providers, nil
 }

@@ -39,7 +39,7 @@ func (r *WebResearcher) gatherResearchEngine(ctx context.Context, request llm.Ge
 	if objective == "" {
 		return nil, fmt.Errorf("research.run requires a user request")
 	}
-	researchRequest, err := researchRequestFromUser(objective)
+	researchRequest, err := NormalizeResearchRequest(objective, "")
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +194,10 @@ func researchObjective(messages []llm.Message) string {
 // This entry handles a complete versioned contract or a simple Web objective.
 // Conditions that need typed source/time/destination fields must be supplied
 // through the existing structured Tool/CLI, rather than silently discarded.
-func researchRequestFromUser(objective string) (contract.Request, error) {
+// NormalizeResearchRequest is the shared normalization entry for typed
+// Research callers. A caller-validated focused query applies only to simple
+// natural-language objectives; complete structured requests remain authoritative.
+func NormalizeResearchRequest(objective, searchQuery string) (contract.Request, error) {
 	raw := strings.TrimSpace(objective)
 	if strings.HasPrefix(raw, "```json\n") && strings.HasSuffix(raw, "\n```") {
 		raw = strings.TrimSuffix(strings.TrimPrefix(raw, "```json\n"), "\n```")
@@ -208,13 +211,7 @@ func researchRequestFromUser(objective string) (contract.Request, error) {
 	if researchRequiredConditions.MatchString(raw) {
 		return contract.Request{}, fmt.Errorf("source, time or destination conditions require a structured Research request; no reduced-scope research was started")
 	}
-	return engine.Normalize(contract.Request{SchemaVersion: contract.RequestSchema, Mode: researchMode(raw), Objective: raw, SourceKinds: []string{"web"}, SeedURLs: researchSeedURLs(raw), CostProfile: "zero_incremental_cost"})
-}
-
-// NormalizeResearchRequest is the shared normalization entry for typed
-// Research callers outside the legacy evidence ToolLoop.
-func NormalizeResearchRequest(objective string) (contract.Request, error) {
-	return researchRequestFromUser(objective)
+	return engine.Normalize(contract.Request{SchemaVersion: contract.RequestSchema, Mode: researchMode(raw), Objective: raw, Query: strings.TrimSpace(searchQuery), SourceKinds: []string{"web"}, SeedURLs: researchSeedURLs(raw), CostProfile: "zero_incremental_cost"})
 }
 
 func researchMode(objective string) string {

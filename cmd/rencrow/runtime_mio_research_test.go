@@ -13,7 +13,7 @@ import (
 )
 
 func TestRuntimeMioResearchUsesSharedRunAndPreservesStructuredOriginalRequest(t *testing.T) {
-	original := `{"schema_version":"rencrow.research.request.v1","mode":"collect","objective":"Collect primary sources about the 2026-11-01 release","source_kinds":["pypi"],"outputs":{"report":{"required":true,"format":"markdown"},"save":[],"evidence":{"min_documents":1,"min_independent_sources":1,"require_primary_for_material_claims":true}},"limits":{"search_calls":3,"candidates":5,"fetch_attempts":4,"max_documents":3,"deadline_seconds":120,"analysis_calls":2},"cost_profile":"zero_incremental_cost"}`
+	original := `{"schema_version":"rencrow.research.request.v1","mode":"collect","objective":"Collect primary sources about the 2026-11-01 release","query":"explicit structured query","source_kinds":["pypi"],"outputs":{"report":{"required":true,"format":"markdown"},"save":[],"evidence":{"min_documents":1,"min_independent_sources":1,"require_primary_for_material_claims":true}},"limits":{"search_calls":3,"candidates":5,"fetch_attempts":4,"max_documents":3,"deadline_seconds":120,"analysis_calls":2},"cost_profile":"zero_incremental_cost"}`
 	address, err := conversation.NewChannelAddress("viewer", "cmd:ren")
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +50,7 @@ func TestRuntimeMioResearchUsesSharedRunAndPreservesStructuredOriginalRequest(t 
 		t.Fatalf("Research calls = %v, want one research.run", runner.calls)
 	}
 	request, ok := runner.args[0]["request"].(map[string]any)
-	if !ok || request["objective"] != "Collect primary sources about the 2026-11-01 release" || request["mode"] != "collect" {
+	if !ok || request["objective"] != "Collect primary sources about the 2026-11-01 release" || request["mode"] != "collect" || request["query"] != "explicit structured query" {
 		t.Fatalf("Research normalizer dropped structured objective or mode: %#v", runner.args[0])
 	}
 	if _, ok := request["source_kinds"].([]any); !ok {
@@ -74,6 +74,31 @@ func TestRuntimeMioResearchRejectsComplexUnstructuredIntentBeforeRunner(t *testi
 	})
 	if err != nil || result.Status != domainagent.MioRetrievalStatusUnavailable || len(runner.calls) != 0 {
 		t.Fatalf("unstructured explicit conditions were silently reduced: result=%#v calls=%v err=%v", result, runner.calls, err)
+	}
+}
+
+func TestRuntimeMioResearchUsesFocusedQueryForNaturalLanguage(t *testing.T) {
+	address, err := conversation.NewChannelAddress("viewer", "cmd:ren")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := "映画『パラサイト 半地下の家族』の制作背景を調べてください"
+	input, err := conversation.NewTurnInput(modulecore.NewTaskID(), original, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &mioWebQueryStub{response: tool.NewSuccess(contract.Result{
+		SchemaVersion: contract.ResultSchema, RunID: "run_01a21c1b-cc68-7361-808f-6e7e79d80625", Status: "succeeded",
+	})}
+	result, err := newRuntimeMioRetrieval(nil, nil).withWebQueries(runner).Retrieve(authenticatedMioRetrievalContext(t, "ren"), input, domainagent.MioRetrievalRequest{
+		SourceKind: domainagent.MioRetrievalSourceResearch, Query: "パラサイト 半地下の家族 制作背景", References: []string{}, InformationNeeded: "映画情報",
+	})
+	if err != nil || result.Status != domainagent.MioRetrievalStatusFound {
+		t.Fatalf("Research result = %#v, err=%v", result, err)
+	}
+	request, ok := runner.args[0]["request"].(map[string]any)
+	if !ok || request["objective"] != original || request["query"] != "パラサイト 半地下の家族 制作背景" {
+		t.Fatalf("focused Research query was not applied while preserving objective: %#v", runner.args[0])
 	}
 }
 

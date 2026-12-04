@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 
 	appwebgather "github.com/Nyukimin/RenCrow_CORE/internal/application/webgather"
 	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation/l1sqlite"
+	infrawebgather "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/webgather"
 	modulewebgather "github.com/Nyukimin/RenCrow_CORE/modules/webgather"
 	c "github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/contract"
 	"github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/engine"
@@ -125,6 +128,62 @@ func TestDiscoverMapsWebGatherSearchResults(t *testing.T) {
 	}
 	if got.Candidates[0].URL != "https://example.org/path" || got.Candidates[0].SourceKind != "web" || got.Candidates[0].Rank != 2 {
 		t.Fatalf("unexpected candidate: %+v", got.Candidates[0])
+	}
+}
+
+func TestSearXNGDiscoveryKeepsConfiguredProviderThroughPinnedEngine(t *testing.T) {
+	ctx := context.Background()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/search" || r.URL.Query().Get("format") != "json" || r.URL.Query().Get("q") != "RenCrow" {
+			t.Errorf("unexpected SearXNG request: %s", r.URL.String())
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"url":"https://example.org/article","title":"Article","content":"Search excerpt","engine":"bing"}]}`))
+	}))
+	defer server.Close()
+
+	root := t.TempDir()
+	l1, err := l1sqlite.NewL1SQLiteStore(filepath.Join(root, "l1.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l1.Close() })
+	searchCache := appwebgather.NewL1SearchCache(l1)
+	search := appwebgather.NewSearchUseCase(searchCache, map[string]modulewebgather.SearchProvider{
+		"searxng": infrawebgather.NewSearXNGProvider(server.URL),
+	})
+	text := "Complete article text from the test fetcher."
+	fetch := &fetchStub{result: modulewebgather.FetchResponse{
+		URL: "https://example.org/article", FinalURL: "https://example.org/article", Status: "ok",
+		ContentType: "text/plain", ExtractedText: text, ExtractedChars: len([]rune(text)),
+	}}
+	staging := &stagingStub{}
+	owner := NewAdapters(search, fetch, staging).WithSourcePolicy(func(context.Context, c.Candidate) (bool, bool) { return true, true })
+	store, err := engine.NewFileStore(filepath.Join(root, "artifacts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	capability := c.Capability{ProviderID: "searxng", SourceKinds: []string{"web"}, Search: true, FetchText: true, Enabled: true, Ready: true, FreeAllowed: true}
+	runner := &engine.Engine{Ports: engine.Ports{Store: store, Discovery: owner, Acquisition: owner, Owner: owner, Capabilities: []c.Capability{capability}}}
+	env := c.Envelope{TaskID: "tsk_11111111-1111-7111-8111-111111111111", RunID: "run_11111111-1111-7111-8111-111111111111", TraceID: "trc_11111111-1111-7111-8111-111111111111", RequestID: "req_11111111-1111-7111-8111-111111111111", Actor: "research-test", DataScope: "public", PolicyRevision: "fixture.v1"}
+	result, err := runner.Run(ctx, env, c.Request{
+		SchemaVersion: c.RequestSchema, Mode: "collect", Objective: "Collect a SearXNG result", Query: "RenCrow",
+		Provider: "searxng", SourceKinds: []string{"web"}, Outputs: c.Outputs{
+			Save:     []c.SaveTarget{{Target: KnowledgeStagingTarget, Required: true}},
+			Evidence: c.EvidenceRequirements{MinDocuments: 1, MinIndependentSources: 1},
+		},
+		Limits: c.Limits{SearchCalls: 1, Candidates: 1, FetchAttempts: 1, MaxDocuments: 1, DeadlineSeconds: 30},
+	})
+	if err != nil || result.Status != "succeeded" || result.Counts.DocumentsFetched != 1 || result.Counts.RecordsSaved != 1 {
+		t.Fatalf("SearXNG candidate was not accepted, retained, and staged by the pinned engine: result=%+v err=%v", result, err)
+	}
+	if staging.item.Meta["provider_id"] != "searxng" {
+		t.Fatalf("staged item lost configured provider identity: %+v", staging.item.Meta)
+	}
+	cached, found, err := searchCache.Get(ctx, "searxng", "RenCrow", time.Now().UTC())
+	if err != nil || !found || len(cached) != 1 || cached[0].SourceEngine != "bing" {
+		t.Fatalf("WebGather cache did not preserve upstream engine metadata: results=%+v found=%t err=%v", cached, found, err)
 	}
 }
 

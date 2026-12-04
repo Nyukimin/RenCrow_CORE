@@ -347,7 +347,11 @@ func buildConversationRuntime(
 					return webgatherapp.ResearchCacheScope{DataScope: envelope.DataScope, OwnerID: envelope.OwnerID}, true
 				}
 				researchSearchCache := webgatherapp.NewResearchScopedSearchCache(webGatherSearchCache, researchScopeResolver)
-				researchSearchUseCase := webgatherapp.NewSearchUseCase(researchSearchCache, webGatherProviders)
+				researchProviders, researchErr := configureResearchSearchProviders(cfg, webGatherProviders)
+				if researchErr != nil {
+					log.Fatalf("Research search providers initialization failed: %v", researchErr)
+				}
+				researchSearchUseCase := webgatherapp.NewSearchUseCase(researchSearchCache, researchProviders)
 				researchFetchUseCase := webgatherapp.NewUseCase(
 					webgatherinfra.NewHTTPFetcher(),
 					webgatherinfra.NewBasicExtractor(),
@@ -356,7 +360,6 @@ func buildConversationRuntime(
 				if l1Store != nil {
 					researchFetchUseCase.WithFetchCache(webgatherapp.NewResearchScopedFetchCache(webgatherapp.NewL1FetchCache(l1Store), researchScopeResolver))
 				}
-				var researchErr error
 				researchEngine, researchCloser, researchErr = buildResearchEngine(cfg, researchSearchUseCase, researchFetchUseCase, l1Store)
 				if researchErr != nil {
 					log.Fatalf("Research initialization failed: %v", researchErr)

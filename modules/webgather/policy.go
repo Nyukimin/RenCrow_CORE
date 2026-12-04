@@ -2,6 +2,8 @@ package webgather
 
 import "time"
 
+const GoogleBrowserSearchProvider = "google_browser"
+
 const (
 	DefaultNamespace         = "kb:web"
 	DefaultFetchProvider     = "http"

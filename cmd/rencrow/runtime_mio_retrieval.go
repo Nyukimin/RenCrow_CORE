@@ -91,7 +91,7 @@ func (r *runtimeMioRetrieval) Retrieve(ctx context.Context, input domainconversa
 	case domainagent.MioRetrievalSourceWebSearch:
 		return r.retrieveWebQuery(ctx, query)
 	case domainagent.MioRetrievalSourceResearch:
-		return r.retrieveResearch(ctx, input, request)
+		return r.retrieveResearch(ctx, input, request, query)
 	default:
 		// The remaining registered sources are not implemented here yet. They
 		// stay typed and fail closed until their own read owners are wired.
@@ -99,12 +99,12 @@ func (r *runtimeMioRetrieval) Retrieve(ctx context.Context, input domainconversa
 	}
 }
 
-func (r *runtimeMioRetrieval) retrieveResearch(ctx context.Context, input domainconversation.TurnInput, request domainagent.MioRetrievalRequest) (domainagent.MioRetrievalResult, error) {
+func (r *runtimeMioRetrieval) retrieveResearch(ctx context.Context, input domainconversation.TurnInput, request domainagent.MioRetrievalRequest, query string) (domainagent.MioRetrievalResult, error) {
 	unavailable := runtimeMioRetrievalResult(request.SourceKind, domainagent.MioRetrievalStatusUnavailable)
 	if r == nil || r.webQueries == nil || input.Validate() != nil || strings.TrimSpace(input.MessageText()) == "" {
 		return unavailable, nil
 	}
-	normalized, err := toolloop.NormalizeResearchRequest(input.MessageText())
+	normalized, err := toolloop.NormalizeResearchRequest(input.MessageText(), query)
 	if err != nil {
 		return unavailable, nil
 	}

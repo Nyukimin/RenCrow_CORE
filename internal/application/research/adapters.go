@@ -121,7 +121,7 @@ func (a *Adapters) Discover(ctx context.Context, input engine.DiscoveryRequest) 
 		}
 		kind := requestedSourceKind(input.Request.SourceKinds)
 		candidates = append(candidates, c.Candidate{
-			ProviderID: firstNonEmpty(result.SourceEngine, resp.Provider, provider),
+			ProviderID: provider,
 			SourceKind: kind, URL: canonicalURL,
 			StableID: digestBytes([]byte(canonicalURL)), DiscoveredAt: a.currentTime(),
 			QueryRef: queryRef, Rank: result.Rank, Title: result.Title, Snippet: result.Snippet,
@@ -562,7 +562,7 @@ func validResearchDocumentIdentity(doc c.Document) bool {
 	switch {
 	case doc.ContentScope == "extracted_text" && (doc.SourceKind == "web" || doc.SourceKind == "rss"):
 		switch doc.ProviderID {
-		case "direct", "google_browser_manual", "bing_rss", "bing_news_rss", "rss_atom", "sitemap", "searxng", "yacy", "local_cache":
+		case "direct", "google_browser_manual", modulewebgather.GoogleBrowserSearchProvider, "bing_rss", "bing_news_rss", "rss_atom", "sitemap", "searxng", "yacy", "local_cache":
 			return doc.Revision == ""
 		}
 	case doc.SourceKind == "mediawiki" && doc.ProviderID == "mediawiki" && doc.ContentScope == "revision_text":

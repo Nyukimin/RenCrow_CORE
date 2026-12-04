@@ -93,6 +93,7 @@ browser_actor:
     - "http://127.0.0.1:18790"
     - "http://localhost:18790"
     - "file://"
+    # - "https://www.google.com"  # Research の google_browser を許可する場合
   save_trace: true
   save_screenshot: true
   mask_secrets: true
@@ -110,6 +111,10 @@ llm_gateway:
 
 research:
   enabled: false
+  # artifact_root: "/absolute/path/to/RenCrow_Tools/research"
+  # permitted_providers: ["google_browser", "bing_rss"]  # 先頭の適格な provider を選択
+  # provider_retention_allowed_hosts:
+  #   google_browser: ["example.org"]  # 検索で見つけた本文の取得・保存を許可するホスト
   semantic_index:
     enabled: false
     service_ref: "research_embedding_local"
