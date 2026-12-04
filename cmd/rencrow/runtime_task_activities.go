@@ -42,7 +42,13 @@ func registerRuntimeTaskActivitiesRoute(mux *http.ServeMux, cfg *config.Config, 
 	}
 	mux.HandleFunc("GET "+viewer.BoardConversationHistoryPath, viewer.NewBoardConversationHistoryHandler(conversations, token))
 	mux.HandleFunc("GET /viewer/board/task-activities", viewer.NewTaskActivitiesHandler(reader, goals, userID, token, publications))
-	mux.HandleFunc("GET /viewer/board/system-jobs", viewer.NewSystemJobsHandler(newSystemJobsReader(), userID, token))
+	var systemJobConfig config.RoutineSystemJobsConfig
+	if cfg != nil {
+		systemJobConfig = cfg.Heartbeat.Routine.SystemJobs
+	}
+	mux.HandleFunc("GET /viewer/board/system-jobs", viewer.NewSystemJobsHandler(
+		newConfiguredSystemJobsReader(newSystemJobsReader(), systemJobConfig), userID, token,
+	))
 	var taskOverviewCenter *taskcenter.Center
 	if deps != nil {
 		taskOverviewCenter = deps.taskCenterCenter

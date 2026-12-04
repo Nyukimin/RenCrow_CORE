@@ -17,6 +17,7 @@ import (
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/boardcommunication"
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/config"
+	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/viewer"
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/worldread"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/agentheartbeat"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/agentroutine"
@@ -29,6 +30,7 @@ import (
 	domaintask "github.com/Nyukimin/RenCrow_CORE/internal/domain/task"
 	domaintool "github.com/Nyukimin/RenCrow_CORE/internal/domain/tool"
 	browseractorinfra "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/browseractor"
+	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/systemjobcli"
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
 	modulewebgather "github.com/Nyukimin/RenCrow_CORE/modules/webgather"
 )
@@ -49,23 +51,33 @@ var errAgentRoutineStopped = errors.New("agent routine stopped")
 var errRoutineGameAdmission = errors.New("routine work is deferred while a GAMES session owns an actor")
 
 type agentRoutineRuntime struct {
-	cfg           *config.Config
-	deps          *Dependencies
-	store         *agentroutine.Store
-	tasks         *taskmanager.Manager
-	journal       any
-	ownerID       string
-	workers       map[string]privateTaskWorker
-	tools         agent.ToolRunner
-	mediaRunner   routineMediaRunner
-	world         *worldread.Client
-	worldLife     *worldread.LifeClient
-	gameSessions  gameObserverActiveSessionsReader
-	worldActorIDs map[string]string // WORLD actor ID -> exact CORE actor ID alias configured by the operator.
-	canStartIdle  func(string) bool
-	webReady      bool
-	now           func() time.Time
-	worldNow      func() time.Time // authoritative UTC owner clock for WORLD due times; scheduler/test time is separate.
+	cfg              *config.Config
+	deps             *Dependencies
+	store            *agentroutine.Store
+	tasks            *taskmanager.Manager
+	journal          any
+	ownerID          string
+	workers          map[string]privateTaskWorker
+	tools            agent.ToolRunner
+	mediaRunner      routineMediaRunner
+	world            *worldread.Client
+	worldLife        *worldread.LifeClient
+	gameSessions     gameObserverActiveSessionsReader
+	worldActorIDs    map[string]string // WORLD actor ID -> exact CORE actor ID alias configured by the operator.
+	canStartIdle     func(string) bool
+	webReady         bool
+	now              func() time.Time
+	worldNow         func() time.Time // authoritative UTC owner clock for WORLD due times; scheduler/test time is separate.
+	routineEnabled   bool
+	systemJobsOnly   bool
+	systemJobsReader viewer.SystemJobsReader
+	systemJobRunner  interface {
+		Run(context.Context, string) error
+	}
+	systemJobsMu            sync.Mutex
+	systemJobsSnapshot      viewer.SystemJobsSnapshot
+	systemJobsSnapshotUntil time.Time
+	systemJobReleased       func(context.Context, string) (bool, error)
 
 	snapshotMu           sync.Mutex
 	snapshot             worldread.Snapshot
@@ -113,7 +125,7 @@ type routinePreparedRun struct {
 }
 
 func newAgentRoutineRuntime(cfg *config.Config, deps *Dependencies, workers map[string]privateTaskWorker, tools agent.ToolRunner) (*agentRoutineRuntime, error) {
-	if cfg == nil || deps == nil || !cfg.Heartbeat.Routine.Enabled {
+	if cfg == nil || deps == nil || (!cfg.Heartbeat.Routine.Enabled && !cfg.Heartbeat.Routine.SystemJobs.AnyEnabled()) {
 		return nil, nil
 	}
 	if deps.taskManager == nil {
@@ -127,7 +139,13 @@ func newAgentRoutineRuntime(cfg *config.Config, deps *Dependencies, workers map[
 	runtime := &agentRoutineRuntime{
 		cfg: cfg, deps: deps, store: store, tasks: deps.taskManager, journal: deps.canonicalEventStore,
 		ownerID: strings.TrimSpace(cfg.LocalAgentOps.UserID), workers: cloneRoutineWorkers(workers),
-		tools: tools, now: time.Now, worldActorIDs: make(map[string]string),
+		tools: tools, now: time.Now, worldActorIDs: make(map[string]string), routineEnabled: cfg.Heartbeat.Routine.Enabled,
+		systemJobsOnly:   !cfg.Heartbeat.Routine.Enabled && cfg.Heartbeat.Routine.SystemJobs.AnyEnabled(),
+		systemJobsReader: newConfiguredSystemJobsReader(newSystemJobsReader(), cfg.Heartbeat.Routine.SystemJobs),
+		systemJobRunner:  systemjobcli.NewRunner(),
+	}
+	if runtime.systemJobsOnly {
+		return runtime, nil
 	}
 	if observerURL := strings.TrimSpace(cfg.Games.ObserverURL); observerURL != "" {
 		gameSessions, clientErr := newGameObserverSessionsHTTPClient(observerURL)
@@ -187,15 +205,17 @@ func newAgentRoutineRuntime(cfg *config.Config, deps *Dependencies, workers map[
 	if cfg.BrowserActor.Enabled && len(cfg.Heartbeat.Routine.Media) > 0 {
 		runtime.mediaRunner = browseractorinfra.NewRunner(browserActorConfigFromRuntime(cfg.BrowserActor))
 	}
-	if err := runtime.initializeActors(context.Background()); err != nil {
-		_ = store.Close()
-		return nil, fmt.Errorf("initialize actor routine schedules: %w", err)
+	if runtime.routineEnabled {
+		if err := runtime.initializeActors(context.Background()); err != nil {
+			_ = store.Close()
+			return nil, fmt.Errorf("initialize actor routine schedules: %w", err)
+		}
 	}
 	runtime.webReady = routineWebGatherAvailable(context.Background(), tools)
-	if runtime.world == nil {
+	if runtime.routineEnabled && runtime.world == nil {
 		log.Printf("agent routine enabled; WORLD room-dependent activities remain unavailable until an authenticated reader is configured")
 	}
-	if !runtime.webReady {
+	if runtime.routineEnabled && !runtime.webReady {
 		log.Printf("agent routine enabled; WebGather hobby work is unavailable")
 	}
 	return runtime, nil
@@ -435,6 +455,9 @@ func (r *agentRoutineRuntime) dueRoutineSource() agentheartbeat.Source {
 		return nil
 	}
 	return func(ctx context.Context, actorID string) (agentheartbeat.Work, bool, error) {
+		if r.systemJobsOnly {
+			return r.systemJobsDueWork(ctx, actorID)
+		}
 		if err := ctx.Err(); err != nil {
 			return agentheartbeat.Work{}, false, err
 		}
@@ -468,9 +491,13 @@ func (r *agentRoutineRuntime) dueRoutineSource() agentheartbeat.Source {
 		}
 		if decision.Deferred || (decision.Plan.Kind != agentroutine.ActivitySleep &&
 			decision.Plan.Kind != agentroutine.ActivityWake && decision.Plan.Kind != agentroutine.ActivityDiary) {
-			return agentheartbeat.Work{}, false, nil
+			return r.systemJobsDueWork(ctx, actorID)
 		}
-		return r.routineWorkForDecision(ctx, actorID, state, decision, false, now)
+		work, found, routineErr := r.routineWorkForDecision(ctx, actorID, state, decision, false, now)
+		if routineErr != nil || found {
+			return work, found, routineErr
+		}
+		return r.systemJobsDueWork(ctx, actorID)
 	}
 }
 

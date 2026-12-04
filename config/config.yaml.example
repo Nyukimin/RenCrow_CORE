@@ -494,6 +494,13 @@ heartbeat:
     output_root: "/home/<user>/.local/share/rencrow/x_bookmarks/heartbeat_exports"
     max_scrolls: 100
   routine:
+    # macOSの定期CLIを担当エージェントの日課として実行する。
+    # 切替時は同じ仕事のlaunchdタイマーを停止してから有効にする。
+    system_jobs:
+      comfyui_housekeeping: {enabled: false, actor_id: ""}
+      log_rotate_guard: {enabled: false, actor_id: ""}
+      lyrics_collector: {enabled: false, actor_id: ""}
+      fxembed_daily: {enabled: false, actor_id: ""}
     daily_report_meetings:
       enabled: false
       revision: 1

@@ -60,6 +60,7 @@ type SystemJobRecord struct {
 	RuntimeDomains      []string                      `json:"runtime_domains,omitempty"`
 	RuntimeObservations []SystemJobRuntimeObservation `json:"runtime_observations,omitempty"`
 	KeepAlive           bool                          `json:"keep_alive,omitempty"`
+	ConfiguredActorID   string                        `json:"configured_actor_id,omitempty"`
 }
 
 type SystemJobRuntimeObservation struct {
@@ -232,6 +233,9 @@ func normalizeSystemJobsSnapshot(snapshot SystemJobsSnapshot) (SystemJobsSnapsho
 		if record.RecordType == "unknown" && record.KeepAlive {
 			record.RecordType = "resident_service"
 		}
+		if record.ConfiguredActorID != "" && !validConfiguredSystemJobOwner(*record) {
+			return SystemJobsSnapshot{}, errors.New("invalid configured system job owner")
+		}
 	}
 	for _, source := range snapshot.Sources {
 		if actualRecordsBySource[source.ID] != source.Records {
@@ -242,6 +246,25 @@ func normalizeSystemJobsSnapshot(snapshot SystemJobsSnapshot) (SystemJobsSnapsho
 		return SystemJobsSnapshot{}, errors.New("unsupported system jobs snapshot contains records")
 	}
 	return snapshot, nil
+}
+
+func validConfiguredSystemJobOwner(record SystemJobRecord) bool {
+	switch record.ConfiguredActorID {
+	case "mio", "shiro", "midori", "kuro", "aka", "ao", "kin", "gin":
+	default:
+		return false
+	}
+	if record.RecordType != "job" || record.DefinitionState != "observed" {
+		return false
+	}
+	switch record.Label {
+	case "com.rencrow.comfyui.housekeeping", "com.rencrow.log-rotate-guard", "com.rencrow.lyrics-collector":
+		return record.SourceID == "system_launch_daemons" && record.Domain == "system"
+	case "com.rencrow.fxembed-daily":
+		return record.SourceID == "user_launch_agents" && strings.HasPrefix(record.Domain, "user/")
+	default:
+		return false
+	}
 }
 
 func validSystemJobsAvailability(value string) bool {

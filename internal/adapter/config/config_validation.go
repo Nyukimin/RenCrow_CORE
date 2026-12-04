@@ -171,6 +171,9 @@ func (c *Config) Validate() error {
 	if err := c.validateDailyReportMeetingsConfig(); err != nil {
 		return err
 	}
+	if err := c.validateRoutineSystemJobsConfig(); err != nil {
+		return err
+	}
 
 	if c.Mio.Generation.MaxTokens < 0 {
 		return fmt.Errorf("mio.generation.max_tokens must be >= 0")

@@ -97,6 +97,13 @@ func (s *Store) migrate(ctx context.Context) error {
 			payload TEXT NOT NULL,
 			PRIMARY KEY (actor_id, date)
 		)`,
+		`CREATE TABLE IF NOT EXISTS agent_routine_system_job (
+			actor_id TEXT NOT NULL,
+			job_label TEXT NOT NULL,
+			revision INTEGER NOT NULL,
+			payload TEXT NOT NULL,
+			PRIMARY KEY (actor_id, job_label)
+		)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {

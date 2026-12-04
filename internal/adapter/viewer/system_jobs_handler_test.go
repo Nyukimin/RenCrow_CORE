@@ -33,6 +33,7 @@ func TestSystemJobsHandlerReturnsSafeOwnerProjection(t *testing.T) {
 			Source: "launchd_plist", SourceID: "system_launch_daemons", DefinitionState: "observed",
 			Schedule:      SystemJobSchedule{Kind: "interval", IntervalSeconds: systemJobsInt64(300)},
 			DisabledState: "unknown", LoadedState: "unloaded", RuntimeState: "not_running",
+			ConfiguredActorID: "mio",
 		}},
 	}}
 	handler := NewSystemJobsHandler(reader, "ren", []byte(systemJobsTestToken))
@@ -54,6 +55,9 @@ func TestSystemJobsHandlerReturnsSafeOwnerProjection(t *testing.T) {
 	}
 	if got.Records[0].ID != "system|system_launch_daemons|com.rencrow.lyrics-collector" || recorder.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("record id/cache policy = %q/%q", got.Records[0].ID, recorder.Header().Get("Cache-Control"))
+	}
+	if got.Records[0].ConfiguredActorID != "mio" || !strings.Contains(recorder.Body.String(), `"configured_actor_id":"mio"`) {
+		t.Fatalf("configured actor ownership was dropped by the handler: %+v", got.Records[0])
 	}
 	for _, forbidden := range []string{"not trusted", "ProgramArguments", "secret", "/Library/LaunchDaemons"} {
 		if strings.Contains(recorder.Body.String(), forbidden) {

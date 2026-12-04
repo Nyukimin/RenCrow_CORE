@@ -294,21 +294,25 @@ func configureAgentHeartbeatScheduler(cfg *config.Config, deps *Dependencies, ro
 		}
 		deps.gameTaskAdmission = newGameTaskRuntimeAdmission(sessions, deps.taskManager)
 	}
-	if cfg.Heartbeat.AgentSchedulerEnabled && cfg.Heartbeat.Routine.Enabled {
+	var dailyActivities *agentRoutineRuntime
+	if cfg.Heartbeat.AgentSchedulerEnabled && (cfg.Heartbeat.Routine.Enabled || cfg.Heartbeat.Routine.SystemJobs.AnyEnabled()) {
 		runtime, err := newAgentRoutineRuntime(cfg, deps, routineWorkers, routineTools)
 		if err != nil {
-			log.Printf("WARN: agent routine runtime unavailable; idle source is disabled: %v", err)
+			log.Printf("WARN: agent routine runtime unavailable: %v", err)
 		} else {
 			deps.agentRoutine = runtime
+			if cfg.Heartbeat.Routine.Enabled {
+				dailyActivities = runtime
+			}
 		}
-		log.Printf("agent routine configured enabled=%t runtime_ready=%t", true, deps.agentRoutine != nil)
+		log.Printf("agent routine configured daily=%t system_jobs=%t runtime_ready=%t", cfg.Heartbeat.Routine.Enabled, cfg.Heartbeat.Routine.SystemJobs.AnyEnabled(), deps.agentRoutine != nil)
 	}
 	if deps.taskManager != nil {
 		var gameSessions gameObserverActiveSessionsReader
 		if deps.gameTaskAdmission != nil {
 			gameSessions = deps.gameTaskAdmission.sessions
 		}
-		if err := initializeAgentCurrentActivities(context.Background(), deps.taskManager, cfg.LocalAgentOps.UserID, deps.agentRoutine, gameSessions); err != nil {
+		if err := initializeAgentCurrentActivities(context.Background(), deps.taskManager, cfg.LocalAgentOps.UserID, dailyActivities, gameSessions); err != nil {
 			log.Printf("WARN: canonical current activities unavailable: %v", err)
 			return
 		}

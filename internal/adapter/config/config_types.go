@@ -565,6 +565,7 @@ type RoutineHeartbeatConfig struct {
 	Enabled             bool                          `yaml:"enabled"`
 	Media               map[string][]RoutineMediaItem `yaml:"media"`
 	DailyReportMeetings DailyReportMeetingsConfig     `yaml:"daily_report_meetings"`
+	SystemJobs          RoutineSystemJobsConfig       `yaml:"system_jobs"`
 	WorldReadTokenFile  string                        `yaml:"world_read_token_file"`
 	WorldLifeTokenFile  string                        `yaml:"world_life_token_file"`
 	WorldActors         map[string]string             `yaml:"world_actors"`
@@ -574,6 +575,21 @@ type RoutineHeartbeatConfig struct {
 	WorldID             string                        `yaml:"world_id"`
 	TimelineID          string                        `yaml:"timeline_id"`
 	TimelineEpoch       string                        `yaml:"timeline_epoch"`
+}
+
+// RoutineSystemJobsConfig assigns the four operator-managed host jobs to
+// canonical CORE actors. The runtime only admits jobs whose individual
+// Enabled flag is true.
+type RoutineSystemJobsConfig struct {
+	ComfyUIHousekeeping RoutineSystemJobConfig `yaml:"comfyui_housekeeping"`
+	LogRotateGuard      RoutineSystemJobConfig `yaml:"log_rotate_guard"`
+	LyricsCollector     RoutineSystemJobConfig `yaml:"lyrics_collector"`
+	FxEmbedDaily        RoutineSystemJobConfig `yaml:"fxembed_daily"`
+}
+
+type RoutineSystemJobConfig struct {
+	Enabled bool   `yaml:"enabled"`
+	ActorID string `yaml:"actor_id"`
 }
 
 // RoutineMediaItem is operator-owned, direct media input for one canonical CORE actor.
