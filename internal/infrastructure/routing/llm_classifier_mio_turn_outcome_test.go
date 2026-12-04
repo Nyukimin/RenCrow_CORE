@@ -72,6 +72,25 @@ func TestLLMClassifier_ClassifyWithMioTurnOutcomeUsesOneStrictVersionedGeneratio
 	}
 }
 
+func TestMioTurnOutcomeContractsDistinguishSourceVerificationFromWebLookup(t *testing.T) {
+	for _, version := range []int{2, 3} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			contract := mioTurnOutcomeJSONContract(version)
+			for _, rule := range []string{
+				`the relevant page URL must be discovered, select route "CHAT" (unless a route is fixed) and choose retrieve with exactly one request of source_kind "research"`,
+				`verify a single fact on one page`,
+				`For a simple read of a specific page supplied as a public HTTP(S) URL, use "web_search" with that exact URL in query`,
+				`For general Web searches or external fact lookups without a requested source, use "web_search"`,
+				`The Research owner normalizes the original user message`,
+			} {
+				if !strings.Contains(contract, rule) {
+					t.Errorf("Mio turn contract is missing %q", rule)
+				}
+			}
+		})
+	}
+}
+
 func TestLLMClassifier_ClassifyWithMioTurnOutcomeDefaultsToSchemaV3AndReadsBoundary(t *testing.T) {
 	response := `{"schema_version":3,"route":"CHAT","outcome":{"kind":"answer","text":"Mio answer."},"thread_boundary":"new"}`
 	var captured llm.GenerateRequest
