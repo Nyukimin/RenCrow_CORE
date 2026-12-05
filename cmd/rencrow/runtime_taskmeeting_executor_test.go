@@ -804,6 +804,9 @@ func (p *runtimeTaskMeetingFakeProvider) Generate(ctx context.Context, request l
 		if prompt.ActorID == p.statusActor {
 			return llm.GenerateResponse{Content: `{"body":"native owner report","current":{"state":"in_progress","text":"Working on a public task.","task_ref":"` + string(p.statusTaskRef) + `"},"next":{"state":"undecided"},"concern_declaration":"listed","concerns":[{"description":"Need review timeline before release."}]}`}, nil
 		}
+		if prompt.ActorID == "shiro" {
+			return llm.GenerateResponse{Content: `{"body":"native owner report","current":{"state":"undecided"},"next":{"state":"undecided"},"concern_declaration":"not_disclosed","concerns":[]}`}, nil
+		}
 		return llm.GenerateResponse{Content: `{"body":"native owner report","current":{"state":"undecided"},"next":{"state":"undecided"},"concern_declaration":"none","concerns":[]}`}, nil
 	}
 	p.answerCalls++

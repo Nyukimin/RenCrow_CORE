@@ -703,18 +703,26 @@ func TestResumeReconcilesOldDeliveryReceiptWithoutResending(t *testing.T) {
 	}
 }
 
-func TestReportRequiresExplicitCurrentNextAndConcernDisclosure(t *testing.T) {
+func TestUndisclosedConcernsRemainUndisclosedAndAdvanceAfterDelivery(t *testing.T) {
 	meeting := readyMeeting(t)
 	report := noConcernReport(meeting.Participants[0])
 	report.ConcernDeclaration = ConcernsNotDisclosed
-	_, err := meeting.RecordReport(meeting.Guard(), report, speakerEvidence(meeting, report.Utterance))
-	if err == nil {
-		t.Fatal("missing concern disclosure must not become explicit none")
+	report.Concerns = []Concern{{Description: "unexpected detail"}}
+	if _, err := meeting.RecordReport(meeting.Guard(), report, speakerEvidence(meeting, report.Utterance)); err == nil {
+		t.Fatal("undisclosed report accepted concern details")
 	}
+	report.Concerns = nil
+	meeting = recordAndDeliverReport(t, meeting, report)
+	if meeting.Reports[0].ConcernDeclaration != ConcernsNotDisclosed || meeting.CurrentTurn == nil || meeting.CurrentTurn.ActorID != meeting.Participants[1] || meeting.Status != StatusReporting {
+		t.Fatal("undisclosed report must retain its declaration and advance to the next reporter")
+	}
+}
 
-	report = noConcernReport(meeting.Participants[0])
+func TestReportRequiresExplicitNextField(t *testing.T) {
+	meeting := readyMeeting(t)
+	report := noConcernReport(meeting.Participants[0])
 	report.Next = ReportField{}
-	_, err = meeting.RecordReport(meeting.Guard(), report, speakerEvidence(meeting, report.Utterance))
+	_, err := meeting.RecordReport(meeting.Guard(), report, speakerEvidence(meeting, report.Utterance))
 	if err == nil {
 		t.Fatal("missing next field must be rejected")
 	}

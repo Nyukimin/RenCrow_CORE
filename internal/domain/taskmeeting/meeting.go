@@ -2304,7 +2304,7 @@ func (meeting *Meeting) finishDeliveredTurn(messageID modulecore.MessageID) erro
 		if !ok {
 			return ErrInvalidState
 		}
-		if report.ConcernDeclaration == ConcernsNone {
+		if report.ConcernDeclaration != ConcernsListed {
 			meeting.advanceToNextReporter()
 		} else {
 			meeting.Status = StatusAnswering
@@ -2334,9 +2334,9 @@ func validateReport(report Report) error {
 		return err
 	}
 	switch report.ConcernDeclaration {
-	case ConcernsNone:
+	case ConcernsNone, ConcernsNotDisclosed:
 		if len(report.Concerns) != 0 {
-			return errors.New("explicit no-concerns report must not include concerns")
+			return errors.New("a report without listed concerns must not include concern details")
 		}
 	case ConcernsListed:
 		if len(report.Concerns) == 0 {
@@ -2348,7 +2348,7 @@ func validateReport(report Report) error {
 			}
 		}
 	default:
-		return errors.New("concerns must be explicitly declared none or listed")
+		return errors.New("unknown concern declaration")
 	}
 	return nil
 }
