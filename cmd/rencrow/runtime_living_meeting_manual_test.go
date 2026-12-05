@@ -94,7 +94,7 @@ func TestManualMeetingJSONLScheduleDefersSameOccurrenceThenCompletesAcrossDiscov
 	if err != nil || !ran || second.Status != "completed" {
 		t.Fatalf("second execution = (%+v, %t, %v), want completed", second, ran, err)
 	}
-	if len(executor.occurrences) != 2 || executor.occurrences[0].ScheduledAt != dueAt || executor.occurrences[1].ScheduledAt != dueAt || executor.occurrences[0].OccurrenceKey != executor.occurrences[1].OccurrenceKey {
+	if len(executor.occurrences) != 2 || !executor.occurrences[0].ScheduledAt.Equal(dueAt) || !executor.occurrences[1].ScheduledAt.Equal(dueAt) || executor.occurrences[0].OccurrenceKey != executor.occurrences[1].OccurrenceKey {
 		t.Fatalf("retried occurrences = %+v, want identical original occurrence", executor.occurrences)
 	}
 	rows, _, err = store.ListSchedulesFiltered(ctx, 10, func(candidate domainscheduler.Schedule) bool { return candidate.ScheduleID == manualID })
