@@ -189,20 +189,16 @@ func mioExpressionHistoryScopeKey(ctx context.Context, t conversation.TurnInput)
 		if t.SessionID() == "" || string(binding.SessionID()) != t.SessionID() {
 			return ""
 		}
-		return fmt.Sprintf("bound:%s:%s:%s:%s", binding.Audience(), binding.OwnerID(), binding.SessionID(), binding.PublicationIncarnation())
+		var key strings.Builder
+		key.WriteString("bound:")
+		for _, component := range []string{
+			string(binding.Audience()), binding.OwnerID(), string(binding.SessionID()), binding.PublicationIncarnation(),
+		} {
+			fmt.Fprintf(&key, "%d:%s", len(component), component)
+		}
+		return key.String()
 	}
-	// Legacy callers without a session binding are only admitted when no
-	// session identity was assigned. Production sessions must carry a valid
-	// binding so owner and publication lifecycle are part of the key.
-	if strings.TrimSpace(t.SessionID()) != "" {
-		return ""
-	}
-	address := t.ChannelAddress()
-	conversationID := strings.TrimSpace(address.ChannelType()) + ":" + strings.TrimSpace(address.ExternalConversationID())
-	if conversationID == ":" || strings.TrimSpace(conversationID) == "" {
-		return ""
-	}
-	return "unbound:" + conversationID
+	return ""
 }
 
 func mioSentences(value string) []string {

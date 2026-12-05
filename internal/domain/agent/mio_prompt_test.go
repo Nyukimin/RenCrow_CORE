@@ -79,8 +79,18 @@ func TestMioAgentChatRemembersExpressionHistoryForNextTurn(t *testing.T) {
 		return llm.GenerateResponse{Content: "今回は別の入り方にします。"}, nil
 	}}
 	mio := NewMioAgent(provider, nil, nil, nil, nil, nil).WithSystemPrompt("persona")
+	sessionID := modulecore.NewSessionID()
+	turn := newAgentTurnInput(t, "最初の相談", "viewer", "chat-1").WithSessionID(string(sessionID))
+	binding, err := conversation.NewSessionBindingWithPublicationIncarnation(
+		sessionID, turn.ChannelAddress(), conversation.SessionAudiencePrivate, "owner-a", 1, "inc-owner-a-"+string(sessionID),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := conversation.WithSessionBinding(context.Background(), binding)
 	for i, message := range []string{"最初の相談", "次の相談"} {
-		if _, err := mio.Chat(context.Background(), newAgentTurnInput(t, message, "viewer", "chat-1")); err != nil {
+		turn = turn.WithMessageText(message)
+		if _, err := mio.Chat(ctx, turn); err != nil {
 			t.Fatalf("turn %d Chat() error = %v", i+1, err)
 		}
 	}
@@ -123,6 +133,41 @@ func TestMioGeneratedExpressionHistoryIsBoundToOwnerAndConversation(t *testing.T
 	}
 }
 
+func TestMioChatDoesNotInjectAnotherPrivateConversationExpressionHistory(t *testing.T) {
+	call := 0
+	provider := &mockLLMProvider{generateFunc: func(_ context.Context, req llm.GenerateRequest) (llm.GenerateResponse, error) {
+		call++
+		if call == 1 {
+			return llm.GenerateResponse{Content: "銀河鉄道の夜の余韻が残りました。ここで締めます。"}, nil
+		}
+		joined := joinPromptMessages(req.Messages)
+		if strings.Contains(joined, "銀河鉄道の夜") || strings.Contains(joined, "ここで締めます") {
+			t.Fatalf("private expression history leaked into another owner's Chat prompt:\n%s", joined)
+		}
+		return llm.GenerateResponse{Content: "別の相談として考えます。"}, nil
+	}}
+	mio := NewMioAgent(provider, nil, nil, nil, nil, nil).WithSystemPrompt("Mio")
+	makeBoundTurn := func(owner string) (context.Context, conversation.TurnInput) {
+		sessionID := modulecore.NewSessionID()
+		turn := newAgentTurnInput(t, "相談", "viewer", owner+"-chat").WithSessionID(string(sessionID))
+		binding, err := conversation.NewSessionBindingWithPublicationIncarnation(
+			sessionID, turn.ChannelAddress(), conversation.SessionAudiencePrivate, owner, 1, "inc-"+owner+"-"+string(sessionID),
+		)
+		if err != nil {
+			t.Fatalf("NewSessionBindingWithPublicationIncarnation: %v", err)
+		}
+		return conversation.WithSessionBinding(context.Background(), binding), turn
+	}
+	firstContext, firstTurn := makeBoundTurn("owner-a")
+	if _, err := mio.Chat(firstContext, firstTurn); err != nil {
+		t.Fatalf("first private Chat: %v", err)
+	}
+	secondContext, secondTurn := makeBoundTurn("owner-b")
+	if _, err := mio.Chat(secondContext, secondTurn); err != nil {
+		t.Fatalf("second private Chat: %v", err)
+	}
+}
+
 func TestMioGeneratedExpressionHistoryRejectsMismatchedAndUnpublishedBindings(t *testing.T) {
 	mio := NewMioAgent(&mockLLMProvider{}, nil, nil, nil, nil, nil)
 	sessionID := modulecore.NewSessionID()
@@ -148,8 +193,16 @@ func TestMioGeneratedExpressionHistoryRejectsMismatchedAndUnpublishedBindings(t 
 func TestMioGeneratedExpressionHistoryConversationCacheIsBounded(t *testing.T) {
 	mio := NewMioAgent(&mockLLMProvider{}, nil, nil, nil, nil, nil)
 	for i := 0; i < mioExpressionHistoryConversationLimit+1; i++ {
-		turn := newAgentTurnInput(t, "相談", "viewer", fmt.Sprintf("chat-%d", i))
-		mio.rememberExpression(context.Background(), turn, fmt.Sprintf("返答%dです。", i))
+		sessionID := modulecore.NewSessionID()
+		turn := newAgentTurnInput(t, "相談", "viewer", fmt.Sprintf("chat-%d", i)).WithSessionID(string(sessionID))
+		binding, err := conversation.NewSessionBindingWithPublicationIncarnation(
+			sessionID, turn.ChannelAddress(), conversation.SessionAudiencePrivate, "owner-a", 1, fmt.Sprintf("inc-%d", i),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := conversation.WithSessionBinding(context.Background(), binding)
+		mio.rememberExpression(ctx, turn, fmt.Sprintf("返答%dです。", i))
 	}
 	if got := len(mio.generatedExpressionByConversation); got != mioExpressionHistoryConversationLimit {
 		t.Fatalf("generated history conversation count = %d, want cap %d", got, mioExpressionHistoryConversationLimit)
