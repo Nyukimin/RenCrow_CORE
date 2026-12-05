@@ -20,6 +20,7 @@ type MioExpressionHistory struct {
 }
 
 const mioExpressionHistoryLimit = 3
+const mioExpressionHistoryConversationLimit = 64
 
 // Prompt renders a bounded prompt fragment suitable for runtime injection.
 func (h MioExpressionHistory) Prompt() string {
@@ -85,7 +86,7 @@ func truncateMioExpression(value string, maxRunes int) string {
 	return string(runes[:maxRunes]) + "…"
 }
 
-func (m *MioAgent) runtimeMioPromptContext(t conversation.TurnInput) string {
+func (m *MioAgent) runtimeMioPromptContext(ctx context.Context, t conversation.TurnInput) string {
 	recipient := strings.ToLower(strings.TrimSpace(t.ViewerRecipient()))
 	if recipient != "" && recipient != "mio" {
 		return ""
@@ -113,10 +114,17 @@ func (m *MioAgent) runtimeMioPromptContext(t conversation.TurnInput) string {
 		"- integrity: 実行していない処理を完了と表現しない。提案・部分成功・失敗・未確認を区別する。",
 	}
 	m.expressionHistoryMu.RLock()
-	historyPrompt := m.expressionHistory.Prompt()
+	seedPrompt := m.expressionHistory.Prompt()
+	conversationPrompt := ""
+	if key := mioExpressionHistoryScopeKey(ctx, t); key != "" {
+		conversationPrompt = m.generatedExpressionByConversation[key].Prompt()
+	}
 	m.expressionHistoryMu.RUnlock()
-	if historyPrompt != "" {
-		parts = append(parts, historyPrompt)
+	if seedPrompt != "" {
+		parts = append(parts, seedPrompt)
+	}
+	if conversationPrompt != "" {
+		parts = append(parts, conversationPrompt)
 	}
 	return strings.Join(parts, "\n\n")
 }
@@ -129,7 +137,11 @@ func (m *MioAgent) stablePromptContext(ctx context.Context, t conversation.TurnI
 	return currentRuntimeContext(ctx, m.runtimeContextProvider, recipient, m.stableRuntimeContexts[recipient])
 }
 
-func (m *MioAgent) rememberExpression(response string) {
+func (m *MioAgent) rememberExpression(ctx context.Context, t conversation.TurnInput, response string) {
+	key := mioExpressionHistoryScopeKey(ctx, t)
+	if key == "" {
+		return
+	}
 	response = strings.TrimSpace(response)
 	if response == "" {
 		return
@@ -139,10 +151,20 @@ func (m *MioAgent) rememberExpression(response string) {
 		return
 	}
 
-	history := MioExpressionHistory{}
-	m.expressionHistoryMu.RLock()
-	history = m.expressionHistory
-	m.expressionHistoryMu.RUnlock()
+	m.expressionHistoryMu.Lock()
+	defer m.expressionHistoryMu.Unlock()
+	if m.generatedExpressionByConversation == nil {
+		m.generatedExpressionByConversation = make(map[string]MioExpressionHistory)
+	}
+	history, exists := m.generatedExpressionByConversation[key]
+	if !exists {
+		if len(m.generatedExpressionConversationOrder) >= mioExpressionHistoryConversationLimit {
+			oldest := m.generatedExpressionConversationOrder[0]
+			m.generatedExpressionConversationOrder = m.generatedExpressionConversationOrder[1:]
+			delete(m.generatedExpressionByConversation, oldest)
+		}
+		m.generatedExpressionConversationOrder = append(m.generatedExpressionConversationOrder, key)
+	}
 	history.Openings = append(history.Openings, sentences[0])
 	history.Closings = append(history.Closings, sentences[len(sentences)-1])
 	for _, connector := range []string{"そのうえで", "とはいえ", "一方で", "まず", "なので", "ちなみに", "ここから", "ただ"} {
@@ -156,9 +178,31 @@ func (m *MioAgent) rememberExpression(response string) {
 		}
 	}
 	history = history.normalized()
-	m.expressionHistoryMu.Lock()
-	m.expressionHistory = history
-	m.expressionHistoryMu.Unlock()
+	m.generatedExpressionByConversation[key] = history
+}
+
+func mioExpressionHistoryScopeKey(ctx context.Context, t conversation.TurnInput) string {
+	if binding, ok := conversation.SessionBindingFromContext(ctx); ok {
+		if binding.ValidateForPublication() != nil || binding.BindingGeneration() == conversation.BindingGenerationUnavailable {
+			return ""
+		}
+		if t.SessionID() == "" || string(binding.SessionID()) != t.SessionID() {
+			return ""
+		}
+		return fmt.Sprintf("bound:%s:%s:%s:%s", binding.Audience(), binding.OwnerID(), binding.SessionID(), binding.PublicationIncarnation())
+	}
+	// Legacy callers without a session binding are only admitted when no
+	// session identity was assigned. Production sessions must carry a valid
+	// binding so owner and publication lifecycle are part of the key.
+	if strings.TrimSpace(t.SessionID()) != "" {
+		return ""
+	}
+	address := t.ChannelAddress()
+	conversationID := strings.TrimSpace(address.ChannelType()) + ":" + strings.TrimSpace(address.ExternalConversationID())
+	if conversationID == ":" || strings.TrimSpace(conversationID) == "" {
+		return ""
+	}
+	return "unbound:" + conversationID
 }
 
 func mioSentences(value string) []string {

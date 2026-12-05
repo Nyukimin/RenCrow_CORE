@@ -99,6 +99,9 @@ func threadSummaryPayload(summary *conversation.ThreadSummary) map[string]*qdran
 		"session_id": {
 			Kind: &qdrant.Value_StringValue{StringValue: summary.SessionID},
 		},
+		"owner_id": {
+			Kind: &qdrant.Value_StringValue{StringValue: summary.OwnerID},
+		},
 		"ts_start": {
 			Kind: &qdrant.Value_IntegerValue{IntegerValue: summary.StartTime.Unix()},
 		},
@@ -114,6 +117,13 @@ func threadSummaryPayload(summary *conversation.ThreadSummary) map[string]*qdran
 		"is_novel": {
 			Kind: &qdrant.Value_BoolValue{BoolValue: summary.IsNovel},
 		},
+	}
+	if len(summary.Roles) > 0 {
+		roles := make([]*qdrant.Value, 0, len(summary.Roles))
+		for _, role := range summary.Roles {
+			roles = append(roles, &qdrant.Value{Kind: &qdrant.Value_StringValue{StringValue: role}})
+		}
+		payload["roles"] = &qdrant.Value{Kind: &qdrant.Value_ListValue{ListValue: &qdrant.ListValue{Values: roles}}}
 	}
 
 	// Keywords追加
@@ -131,6 +141,38 @@ func threadSummaryPayload(summary *conversation.ThreadSummary) map[string]*qdran
 		}
 	}
 	return payload
+}
+
+// SearchSimilarForOwner runs the common L2 vector recall with an owner filter.
+// The exact current session is also admitted for legacy summaries written
+// before owner IDs were persisted; callers must validate that session first.
+func (v *VectorDBStore) SearchSimilarForOwner(ctx context.Context, queryEmbedding []float32, ownerID, currentSessionID string, topK int) ([]*conversation.ThreadSummary, error) {
+	if len(queryEmbedding) == 0 || strings.TrimSpace(ownerID) == "" || strings.TrimSpace(currentSessionID) == "" {
+		return nil, fmt.Errorf("query embedding and owner session scope are required")
+	}
+	limit := uint64(topK)
+	results, err := v.client.Query(ctx, &qdrant.QueryPoints{
+		CollectionName: v.collectionName,
+		Query:          &qdrant.Query{Variant: &qdrant.Query_Nearest{Nearest: &qdrant.VectorInput{Variant: &qdrant.VectorInput_Dense{Dense: &qdrant.DenseVector{Data: queryEmbedding}}}}},
+		Filter: &qdrant.Filter{Should: []*qdrant.Condition{
+			{ConditionOneOf: &qdrant.Condition_Field{Field: &qdrant.FieldCondition{Key: "owner_id", Match: &qdrant.Match{MatchValue: &qdrant.Match_Keyword{Keyword: ownerID}}}}},
+			{ConditionOneOf: &qdrant.Condition_Field{Field: &qdrant.FieldCondition{Key: "session_id", Match: &qdrant.Match{MatchValue: &qdrant.Match_Keyword{Keyword: currentSessionID}}}}},
+		}},
+		Limit: &limit, WithPayload: &qdrant.WithPayloadSelector{SelectorOptions: &qdrant.WithPayloadSelector_Enable{Enable: true}},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to search similar summaries for owner: %w", err)
+	}
+	summaries := make([]*conversation.ThreadSummary, 0, len(results))
+	for _, point := range results {
+		summary, err := pointToThreadSummary(point)
+		if err != nil || (summary.OwnerID != ownerID && !(summary.OwnerID == "" && summary.SessionID == currentSessionID)) {
+			continue
+		}
+		summary.Score = point.Score
+		summaries = append(summaries, summary)
+	}
+	return summaries, nil
 }
 
 // SearchSimilar はembeddingベクトル類似度検索
@@ -165,7 +207,7 @@ func (v *VectorDBStore) SearchSimilar(ctx context.Context, queryEmbedding []floa
 	summaries := make([]*conversation.ThreadSummary, 0, len(searchResult))
 	for _, point := range searchResult {
 		summary, err := pointToThreadSummary(point)
-		if err != nil {
+		if err != nil || summary.OwnerID != "" || summary.ThreadKind == modulecore.ThreadKindDocument && summary.Domain == conversation.ReadingMemoryDomain {
 			// ログ出力してスキップ
 			continue
 		}
@@ -263,6 +305,11 @@ func pointToThreadSummary(point *qdrant.ScoredPoint) (*conversation.ThreadSummar
 			summary.SessionID = strVal.StringValue
 		}
 	}
+	if v, ok := payload["owner_id"]; ok {
+		if strVal, ok := v.GetKind().(*qdrant.Value_StringValue); ok {
+			summary.OwnerID = strVal.StringValue
+		}
+	}
 
 	// ts_start
 	if v, ok := payload["ts_start"]; ok {
@@ -311,8 +358,42 @@ func pointToThreadSummary(point *qdrant.ScoredPoint) (*conversation.ThreadSummar
 			summary.Keywords = keywords
 		}
 	}
+	readThreadSummaryRoles(payload, summary)
 
 	return summary, nil
+}
+
+func readThreadSummaryRoles(payload map[string]*qdrant.Value, summary *conversation.ThreadSummary) {
+	if summary == nil || summary.ThreadKind != modulecore.ThreadKindDocument || summary.Domain != conversation.ReadingMemoryDomain {
+		return
+	}
+	if value, ok := payload["roles"]; ok {
+		if list, ok := value.GetKind().(*qdrant.Value_ListValue); ok {
+			for _, item := range list.ListValue.Values {
+				if role, ok := item.GetKind().(*qdrant.Value_StringValue); ok && role.StringValue != "" {
+					summary.Roles = append(summary.Roles, role.StringValue)
+				}
+			}
+		}
+	}
+	if len(summary.Roles) > 0 {
+		return
+	}
+	// Older reading points encoded the canonical reader in the deterministic
+	// summary prefix. Keep this compatibility limited to reading documents.
+	if !strings.HasPrefix(summary.Summary, "reader=") {
+		return
+	}
+	reader, _, found := strings.Cut(strings.TrimPrefix(summary.Summary, "reader="), ";")
+	if !found {
+		return
+	}
+	for _, canonical := range conversation.AgentLabelNames() {
+		if reader == canonical {
+			summary.Roles = []string{reader}
+			return
+		}
+	}
 }
 
 // retrievedPointToThreadSummary はQdrant RetrievedPointをThreadSummaryに変換
@@ -337,6 +418,11 @@ func retrievedPointToThreadSummary(point *qdrant.RetrievedPoint) (*conversation.
 			summary.SessionID = strVal.StringValue
 		}
 	}
+	if v, ok := payload["owner_id"]; ok {
+		if strVal, ok := v.GetKind().(*qdrant.Value_StringValue); ok {
+			summary.OwnerID = strVal.StringValue
+		}
+	}
 
 	// ts_start
 	if v, ok := payload["ts_start"]; ok {
@@ -385,6 +471,7 @@ func retrievedPointToThreadSummary(point *qdrant.RetrievedPoint) (*conversation.
 			summary.Keywords = keywords
 		}
 	}
+	readThreadSummaryRoles(payload, summary)
 
 	return summary, nil
 }
@@ -404,6 +491,9 @@ func validateThreadSummaryForSave(summary *conversation.ThreadSummary) error {
 	}
 	if err := modulecore.SessionID(summary.SessionID).Validate(); err != nil {
 		return fmt.Errorf("session_id: %w", err)
+	}
+	if summary.OwnerID != "" && strings.TrimSpace(summary.OwnerID) != summary.OwnerID {
+		return fmt.Errorf("owner_id is not normalized")
 	}
 	if len(summary.Embedding) == 0 {
 		return fmt.Errorf("embedding is required for VectorDB storage")

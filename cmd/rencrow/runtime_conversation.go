@@ -50,6 +50,14 @@ type conversationRuntimeCloser interface {
 	Close() error
 }
 
+// The private CHAT projection reads both stores during its background refresh.
+type localPreparedRecallSource struct {
+	*l1sqlite.L1SQLiteStore
+	*archivesqlite.ArchiveSQLiteStore
+}
+
+var _ conversationpersistence.PreparedRecallLongTermSource = localPreparedRecallSource{}
+
 func buildConversationRuntime(
 	cfg *config.Config,
 	primaryProviders primaryLLMProviders,
@@ -91,15 +99,6 @@ func buildConversationRuntime(
 		if err != nil {
 			log.Fatalf("Failed to initialize L1 SQLite store: %v", err)
 		}
-		if authenticatedOwnerID := configuredLocalAgentOpsPrincipal(cfg); authenticatedOwnerID != "" {
-			preparedRecallRuntime, err = conversationpersistence.NewPreparedRecallRuntime(authenticatedOwnerID, l1Store)
-			if err != nil {
-				log.Printf("  Prepared Recall: unavailable (runtime initialization failed): %v", err)
-				preparedRecallRuntime = nil
-			} else {
-				l1Store.WithUserMemoryMutationCallback(preparedRecallRuntime.HandleUserMemoryMutation)
-			}
-		}
 		chatL1Store = l1Store
 		userMemoryStore = l1Store
 		if exportRoot := strings.TrimSpace(cfg.Storage.Memory.ColdExportDir); exportRoot != "" {
@@ -128,15 +127,7 @@ func buildConversationRuntime(
 		log.Printf("  L1 SQLite: %s", cfg.Storage.Databases.ConversationL1)
 	}
 	logStartupPhase("chatgpt_import_reconcile", reconcileStartedAt)
-	if preparedRecallRuntime != nil {
-		warmCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := preparedRecallRuntime.Warm(warmCtx); err != nil {
-			log.Printf("  Prepared Recall: unavailable (initial warm failed): %v", err)
-		} else {
-			log.Printf("  Prepared Recall: ready for configured LocalAgentOps user")
-		}
-		cancel()
-	}
+
 	// Conversation Archive is a CORE-owned L2 boundary for user-memory
 	// archive/receipt routes. It must be available with standard L1-only
 	// startup; advanced Redis/vector conversation is not a prerequisite.
@@ -155,6 +146,28 @@ func buildConversationRuntime(
 			l1Store.WithArchiveStore(archiveStore)
 			log.Printf("  Conversation Archive SQLite: %s", archivePath)
 		}
+	}
+	if authenticatedOwnerID := configuredLocalAgentOpsPrincipal(cfg); authenticatedOwnerID != "" && l1Store != nil {
+		var source conversationpersistence.PreparedRecallUserMemorySource = l1Store
+		if archiveStore != nil {
+			source = localPreparedRecallSource{l1Store, archiveStore}
+		}
+		ready, err := conversationpersistence.NewPreparedRecallRuntime(authenticatedOwnerID, source)
+		if err != nil {
+			log.Printf("  Prepared Recall: unavailable (runtime initialization failed): %v", err)
+		} else {
+			preparedRecallRuntime = ready
+			l1Store.WithUserMemoryMutationCallback(ready.HandleUserMemoryMutation)
+		}
+	}
+	if preparedRecallRuntime != nil {
+		warmCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := preparedRecallRuntime.Warm(warmCtx); err != nil {
+			log.Printf("  Prepared Recall: unavailable (initial warm failed): %v", err)
+		} else {
+			log.Printf("  Prepared Recall: ready for configured LocalAgentOps user")
+		}
+		cancel()
 	}
 	var categoryRecallRegistry *conversation.DeterministicCategoryRecallRegistry
 	if !storageOwners.Remote {
@@ -191,6 +204,9 @@ func buildConversationRuntime(
 			log.Fatalf("Failed to initialize conversation manager: %v", err)
 		}
 		log.Printf("  VectorDB collection: %s (dimension=%d)", vectorCollection, vectorDimension)
+		if preparedRecallRuntime != nil {
+			realMgr.WithLongTermMemoryMutationCallback(preparedRecallRuntime.HandleLongTermMemoryMutation)
+		}
 		if chatL1Store != nil {
 			realMgr.WithL1Store(chatL1Store)
 			if archiveStore != nil {

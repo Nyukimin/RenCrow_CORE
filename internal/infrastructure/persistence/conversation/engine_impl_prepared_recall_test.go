@@ -389,7 +389,7 @@ func TestPrepareChatTurnUsesCanonicalPrivateBindingAndWarmRecall(t *testing.T) {
 			return nil, nil
 		},
 	}}
-	source := &preparedRecallRuntimeFakeSource{read: func(_ context.Context, gotOwner string, _ int) ([]domainmemory.UserMemory, string, error) {
+	source := &preparedRecallRuntimeLongTermSource{preparedRecallRuntimeFakeSource: &preparedRecallRuntimeFakeSource{read: func(_ context.Context, gotOwner string, _ int) ([]domainmemory.UserMemory, string, error) {
 		if gotOwner != ownerID {
 			return nil, "", errors.New("prepared recall read used wrong owner")
 		}
@@ -397,7 +397,12 @@ func TestPrepareChatTurnUsesCanonicalPrivateBindingAndWarmRecall(t *testing.T) {
 			ID: "ren-tea", UserID: ownerID, Namespace: "user:ren", Type: domainmemory.UserMemoryTypePreference,
 			Statement: "Ren prefers green tea", State: domainmemory.MemoryStateConfirmed, Sensitivity: "normal", Active: true,
 		}}, domconv.PreparedRecallCoverageFull, nil
-	}}
+	}}, summaries: []*domconv.ThreadSummary{{
+		ThreadID: modulecore.NewThreadID(), ThreadSeq: 1, ThreadKind: domconv.ThreadKindDocument,
+		SessionID: "reading-session", OwnerID: ownerID, Domain: domconv.ReadingMemoryDomain,
+		Summary: "reader=aka; title=The Garden; reader reflection=I wonder who opened the gate.",
+		Roles:   []string{"aka"}, StartTime: time.Now().UTC(),
+	}}, coverage: domconv.PreparedRecallCoverageFull, ownerID: ownerID}
 	runtime, err := NewPreparedRecallRuntime(ownerID, source)
 	if err != nil {
 		t.Fatalf("NewPreparedRecallRuntime: %v", err)
@@ -418,7 +423,7 @@ func TestPrepareChatTurnUsesCanonicalPrivateBindingAndWarmRecall(t *testing.T) {
 	if !ok {
 		t.Fatal("RealConversationEngine does not expose PrepareChatTurn")
 	}
-	prepared, err := caller.PrepareChatTurn(ctx, string(modulecore.NewTurnID()), sessionID, "green tea")
+	prepared, err := caller.PrepareChatTurn(ctx, string(modulecore.NewTurnID()), sessionID, "green tea でこの本どうだった？")
 	if err != nil {
 		t.Fatalf("PrepareChatTurn: %v", err)
 	}
@@ -436,6 +441,9 @@ func TestPrepareChatTurnUsesCanonicalPrivateBindingAndWarmRecall(t *testing.T) {
 	}
 	if pack == nil || pack.UserProfile.UserID != ownerID || len(pack.UserProfile.Facts) != 1 {
 		t.Fatalf("RecallPack did not use the private prepared projection: %+v", pack)
+	}
+	if len(pack.LongFacts) != 1 || !strings.Contains(pack.LongFacts[0], "ReadingMemory reader=aka") || !strings.Contains(pack.LongFacts[0], "The Garden") {
+		t.Fatalf("RecallPack omitted attributed owner L2 reading memory: %#v", pack.LongFacts)
 	}
 	if prepared.Guard.OwnerID() != ownerID || prepared.Guard.SourceVersion() == "" || prepared.Guard.BindingGeneration() != 1 || !prepared.Guard.MatchesPreparation(preparation) {
 		t.Fatalf("prepared guard identity does not match the private turn: owner=%q source=%q generation=%d", prepared.Guard.OwnerID(), prepared.Guard.SourceVersion(), prepared.Guard.BindingGeneration())

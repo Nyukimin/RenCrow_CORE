@@ -49,28 +49,30 @@ type WebSearchResult struct {
 
 // MioAgent は Chat（会話・意思決定）を担当するエンティティ
 type MioAgent struct {
-	llmProvider            llm.LLMProvider
-	classifier             Classifier
-	ruleDictionary         RuleDictionary
-	toolRunner             ToolRunner
-	personCatalogCollector ToolRunner
-	mcpClient              MCPClient
-	conversationEngine     conversation.ConversationEngine // v5.1: 会話エンジン（nilを許容）
-	kbManager              KBManager                       // Phase 4.2: KB自動保存用（nilを許容）
-	searchCacheManager     SearchCacheManager              // L1 Search Cache連携（nilを許容）
-	userMemoryManager      UserMemoryManager               // Memory v0.1: user:<uid> 操作用（nilを許容）
-	personaEditor          PersonaEditor                   // ペルソナ自己編集用（nilを許容）
-	recentContext          func(context.Context, int) (string, error)
-	systemPrompt           string
-	viewerPrompts          map[string]string
-	runtimeContextProvider RuntimeContextProvider
-	stableRuntimeContexts  map[string]string
-	nativePlanningPort     NativePlanningPort
-	nativePlanningActor    string
-	taskMeetingActorID     string
-	expressionHistoryMu    sync.RWMutex
-	expressionHistory      MioExpressionHistory
-	generation             MioGenerationOptions
+	llmProvider                          llm.LLMProvider
+	classifier                           Classifier
+	ruleDictionary                       RuleDictionary
+	toolRunner                           ToolRunner
+	personCatalogCollector               ToolRunner
+	mcpClient                            MCPClient
+	conversationEngine                   conversation.ConversationEngine // v5.1: 会話エンジン（nilを許容）
+	kbManager                            KBManager                       // Phase 4.2: KB自動保存用（nilを許容）
+	searchCacheManager                   SearchCacheManager              // L1 Search Cache連携（nilを許容）
+	userMemoryManager                    UserMemoryManager               // Memory v0.1: user:<uid> 操作用（nilを許容）
+	personaEditor                        PersonaEditor                   // ペルソナ自己編集用（nilを許容）
+	recentContext                        func(context.Context, int) (string, error)
+	systemPrompt                         string
+	viewerPrompts                        map[string]string
+	runtimeContextProvider               RuntimeContextProvider
+	stableRuntimeContexts                map[string]string
+	nativePlanningPort                   NativePlanningPort
+	nativePlanningActor                  string
+	taskMeetingActorID                   string
+	expressionHistoryMu                  sync.RWMutex
+	expressionHistory                    MioExpressionHistory
+	generatedExpressionByConversation    map[string]MioExpressionHistory
+	generatedExpressionConversationOrder []string
+	generation                           MioGenerationOptions
 }
 
 func (m *MioAgent) WithNativePlanningPort(port NativePlanningPort, actorID string) *MioAgent {
@@ -90,17 +92,18 @@ func NewMioAgent(
 	conversationEngine conversation.ConversationEngine, // v5.1: ConversationEngine（nilを許容）
 ) *MioAgent {
 	return &MioAgent{
-		llmProvider:        llmProvider,
-		classifier:         classifier,
-		ruleDictionary:     ruleDictionary,
-		toolRunner:         toolRunner,
-		mcpClient:          mcpClient,
-		conversationEngine: conversationEngine,
-		kbManager:          nil, // WithKBManager() でセット
-		searchCacheManager: nil, // WithSearchCacheManager() でセット
-		userMemoryManager:  nil, // WithUserMemoryManager() でセット
-		generation:         defaultMioGenerationOptions(),
-		expressionHistory:  MioExpressionHistory{},
+		llmProvider:                       llmProvider,
+		classifier:                        classifier,
+		ruleDictionary:                    ruleDictionary,
+		toolRunner:                        toolRunner,
+		mcpClient:                         mcpClient,
+		conversationEngine:                conversationEngine,
+		generatedExpressionByConversation: make(map[string]MioExpressionHistory),
+		kbManager:                         nil, // WithKBManager() でセット
+		searchCacheManager:                nil, // WithSearchCacheManager() でセット
+		userMemoryManager:                 nil, // WithUserMemoryManager() でセット
+		generation:                        defaultMioGenerationOptions(),
+		expressionHistory:                 MioExpressionHistory{},
 	}
 }
 
@@ -247,7 +250,7 @@ func (m *MioAgent) Chat(ctx context.Context, t conversation.TurnInput) (string, 
 				onToken(response)
 			}
 		}
-		m.rememberExpression(response)
+		m.rememberExpression(ctx, t, response)
 		if m.conversationEngine != nil {
 			if err := commitConversationTurn(ctx, m.conversationEngine, t, t.SessionID(), userMessage, response, currentSpeaker, recallPack); err != nil {
 				return response, err
@@ -287,7 +290,7 @@ func (m *MioAgent) Chat(ctx context.Context, t conversation.TurnInput) (string, 
 					return result, err
 				}
 			}
-			m.rememberExpression(result)
+			m.rememberExpression(ctx, t, result)
 			return result, nil
 		}
 	}
@@ -382,7 +385,7 @@ func (m *MioAgent) Chat(ctx context.Context, t conversation.TurnInput) (string, 
 		response = enforceExactSharedRecallAnswer(userMessage, response, recallPack)
 		response = conversation.StripLeadingSpeakerLabels(response, currentSpeaker)
 	}
-	m.rememberExpression(response)
+	m.rememberExpression(ctx, t, response)
 	reportGenerationMetrics(ctx, finalGeneration)
 
 	// Canonical atomic EndTurn commit.

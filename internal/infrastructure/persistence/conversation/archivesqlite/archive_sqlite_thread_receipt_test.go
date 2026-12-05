@@ -46,6 +46,7 @@ func TestArchiveSQLiteStoreThreadSummaryReceiptRoundTripAndLegacyRead(t *testing
 		ThreadSeq:  1,
 		ThreadKind: domconv.ThreadKindUserConversation,
 		SessionID:  archiveTestSessionID("receipt-session"),
+		OwnerID:    "owner-a",
 		StartTime:  time.Date(2026, 8, 16, 17, 0, 0, 0, time.UTC),
 		EndTime:    time.Date(2026, 8, 16, 17, 1, 0, 0, time.UTC),
 		Domain:     "memory",
@@ -85,8 +86,47 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	if current.Receipt.Provider != "mock" || current.Receipt.Roles[1] != "mio" || current.Receipt.SourceTurnCount != 2 {
 		t.Fatalf("receipt fields did not round-trip: %#v", current.Receipt)
 	}
+	if current.OwnerID != "owner-a" {
+		t.Fatalf("owner_id=%q, want owner-a", current.OwnerID)
+	}
 	if legacy == nil || legacy.Receipt == nil || legacy.Receipt.GenerationMode != domconv.ThreadSummaryGenerationLegacyUnverified {
 		t.Fatalf("legacy row was not marked unverified: %#v", legacy)
+	}
+}
+
+func TestArchiveSQLiteStorePreparedRecallSummarySnapshotIsOwnerScopedAndOmitsVectors(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewArchiveSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatalf("NewArchiveSQLiteStore: %v", err)
+	}
+	defer store.Close()
+	for _, summary := range []*domconv.ThreadSummary{
+		{
+			ThreadID: archiveTestThreadID("prep-owner-a"), ThreadSeq: 1, ThreadKind: domconv.ThreadKindDocument,
+			SessionID: archiveTestSessionID("reading-a"), OwnerID: "owner-a", Domain: domconv.ReadingMemoryDomain,
+			Summary: "reader=aka; title=The Garden", Keywords: []string{"one", "two", "three"}, Roles: []string{"aka"},
+			Embedding: []float32{0.1, 0.2}, StartTime: time.Now().UTC(),
+		},
+		{
+			ThreadID: archiveTestThreadID("prep-owner-b"), ThreadSeq: 1, ThreadKind: domconv.ThreadKindDocument,
+			SessionID: archiveTestSessionID("reading-b"), OwnerID: "owner-b", Domain: domconv.ReadingMemoryDomain,
+			Summary: "reader=mio; title=The Sea", Keywords: []string{"four", "five", "six"}, Roles: []string{"mio"}, StartTime: time.Now().UTC(),
+		},
+	} {
+		if err := store.SaveThreadSummaryWithReceipt(ctx, summary, receiptForRoles(summary.Roles)); err != nil {
+			t.Fatalf("SaveThreadSummaryWithReceipt: %v", err)
+		}
+	}
+	summaries, coverage, err := store.ReadPreparedRecallLongTermSummaries(ctx, "owner-a")
+	if err != nil {
+		t.Fatalf("ReadPreparedRecallLongTermSummaries: %v", err)
+	}
+	if coverage != domconv.PreparedRecallCoverageFull || len(summaries) != 1 {
+		t.Fatalf("owner snapshot coverage/count = %q/%d; want full/1", coverage, len(summaries))
+	}
+	if summaries[0].OwnerID != "owner-a" || summaries[0].Roles[0] != "aka" || summaries[0].Summary != "reader=aka; title=The Garden" || len(summaries[0].Embedding) != 0 || len(summaries[0].Keywords) != 3 {
+		t.Fatalf("prepared owner summary projection lost scope/attribution or retained vector: %+v", summaries[0])
 	}
 }
 

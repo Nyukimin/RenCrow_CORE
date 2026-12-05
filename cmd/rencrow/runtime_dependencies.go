@@ -421,6 +421,7 @@ type Dependencies struct {
 	boardCommunicationRootBoot   *boardCommunicationBoot
 	agentHeartbeat               *agentheartbeat.Scheduler
 	agentRoutine                 *agentRoutineRuntime
+	bookReading                  *bookReadingRuntime
 	gameBridgeStore              *viewer.GameBridgeStore
 	gameTaskAdmission            *gameTaskRuntimeAdmission
 	agentAdmission               conversationruntime.ActorAdmission
@@ -1182,6 +1183,12 @@ func buildDependenciesWithClassifierTestConfig(cfg *config.Config, classifierTes
 	deps.conversationCloser = conversationRuntime.Closer
 	if conversationRuntime.Manager != nil {
 		deps.redisHealthCheck = conversationRuntime.Manager.RedisHealth
+		if cfg.Heartbeat.AgentSchedulerEnabled {
+			deps.bookReading, err = newBookReadingRuntime(cfg, conversationRuntime.Manager)
+			if err != nil {
+				log.Fatalf("Failed to configure agent bookshelf: %v", err)
+			}
+		}
 	}
 	if toolRuntime.MovieCatalogLookup != nil {
 		if err := registerRuntimeDataWriteMovieCatalog(dataWriteRegistry, toolRuntime.MovieCatalogLookup); err != nil {

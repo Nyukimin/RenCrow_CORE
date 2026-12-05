@@ -1196,6 +1196,22 @@ func applyPreparedRecallSelection(pack *domconv.RecallPack, selection domconv.Pr
 		record.Scope = "chat"
 		pack.CategorySnippets = append(pack.CategorySnippets, domconv.CategorySnippetFromRecord(record))
 	}
+	for _, summary := range selection.LongTermMemories {
+		if summary.ThreadKind == domconv.ThreadKindDocument && summary.Domain == domconv.ReadingMemoryDomain {
+			reader := "reader"
+			for _, role := range summary.Roles {
+				for _, candidate := range domconv.AgentLabelNames() {
+					if role == candidate {
+						reader = role
+						break
+					}
+				}
+			}
+			pack.LongFacts = append(pack.LongFacts, fmt.Sprintf("[ReadingMemory reader=%s thread_id=%s] %s", reader, summary.ThreadID, summary.Summary))
+			continue
+		}
+		pack.LongFacts = append(pack.LongFacts, fmt.Sprintf("[LongTermMemory thread_id=%s domain=%s] %s", summary.ThreadID, summary.Domain, summary.Summary))
+	}
 }
 
 func appendPreparedConversationShortContext(pack *domconv.RecallPack, thread *domconv.Thread) {
@@ -1219,7 +1235,7 @@ func appendPreparedConversationShortContext(pack *domconv.RecallPack, thread *do
 }
 
 func preparedRecallCoverageTrace(selection domconv.PreparedRecallSelection) []domconv.RecallTraceItem {
-	truncation := make([]string, 0, 5)
+	truncation := make([]string, 0, 6)
 	if selection.Truncated.Keys {
 		truncation = append(truncation, "keys")
 	}
@@ -1234,6 +1250,9 @@ func preparedRecallCoverageTrace(selection domconv.PreparedRecallSelection) []do
 	}
 	if selection.Truncated.KnowledgeCandidates {
 		truncation = append(truncation, "knowledge_candidates")
+	}
+	if selection.Truncated.LongTermCandidates {
+		truncation = append(truncation, "long_term_candidates")
 	}
 	truncationText := "none"
 	if len(truncation) > 0 {
@@ -1251,6 +1270,12 @@ func preparedRecallCoverageTrace(selection domconv.PreparedRecallSelection) []do
 			SourceType: "knowledge", Decision: "observed", Status: preparedRecallCoverageStatus(selection.Coverage.Knowledge),
 			PromptSection: domconv.PromptSectionKnowledge, PromptIndex: -1,
 			Reason: fmt.Sprintf("coverage=%s match=%s keys=%d posting_visits=%d candidates=%d truncated=%s", selection.Coverage.Knowledge, selection.MatchStatus, selection.KeysUsed, selection.PostingVisits, selection.KnowledgeCandidateCount, truncationText),
+		},
+		{
+			Layer: "L2", Kind: "prepared_recall_projection", SourceID: selection.SourceVersion,
+			SourceType: "owner_long_term_memory", Decision: "observed", Status: preparedRecallCoverageStatus(selection.Coverage.LongTermMemory),
+			PromptSection: domconv.PromptSectionConversation, PromptIndex: -1,
+			Reason: fmt.Sprintf("coverage=%s match=%s keys=%d posting_visits=%d candidates=%d truncated=%s", selection.Coverage.LongTermMemory, selection.MatchStatus, selection.KeysUsed, selection.PostingVisits, selection.LongTermCandidateCount, truncationText),
 		},
 	}
 }

@@ -60,7 +60,7 @@ func readThreadSummaryRows(ctx context.Context, queryer interface {
 	QueryContext(context.Context, string, ...interface{}) (*sql.Rows, error)
 }) ([]threadSummaryParquetRow, error) {
 	rows, err := queryer.QueryContext(ctx, `
-SELECT st.thread_id, st.session_id, st.ts_start, st.ts_end, st.domain, st.summary,
+SELECT st.thread_id, st.session_id, st.owner_id, st.ts_start, st.ts_end, st.domain, st.summary,
        st.thread_seq, st.thread_kind, st.keywords, st.embedding, st.is_novel, st.created_at,
        r.schema_version, r.generation_mode, r.provider, r.failure_code,
        r.evidence_sha256, r.source_turn_count, r.roles_json, r.created_at
@@ -83,7 +83,7 @@ ORDER BY st.ts_start ASC, st.thread_id ASC`)
 		var sourceTurnCount sql.NullInt64
 		var receiptCreatedAt sql.NullTime
 		if err := rows.Scan(
-			&threadID, &row.SessionID, &row.TsStart, &tsEnd, &domain, &row.Summary,
+			&threadID, &row.SessionID, &row.OwnerID, &row.TsStart, &tsEnd, &domain, &row.Summary,
 			&threadSeq, &threadKind,
 			&row.Keywords, &row.Embedding, &isNovel, &row.CreatedAt,
 			&schemaVersion, &generationMode, &provider, &failureCode, &evidenceSHA256,

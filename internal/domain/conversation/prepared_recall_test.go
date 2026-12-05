@@ -9,7 +9,49 @@ import (
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/domain/llm"
 	domainmemory "github.com/Nyukimin/RenCrow_CORE/internal/domain/memory"
+	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
 )
+
+func TestPreparedRecallSelectsAttributedReadingL2ForNaturalJapaneseQuestion(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	reading := &ThreadSummary{
+		ThreadID: modulecore.NewThreadID(), ThreadSeq: 1, ThreadKind: ThreadKindDocument,
+		SessionID: "reading-session", OwnerID: "owner-a", Domain: ReadingMemoryDomain,
+		Summary: "reader=aka; title=The Garden; reader reflection=I wonder who opened the gate." + strings.Repeat("不気味な場面。", 60),
+		Roles:   []string{"aka"}, StartTime: now.Add(-time.Hour),
+	}
+	otherOwner := *reading
+	otherOwner.ThreadID = modulecore.NewThreadID()
+	otherOwner.OwnerID = "owner-b"
+	unrelated := *reading
+	unrelated.ThreadID = modulecore.NewThreadID()
+	unrelated.ThreadKind = ThreadKindUserConversation
+	unrelated.Domain = "conversation"
+	unrelated.Summary = "The lighthouse was dark."
+	view, err := NewPreparedRecallView(PreparedRecallViewInput{
+		AuthenticatedOwnerID: "owner-a", UserScope: "user:owner-a", SourceVersion: "version-1",
+		MemoryBudget: preparedRecallTestBudget(),
+		Coverage: PreparedRecallCoverage{
+			UserMemory: PreparedRecallCoverageNone, Knowledge: PreparedRecallCoverageNone,
+			LongTermMemory: PreparedRecallCoverageFull,
+		},
+		OwnerLongTermSummaries: []*ThreadSummary{reading, &otherOwner, &unrelated},
+	})
+	if err != nil {
+		t.Fatalf("NewPreparedRecallView: %v", err)
+	}
+	selected := view.Select(PreparedRecallSelectInput{
+		AuthenticatedOwnerID: "owner-a", UserScope: "user:owner-a", ExpectedSourceVersion: "version-1",
+		Message: "この本どうだった？", Persona: "mio", Role: "chat", Now: now,
+	})
+	if selected.PreparationStatus != PreparedRecallPreparationReady || len(selected.LongTermMemories) != 1 {
+		t.Fatalf("reading selection = %#v, want one relevant owner memory", selected)
+	}
+	got := selected.LongTermMemories[0]
+	if got.ThreadID != reading.ThreadID || got.OwnerID != "owner-a" || got.Roles[0] != "aka" || got.Summary != reading.Summary || len(got.Summary) <= 128 {
+		t.Fatalf("reading attribution was not preserved: %+v", got)
+	}
+}
 
 func TestPreparedRecallViewSelectsMeaningfulScopedBriefs(t *testing.T) {
 	now := time.Date(2026, 10, 24, 12, 0, 0, 0, time.UTC)

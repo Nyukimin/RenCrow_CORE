@@ -109,6 +109,9 @@ func isLocalReadingTask(task domaintask.Task, actorID string) bool {
 		task.Activity == nil || task.Activity.Kind != domaintask.ActivityKindHobby {
 		return false
 	}
+	if task.IsBookshelfReading() {
+		return true
+	}
 	_, ok := domaintask.LocalReadingText(task)
 	return ok
 }

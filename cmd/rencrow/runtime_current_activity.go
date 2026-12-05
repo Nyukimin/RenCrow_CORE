@@ -757,6 +757,9 @@ func isPassiveLocalReadingActivity(task domaintask.Task) bool {
 	if task.Activity == nil || task.Activity.Kind != domaintask.ActivityKindHobby || task.Activity.Label != "reading" || !task.Activity.Passive {
 		return false
 	}
+	if task.IsBookshelfReading() {
+		return true
+	}
 	_, ok := domaintask.LocalReadingText(task)
 	return ok
 }

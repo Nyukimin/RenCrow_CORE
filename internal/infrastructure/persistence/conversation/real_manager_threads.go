@@ -158,13 +158,40 @@ func (r *RealConversationManager) FlushThread(ctx context.Context, threadID modu
 }
 
 func (r *RealConversationManager) archiveThreadSummary(ctx context.Context, thread *domconv.Thread, residual domconv.SummaryResidual, generationMode string, failureCode string, embedding []float32) (*domconv.ThreadSummary, error) {
+	summary, receipt, err := buildThreadSummary(thread, residual, generationMode, failureCode, embedding)
+	if err != nil {
+		return nil, err
+	}
+	if r.redisStore != nil {
+		if session, getErr := r.redisStore.GetSession(ctx, thread.SessionID); getErr == nil && session != nil {
+			summary.OwnerID = strings.TrimSpace(session.UserID)
+		}
+	}
+	if r.archiveStore != nil {
+		if err := r.archiveStore.SaveThreadSummaryWithReceipt(ctx, summary, receipt); err != nil {
+			return nil, fmt.Errorf("failed to save summary to archive sqlite: %w", err)
+		}
+		r.notifyLongTermMemoryMutation(summary.OwnerID)
+	}
+	if len(summary.Embedding) > 0 {
+		if err := r.vectordbStore.SaveThreadSummary(ctx, summary); err != nil {
+			log.Printf("Failed to save summary to vectordb: vector_summary_unavailable")
+		}
+	}
+	if err := r.redisStore.DeleteThread(ctx, thread.ID); err != nil {
+		log.Printf("Failed to delete thread from redis: thread_delete_failed")
+	}
+	return summary, nil
+}
+
+func buildThreadSummary(thread *domconv.Thread, residual domconv.SummaryResidual, generationMode string, failureCode string, embedding []float32) (*domconv.ThreadSummary, *domconv.ThreadSummaryReceipt, error) {
 	roles, evidenceSHA256, err := deriveThreadSummaryEvidence(thread)
 	if err != nil {
-		return nil, fmt.Errorf("thread summary evidence unavailable")
+		return nil, nil, fmt.Errorf("thread summary evidence unavailable")
 	}
 	archiveAt, err := stableThreadSummaryTime(thread)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	archiveAt = archiveAt.UTC()
 	provider := strings.TrimSpace(residual.Provider)
@@ -179,10 +206,10 @@ func (r *RealConversationManager) archiveThreadSummary(ctx context.Context, thre
 		CreatedAt:       archiveAt,
 	}
 	if err := receipt.ValidateForWrite(); err != nil {
-		return nil, fmt.Errorf("thread summary receipt invalid")
+		return nil, nil, fmt.Errorf("thread summary receipt invalid")
 	}
 	if err := domconv.ValidateSummaryResidual(residual); err != nil {
-		return nil, fmt.Errorf("thread summary residual invalid")
+		return nil, nil, fmt.Errorf("thread summary residual invalid")
 	}
 	summary := &domconv.ThreadSummary{
 		ThreadID:   thread.ID,
@@ -200,22 +227,7 @@ func (r *RealConversationManager) archiveThreadSummary(ctx context.Context, thre
 		IsNovel:    false,
 	}
 
-	if r.archiveStore != nil {
-		if err := r.archiveStore.SaveThreadSummaryWithReceipt(ctx, summary, receipt); err != nil {
-			return nil, fmt.Errorf("failed to save summary to archive sqlite: %w", err)
-		}
-	}
-
-	if len(summary.Embedding) > 0 {
-		if err := r.vectordbStore.SaveThreadSummary(ctx, summary); err != nil {
-			log.Printf("Failed to save summary to vectordb: vector_summary_unavailable")
-		}
-	}
-
-	if err := r.redisStore.DeleteThread(ctx, thread.ID); err != nil {
-		log.Printf("Failed to delete thread from redis: thread_delete_failed")
-	}
-	return summary, nil
+	return summary, receipt, nil
 }
 
 // IsNovelInformation は情報が新規かを判定

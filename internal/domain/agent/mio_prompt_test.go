@@ -9,6 +9,7 @@ import (
 	"github.com/Nyukimin/RenCrow_CORE/internal/domain/conversation"
 	"github.com/Nyukimin/RenCrow_CORE/internal/domain/llm"
 	"github.com/Nyukimin/RenCrow_CORE/internal/domain/routing"
+	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
 )
 
 func TestMioAgentChatInjectsRuntimePromptContext(t *testing.T) {
@@ -82,6 +83,79 @@ func TestMioAgentChatRemembersExpressionHistoryForNextTurn(t *testing.T) {
 		if _, err := mio.Chat(context.Background(), newAgentTurnInput(t, message, "viewer", "chat-1")); err != nil {
 			t.Fatalf("turn %d Chat() error = %v", i+1, err)
 		}
+	}
+}
+
+func TestMioGeneratedExpressionHistoryIsBoundToOwnerAndConversation(t *testing.T) {
+	mio := NewMioAgent(&mockLLMProvider{}, nil, nil, nil, nil, nil).
+		WithRecentExpressionHistory(MioExpressionHistory{Openings: []string{"explicit shared seed"}})
+	makeTurn := func(owner string) (context.Context, conversation.TurnInput) {
+		sessionID := modulecore.NewSessionID()
+		turn := newAgentTurnInput(t, "次の相談", "viewer", owner+"-chat").WithSessionID(string(sessionID))
+		binding, err := conversation.NewSessionBindingWithPublicationIncarnation(
+			sessionID, turn.ChannelAddress(), conversation.SessionAudiencePrivate, owner, 1, "inc-"+owner+"-"+string(sessionID),
+		)
+		if err != nil {
+			t.Fatalf("NewSessionBindingWithPublicationIncarnation: %v", err)
+		}
+		return conversation.WithSessionBinding(context.Background(), binding), turn
+	}
+
+	ownerAContext, ownerATurn := makeTurn("owner-a")
+	mio.rememberExpression(ownerAContext, ownerATurn, "この本は銀河鉄道の夜です。末尾に秘密の言い回しを置きます。")
+	if prompt := mio.runtimeMioPromptContext(ownerAContext, ownerATurn); !strings.Contains(prompt, "銀河鉄道の夜") {
+		t.Fatalf("same bound conversation did not retain generated wording: %s", prompt)
+	}
+
+	ownerBContext, ownerBTurn := makeTurn("owner-b")
+	otherPrompt := mio.runtimeMioPromptContext(ownerBContext, ownerBTurn)
+	if strings.Contains(otherPrompt, "銀河鉄道の夜") || strings.Contains(otherPrompt, "秘密の言い回し") {
+		t.Fatalf("private generated wording leaked across owners:\n%s", otherPrompt)
+	}
+	if !strings.Contains(otherPrompt, "explicit shared seed") {
+		t.Fatalf("explicit seed was lost for another conversation: %s", otherPrompt)
+	}
+
+	otherSessionContext, otherSessionTurn := makeTurn("owner-a")
+	otherSessionPrompt := mio.runtimeMioPromptContext(otherSessionContext, otherSessionTurn)
+	if strings.Contains(otherSessionPrompt, "銀河鉄道の夜") {
+		t.Fatalf("generated wording leaked across sessions owned by the same user: %s", otherSessionPrompt)
+	}
+}
+
+func TestMioGeneratedExpressionHistoryRejectsMismatchedAndUnpublishedBindings(t *testing.T) {
+	mio := NewMioAgent(&mockLLMProvider{}, nil, nil, nil, nil, nil)
+	sessionID := modulecore.NewSessionID()
+	turn := newAgentTurnInput(t, "相談", "viewer", "chat").WithSessionID(string(sessionID))
+	binding, err := conversation.NewSessionBinding(sessionID, turn.ChannelAddress(), conversation.SessionAudiencePrivate, "owner-a", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := conversation.WithSessionBinding(context.Background(), binding)
+	mio.rememberExpression(ctx, turn, "未公開bindingの履歴です。")
+	if got := len(mio.generatedExpressionByConversation); got != 0 {
+		t.Fatalf("unpublished binding stored generated history: %d entries", got)
+	}
+
+	otherSession := modulecore.NewSessionID()
+	otherTurn := newAgentTurnInput(t, "相談", "viewer", "other-chat").WithSessionID(string(otherSession))
+	mio.rememberExpression(ctx, otherTurn, "不一致bindingの履歴です。")
+	if got := len(mio.generatedExpressionByConversation); got != 0 {
+		t.Fatalf("mismatched binding stored generated history: %d entries", got)
+	}
+}
+
+func TestMioGeneratedExpressionHistoryConversationCacheIsBounded(t *testing.T) {
+	mio := NewMioAgent(&mockLLMProvider{}, nil, nil, nil, nil, nil)
+	for i := 0; i < mioExpressionHistoryConversationLimit+1; i++ {
+		turn := newAgentTurnInput(t, "相談", "viewer", fmt.Sprintf("chat-%d", i))
+		mio.rememberExpression(context.Background(), turn, fmt.Sprintf("返答%dです。", i))
+	}
+	if got := len(mio.generatedExpressionByConversation); got != mioExpressionHistoryConversationLimit {
+		t.Fatalf("generated history conversation count = %d, want cap %d", got, mioExpressionHistoryConversationLimit)
+	}
+	if got := len(mio.generatedExpressionConversationOrder); got != mioExpressionHistoryConversationLimit {
+		t.Fatalf("generated history eviction order count = %d, want cap %d", got, mioExpressionHistoryConversationLimit)
 	}
 }
 

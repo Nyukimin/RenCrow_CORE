@@ -20,6 +20,7 @@ type threadSummaryParquetRow struct {
 	ThreadSeq        int64      `parquet:"thread_seq"`
 	ThreadKind       string     `parquet:"thread_kind"`
 	SessionID        string     `parquet:"session_id"`
+	OwnerID          string     `parquet:"owner_id"`
 	TsStart          time.Time  `parquet:"ts_start"`
 	TsEnd            *time.Time `parquet:"ts_end,optional"`
 	Domain           *string    `parquet:"domain,optional"`

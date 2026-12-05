@@ -86,6 +86,8 @@ func main() {
 		cmdPersonRelated()
 	case "knowledge-memory":
 		cmdKnowledgeMemory()
+	case "bookshelf":
+		cmdBookshelf()
 	case "storage-host":
 		cmdStorageHost()
 	case "help", "-h", "--help":

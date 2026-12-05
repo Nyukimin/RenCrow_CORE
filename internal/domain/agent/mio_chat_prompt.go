@@ -85,7 +85,7 @@ func (m *MioAgent) assembleChatPrompt(
 	if prompt := viewerRecipientSystemPrompt(t.ViewerRecipient(), userMessage); prompt != "" {
 		messages = append(messages, llm.Message{Role: "system", Content: prompt, Type: llm.PromptContextVariable, Metadata: map[string]string{"runtime_context_kind": "recipient_contract"}})
 	}
-	if prompt := m.runtimeMioPromptContext(t); prompt != "" {
+	if prompt := m.runtimeMioPromptContext(ctx, t); prompt != "" {
 		messages = append(messages, llm.Message{Role: "system", Content: prompt, Type: llm.PromptContextVariable, Metadata: map[string]string{"runtime_context_kind": "runtime_state"}})
 	}
 	if attributionPrompt != "" {

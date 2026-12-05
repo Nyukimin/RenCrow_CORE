@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,6 +34,8 @@ type RealConversationManager struct {
 	publicationReconcileMu      sync.Mutex
 	publicationCursor           string
 	threadMu                    sync.Mutex
+	longTermMemoryMutationMu    sync.RWMutex
+	longTermMemoryMutation      func(string)
 	turnOverlayMu               sync.RWMutex
 	turnOverlays                map[string]*conversationTurnOverlay
 	// publicationEpochs contains only sessions with live prepared-turn or
@@ -41,6 +44,30 @@ type RealConversationManager struct {
 	backgroundWG           sync.WaitGroup
 	backgroundClosed       bool
 	backgroundFlushTimeout time.Duration
+}
+
+// WithLongTermMemoryMutationCallback binds owner L2 writes to the prepared
+// recall runtime's invalidation lifecycle.
+func (r *RealConversationManager) WithLongTermMemoryMutationCallback(callback func(string)) *RealConversationManager {
+	if r == nil {
+		return nil
+	}
+	r.longTermMemoryMutationMu.Lock()
+	r.longTermMemoryMutation = callback
+	r.longTermMemoryMutationMu.Unlock()
+	return r
+}
+
+func (r *RealConversationManager) notifyLongTermMemoryMutation(ownerID string) {
+	if r == nil || strings.TrimSpace(ownerID) == "" {
+		return
+	}
+	r.longTermMemoryMutationMu.RLock()
+	callback := r.longTermMemoryMutation
+	r.longTermMemoryMutationMu.RUnlock()
+	if callback != nil {
+		callback(ownerID)
+	}
 }
 
 type acceptedConversationTurn struct {

@@ -72,6 +72,7 @@ func (d *ArchiveSQLiteStore) SaveThreadSummaryWithReceipt(ctx context.Context, s
 		int64(summary.ThreadSeq),
 		string(summary.ThreadKind),
 		summary.SessionID,
+		summary.OwnerID,
 		summary.StartTime,
 		summary.EndTime,
 		summary.Domain,
@@ -119,6 +120,53 @@ func (d *ArchiveSQLiteStore) GetSessionHistory(ctx context.Context, sessionID st
 	return scanThreadSummaries(rows, limit)
 }
 
+// ReadPreparedRecallLongTermSummaries returns a bounded owner-only snapshot
+// for the in-memory prepared recall projection. Ownerless legacy rows are not
+// admitted because they cannot be attributed across sessions.
+func (d *ArchiveSQLiteStore) ReadPreparedRecallLongTermSummaries(ctx context.Context, ownerID string) ([]*conversation.ThreadSummary, string, error) {
+	if d == nil || d.db == nil || strings.TrimSpace(ownerID) == "" || strings.TrimSpace(ownerID) != ownerID {
+		return nil, conversation.PreparedRecallCoverageNone, fmt.Errorf("prepared recall owner is required")
+	}
+	const limit = conversation.PreparedRecallMaxLongTermRecords + 1
+	query := preparedRecallOwnerThreadSummarySelectQuery()
+	rows, err := d.db.QueryContext(ctx, query, ownerID, limit)
+	if err != nil {
+		return nil, conversation.PreparedRecallCoverageNone, fmt.Errorf("read owner prepared recall summaries: %w", err)
+	}
+	defer rows.Close()
+	summaries, err := scanThreadSummaries(rows, limit)
+	if err != nil {
+		return nil, conversation.PreparedRecallCoverageNone, err
+	}
+	for _, summary := range summaries {
+		if summary != nil {
+			summary.Embedding = nil
+			summary.Receipt = nil
+		}
+	}
+	coverage := conversation.PreparedRecallCoverageFull
+	if len(summaries) > conversation.PreparedRecallMaxLongTermRecords {
+		summaries = summaries[:conversation.PreparedRecallMaxLongTermRecords]
+		coverage = conversation.PreparedRecallCoveragePartial
+	}
+	return summaries, coverage, nil
+}
+
+func preparedRecallOwnerThreadSummarySelectQuery() string {
+	return `
+	SELECT st.thread_id, st.thread_seq, st.thread_kind, st.session_id, st.owner_id,
+	       st.ts_start, st.ts_end, st.domain, st.summary,
+	       st.keywords, '[]', st.is_novel,
+	       r.schema_version, r.generation_mode, r.provider, r.failure_code,
+	       r.evidence_sha256, r.source_turn_count, r.roles_json, r.created_at
+	FROM session_thread st
+	LEFT JOIN conversation_thread_summary_receipt r ON r.thread_id = st.thread_id
+	WHERE st.owner_id = ?
+	ORDER BY st.ts_start DESC, st.rowid DESC
+	LIMIT ?
+	`
+}
+
 // GetThreadSummary returns one exact archived thread, including its immutable
 // summary receipt. It is intentionally not a session-history lookup: follower
 // replay must bind to the requested thread ID and must not select a neighbor.
@@ -158,8 +206,8 @@ func (d *ArchiveSQLiteStore) SearchByDomain(ctx context.Context, domain string, 
 
 func threadSummaryInsertQuery() string {
 	return `
-	INSERT INTO session_thread (thread_id, thread_seq, thread_kind, session_id, ts_start, ts_end, domain, summary, keywords, embedding, is_novel)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	INSERT INTO session_thread (thread_id, thread_seq, thread_kind, session_id, owner_id, ts_start, ts_end, domain, summary, keywords, embedding, is_novel)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 }
 
@@ -187,6 +235,7 @@ type storedThreadSummary struct {
 	ThreadSeq  modulecore.ThreadSeq
 	ThreadKind modulecore.ThreadKind
 	SessionID  string
+	OwnerID    string
 	StartTime  sql.NullTime
 	EndTime    sql.NullTime
 	Domain     string
@@ -199,12 +248,13 @@ type storedThreadSummary struct {
 func loadStoredThreadSummary(ctx context.Context, tx *sql.Tx, threadID modulecore.ThreadID) (*storedThreadSummary, bool, error) {
 	var stored storedThreadSummary
 	err := tx.QueryRowContext(ctx, `
-	SELECT thread_seq, thread_kind, session_id, ts_start, ts_end, domain, summary, keywords, embedding, is_novel
+	SELECT thread_seq, thread_kind, session_id, owner_id, ts_start, ts_end, domain, summary, keywords, embedding, is_novel
 	FROM session_thread WHERE thread_id = ?
 	`, string(threadID)).Scan(
 		&stored.ThreadSeq,
 		&stored.ThreadKind,
 		&stored.SessionID,
+		&stored.OwnerID,
 		&stored.StartTime,
 		&stored.EndTime,
 		&stored.Domain,
@@ -268,6 +318,7 @@ func storedThreadSummaryEqual(stored *storedThreadSummary, summary *conversation
 	return stored.ThreadSeq == summary.ThreadSeq &&
 		stored.ThreadKind == summary.ThreadKind &&
 		stored.SessionID == summary.SessionID &&
+		stored.OwnerID == summary.OwnerID &&
 		timeValueEqual(summary.StartTime, stored.StartTime) &&
 		timeValueEqual(summary.EndTime, stored.EndTime) &&
 		stored.Domain == summary.Domain &&
@@ -336,6 +387,9 @@ func validateThreadSummary(summary *conversation.ThreadSummary) error {
 	if err := modulecore.SessionID(summary.SessionID).Validate(); err != nil {
 		return fmt.Errorf("thread summary session identity is invalid: %w", err)
 	}
+	if summary.OwnerID != "" && strings.TrimSpace(summary.OwnerID) != summary.OwnerID {
+		return fmt.Errorf("thread summary owner identity is not normalized")
+	}
 	if strings.TrimSpace(summary.Summary) == "" {
 		return fmt.Errorf("thread summary summary is required")
 	}
@@ -376,6 +430,7 @@ func scanThreadSummaryRow(row threadSummaryScanner) (*conversation.ThreadSummary
 		&summary.ThreadSeq,
 		&summary.ThreadKind,
 		&summary.SessionID,
+		&summary.OwnerID,
 		&summary.StartTime,
 		&summary.EndTime,
 		&summary.Domain,
@@ -447,7 +502,7 @@ func scanThreadSummaryRow(row threadSummaryScanner) (*conversation.ThreadSummary
 
 func threadSummarySelectQuery(where string) string {
 	return `
-	SELECT st.thread_id, st.thread_seq, st.thread_kind, st.session_id, st.ts_start, st.ts_end, st.domain, st.summary,
+	SELECT st.thread_id, st.thread_seq, st.thread_kind, st.session_id, st.owner_id, st.ts_start, st.ts_end, st.domain, st.summary,
 	       st.keywords, st.embedding, st.is_novel,
 	       r.schema_version, r.generation_mode, r.provider, r.failure_code,
 	       r.evidence_sha256, r.source_turn_count, r.roles_json, r.created_at

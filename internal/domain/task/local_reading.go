@@ -10,6 +10,14 @@ import (
 // across restarts and catalog additions. Assignment never implies completion.
 const localReadingModule = "agent_activity.local_reading"
 
+const BookshelfReadingModule = "agent_activity.bookshelf"
+
+// IsBookshelfReading identifies a stable edition and section selected by the
+// bookshelf. A task's human-readable title can be shared by multiple editions.
+func (t Task) IsBookshelfReading() bool {
+	return t.ModuleID == BookshelfReadingModule && t.ReadingEdition != "" && t.ReadingUnit != ""
+}
+
 var localReadings = [...]struct{ title, text string }{
 	{"俳句を読む・松尾芭蕉「古池や」", "古池や蛙飛びこむ水の音"},
 	{"俳句を読む・松尾芭蕉「夏草や」", "夏草や兵どもが夢の跡"},

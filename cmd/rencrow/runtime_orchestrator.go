@@ -99,6 +99,9 @@ func buildOrchestratorRuntime(
 	if err != nil {
 		log.Fatalf("Failed to configure RenCrow_Vision: %v", err)
 	}
+	if deps.bookReading != nil {
+		deps.bookReading.vision = visionAnalyzer
+	}
 	if cfg.Distributed.Enabled {
 		log.Println("=== v4 Distributed Mode ===")
 		deps.buildDistributedMode(
@@ -486,7 +489,8 @@ func configureAgentHeartbeatScheduler(cfg *config.Config, deps *Dependencies, ro
 	} else if deps.taskManager != nil {
 		// Local texts and named workers are available independently of WORLD
 		// routines. Keep games and other optional work ahead of this fallback.
-		reader := &agentRoutineRuntime{tasks: deps.taskManager, workers: cloneRoutineWorkers(routineWorkers), now: time.Now}
+		reader := &agentRoutineRuntime{tasks: deps.taskManager, workers: cloneRoutineWorkers(routineWorkers),
+			ownerID: deps.localAgentOpsOwnerID, bookReading: deps.bookReading, now: time.Now}
 		idleSource = func(ctx context.Context, actor string) (agentheartbeat.Work, bool, error) {
 			if daytimeIdle != nil {
 				if work, found, err := daytimeIdle(ctx, actor); found || err != nil {

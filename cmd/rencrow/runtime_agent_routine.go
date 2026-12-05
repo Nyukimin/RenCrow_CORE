@@ -58,6 +58,7 @@ type agentRoutineRuntime struct {
 	journal          any
 	ownerID          string
 	workers          map[string]privateTaskWorker
+	bookReading      *bookReadingRuntime
 	tools            agent.ToolRunner
 	mediaRunner      routineMediaRunner
 	world            *worldread.Client
@@ -138,7 +139,8 @@ func newAgentRoutineRuntime(cfg *config.Config, deps *Dependencies, workers map[
 	}
 	runtime := &agentRoutineRuntime{
 		cfg: cfg, deps: deps, store: store, tasks: deps.taskManager, journal: deps.canonicalEventStore,
-		ownerID: strings.TrimSpace(cfg.LocalAgentOps.UserID), workers: cloneRoutineWorkers(workers),
+		bookReading: deps.bookReading,
+		ownerID:     strings.TrimSpace(cfg.LocalAgentOps.UserID), workers: cloneRoutineWorkers(workers),
 		tools: tools, now: time.Now, worldActorIDs: make(map[string]string), routineEnabled: cfg.Heartbeat.Routine.Enabled,
 		systemJobsOnly:   !cfg.Heartbeat.Routine.Enabled && cfg.Heartbeat.Routine.SystemJobs.AnyEnabled(),
 		systemJobsReader: newConfiguredSystemJobsReader(newSystemJobsReader(), cfg.Heartbeat.Routine.SystemJobs),
@@ -369,10 +371,14 @@ func (r *agentRoutineRuntime) localReadingActivityWork(ctx context.Context, acto
 	}
 	snapshot, found := snapshots[actorID]
 	if !found || snapshot.Task.Activity == nil || snapshot.Task.Activity.Kind != domaintask.ActivityKindHobby ||
-		snapshot.Task.Activity.Label != "reading" || !snapshot.Task.Activity.Passive || snapshot.Task.Status != domaintask.StatusRunning {
+		snapshot.Task.Activity.Label != "reading" || snapshot.Task.Status != domaintask.StatusRunning {
 		return agentheartbeat.Work{}, false, nil
 	}
-	if _, ok := domaintask.LocalReadingText(snapshot.Task); !ok {
+	if snapshot.Task.IsBookshelfReading() {
+		if r.bookReading == nil || (!snapshot.Task.Activity.Passive && snapshot.Task.Activity.Phase != "reading") {
+			return agentheartbeat.Work{}, false, nil
+		}
+	} else if _, ok := domaintask.LocalReadingText(snapshot.Task); !ok || !snapshot.Task.Activity.Passive {
 		return agentheartbeat.Work{}, false, nil
 	}
 	if snapshot.Task.Timing != nil && snapshot.Task.Timing.NotBefore != nil && snapshot.Task.Timing.NotBefore.After(now) {
@@ -395,6 +401,12 @@ func (r *agentRoutineRuntime) localReadingActivityWork(ctx context.Context, acto
 			if !exists || latest.Task.TaskID != expectedTaskID || latest.Participant.Revision != expectedRevision ||
 				latest.Task.Activity == nil || latest.Task.Activity.Kind != domaintask.ActivityKindHobby || latest.Task.Activity.Label != "reading" {
 				return nil
+			}
+			if r.bookReading != nil {
+				handled, readErr := r.runBookshelfActivity(runCtx, stop, latest)
+				if handled || readErr != nil {
+					return readErr
+				}
 			}
 			text, ok := domaintask.LocalReadingText(latest.Task)
 			if !ok {

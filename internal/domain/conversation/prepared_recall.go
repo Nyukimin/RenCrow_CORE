@@ -22,6 +22,10 @@ const (
 	PreparedRecallMaxViewBytes           = 8 * 1024 * 1024
 	PreparedRecallDefaultKnowledgeLimit  = 3
 	PreparedRecallMaxKnowledgeLimit      = 3
+	PreparedRecallDefaultLongTermLimit   = 3
+	PreparedRecallMaxLongTermLimit       = 3
+	PreparedRecallMaxLongTermRecords     = 256
+	PreparedRecallMaxLongTermIndexKeys   = 48
 
 	PreparedRecallPreparationReady       = "ready"
 	PreparedRecallPreparationStale       = "stale"
@@ -66,8 +70,9 @@ type PreparedRecallMemoryBudget struct {
 }
 
 type PreparedRecallCoverage struct {
-	UserMemory string
-	Knowledge  string
+	UserMemory     string
+	Knowledge      string
+	LongTermMemory string
 }
 
 // PreparedRecallViewInput is the complete owner-bound input for one immutable
@@ -84,6 +89,7 @@ type PreparedRecallViewInput struct {
 	Coverage                 PreparedRecallCoverage
 	EligibleUserMemories     []domainmemory.UserMemory
 	ValidatedCategoryRecords []CategoryRecallRecord
+	OwnerLongTermSummaries   []*ThreadSummary
 }
 
 type preparedRecallSource uint8
@@ -91,6 +97,7 @@ type preparedRecallSource uint8
 const (
 	preparedRecallUserMemory preparedRecallSource = iota + 1
 	preparedRecallKnowledge
+	preparedRecallLongTerm
 )
 
 type preparedRecallPosting struct {
@@ -108,6 +115,7 @@ type PreparedRecallView struct {
 	estimatedBytes       uint64
 	userMemories         []domainmemory.UserMemory
 	categoryRecords      []CategoryRecallRecord
+	longTermSummaries    []ThreadSummary
 	postings             map[string][]preparedRecallPosting
 }
 
@@ -132,6 +140,7 @@ type PreparedRecallSelectInput struct {
 	Now             time.Time
 	UserMemoryLimit int
 	KnowledgeLimit  int
+	LongTermLimit   int
 }
 
 // PreparedRecallKnowledge retains the validated source record and marks its
@@ -155,6 +164,7 @@ type PreparedRecallTruncation struct {
 	PostingVisits        bool
 	UserMemoryCandidates bool
 	KnowledgeCandidates  bool
+	LongTermCandidates   bool
 }
 
 type PreparedRecallSelection struct {
@@ -166,8 +176,10 @@ type PreparedRecallSelection struct {
 	PostingVisits            int
 	UserMemoryCandidateCount int
 	KnowledgeCandidateCount  int
+	LongTermCandidateCount   int
 	UserMemories             []PreparedRecallUserMemory
 	Knowledge                []PreparedRecallKnowledge
+	LongTermMemories         []ThreadSummary
 	Truncated                PreparedRecallTruncation
 }
 
@@ -185,6 +197,12 @@ func NewPreparedRecallView(input PreparedRecallViewInput) (*PreparedRecallView, 
 	}
 	if !validPreparedRecallCoverage(input.Coverage.UserMemory) || !validPreparedRecallCoverage(input.Coverage.Knowledge) {
 		return nil, errors.New("prepared recall coverage is invalid")
+	}
+	if input.Coverage.LongTermMemory == "" {
+		input.Coverage.LongTermMemory = PreparedRecallCoverageNone
+	}
+	if !validPreparedRecallCoverage(input.Coverage.LongTermMemory) {
+		return nil, errors.New("prepared recall long-term coverage is invalid")
 	}
 	if input.MemoryBudget.AggregateLimitBytes == 0 || input.MemoryBudget.AggregateLimitBytes > PreparedRecallMaxAggregateBytes || input.MemoryBudget.RetainedBytes > input.MemoryBudget.AggregateLimitBytes {
 		return nil, ErrPreparedRecallCapacity
@@ -209,6 +227,12 @@ func NewPreparedRecallView(input PreparedRecallViewInput) (*PreparedRecallView, 
 			categoryCapacity++
 		}
 	}
+	longTermCapacity := 0
+	for _, candidate := range input.OwnerLongTermSummaries {
+		if candidate != nil && candidate.OwnerID == input.AuthenticatedOwnerID {
+			longTermCapacity++
+		}
+	}
 
 	view := &PreparedRecallView{
 		authenticatedOwnerID: input.AuthenticatedOwnerID,
@@ -219,6 +243,7 @@ func NewPreparedRecallView(input PreparedRecallViewInput) (*PreparedRecallView, 
 		postings:             make(map[string][]preparedRecallPosting),
 		userMemories:         make([]domainmemory.UserMemory, 0, userMemoryCapacity),
 		categoryRecords:      make([]CategoryRecallRecord, 0, categoryCapacity),
+		longTermSummaries:    make([]ThreadSummary, 0, longTermCapacity),
 	}
 
 	for _, candidate := range input.EligibleUserMemories {
@@ -253,11 +278,27 @@ func NewPreparedRecallView(input PreparedRecallViewInput) (*PreparedRecallView, 
 		}
 	}
 
+	for _, candidate := range input.OwnerLongTermSummaries {
+		if candidate == nil || candidate.OwnerID != input.AuthenticatedOwnerID || strings.TrimSpace(candidate.Summary) == "" || candidate.ThreadID.Validate() != nil {
+			continue
+		}
+		if len(candidate.Summary) > PreparedRecallMaxRecordBytes || len(candidate.Domain) > PreparedRecallMaxRecordBytes || len(candidate.Roles) > 8 || len(candidate.Keywords) > 5 {
+			return nil, ErrPreparedRecallCapacity
+		}
+		summary := clonePreparedRecallThreadSummary(*candidate)
+		index := len(view.longTermSummaries)
+		view.longTermSummaries = append(view.longTermSummaries, summary)
+		keys, _ := preparedRecallKeys(preparedRecallLongTermIndexText(summary), PreparedRecallMaxLongTermIndexKeys)
+		for _, key := range keys {
+			view.postings[key] = append(view.postings[key], preparedRecallPosting{source: preparedRecallLongTerm, index: index})
+		}
+	}
+
 	return view, nil
 }
 
 func estimatePreparedRecallViewBytes(input PreparedRecallViewInput) (uint64, error) {
-	if len(input.EligibleUserMemories) > PreparedRecallMaxRecordsPerSource || len(input.ValidatedCategoryRecords) > PreparedRecallMaxRecordsPerSource {
+	if len(input.EligibleUserMemories) > PreparedRecallMaxRecordsPerSource || len(input.ValidatedCategoryRecords) > PreparedRecallMaxRecordsPerSource || len(input.OwnerLongTermSummaries) > PreparedRecallMaxLongTermRecords {
 		return 0, ErrPreparedRecallCapacity
 	}
 	total := uint64(512)
@@ -293,6 +334,28 @@ func estimatePreparedRecallViewBytes(input PreparedRecallViewInput) (uint64, err
 		recordBytes, keys, err := estimatePreparedRecallCategoryRecord(candidate)
 		if err != nil || !addPreparedRecallBytes(&total, recordBytes, PreparedRecallMaxViewBytes) {
 			return 0, ErrPreparedRecallCapacity
+		}
+		for _, key := range keys {
+			if !addPreparedRecallBytes(&total, uint64(preparedRecallEstimatedIndexEntryBytes+len(key)), PreparedRecallMaxViewBytes) {
+				return 0, ErrPreparedRecallCapacity
+			}
+		}
+	}
+	for _, candidate := range input.OwnerLongTermSummaries {
+		if candidate == nil || candidate.OwnerID != input.AuthenticatedOwnerID {
+			continue
+		}
+		if len(candidate.Summary) > PreparedRecallMaxRecordBytes || len(candidate.Domain) > PreparedRecallMaxRecordBytes || len(candidate.Roles) > 8 || len(candidate.Keywords) > 5 {
+			return 0, ErrPreparedRecallCapacity
+		}
+		keys, _ := preparedRecallKeys(preparedRecallLongTermIndexText(*candidate), PreparedRecallMaxLongTermIndexKeys)
+		if !addPreparedRecallBytes(&total, uint64(512+len(candidate.SessionID)+len(candidate.OwnerID)+len(candidate.Domain)+len(candidate.Summary)), PreparedRecallMaxViewBytes) {
+			return 0, ErrPreparedRecallCapacity
+		}
+		for _, keyword := range candidate.Keywords {
+			if !addPreparedRecallBytes(&total, uint64(16+len(keyword)), PreparedRecallMaxViewBytes) {
+				return 0, ErrPreparedRecallCapacity
+			}
 		}
 		for _, key := range keys {
 			if !addPreparedRecallBytes(&total, uint64(preparedRecallEstimatedIndexEntryBytes+len(key)), PreparedRecallMaxViewBytes) {
@@ -445,9 +508,12 @@ func (v *PreparedRecallView) Select(input PreparedRecallSelectInput) PreparedRec
 
 	userMemoryIndices := make([]int, 0, PreparedRecallMaxCandidatesPerSource)
 	knowledgeIndices := make([]int, 0, PreparedRecallMaxCandidatesPerSource)
+	longTermIndices := make([]int, 0, PreparedRecallMaxCandidatesPerSource)
 	seenUserMemories := make(map[int]struct{}, PreparedRecallMaxCandidatesPerSource)
 	seenKnowledge := make(map[int]struct{}, PreparedRecallMaxCandidatesPerSource)
+	seenLongTerm := make(map[int]struct{}, PreparedRecallMaxCandidatesPerSource)
 	knowledgeKeyMatches := make(map[int]int, PreparedRecallMaxCandidatesPerSource)
+	longTermKeyMatches := make(map[int]int, PreparedRecallMaxCandidatesPerSource)
 	stop := false
 	for _, key := range keys {
 		postingList := v.postings[key]
@@ -482,6 +548,18 @@ func (v *PreparedRecallView) Select(input PreparedRecallSelectInput) PreparedRec
 				seenKnowledge[posting.index] = struct{}{}
 				knowledgeIndices = append(knowledgeIndices, posting.index)
 				knowledgeKeyMatches[posting.index] = 1
+			case preparedRecallLongTerm:
+				if _, exists := seenLongTerm[posting.index]; exists {
+					longTermKeyMatches[posting.index]++
+					continue
+				}
+				if len(longTermIndices) >= PreparedRecallMaxCandidatesPerSource {
+					result.Truncated.LongTermCandidates = true
+					continue
+				}
+				seenLongTerm[posting.index] = struct{}{}
+				longTermIndices = append(longTermIndices, posting.index)
+				longTermKeyMatches[posting.index] = 1
 			}
 		}
 		if stop {
@@ -490,6 +568,7 @@ func (v *PreparedRecallView) Select(input PreparedRecallSelectInput) PreparedRec
 	}
 	result.UserMemoryCandidateCount = len(userMemoryIndices)
 	result.KnowledgeCandidateCount = len(knowledgeIndices)
+	result.LongTermCandidateCount = len(longTermIndices)
 
 	personalCandidates := make([]domainmemory.UserMemory, 0, len(userMemoryIndices))
 	for _, index := range userMemoryIndices {
@@ -511,6 +590,42 @@ func (v *PreparedRecallView) Select(input PreparedRecallSelectInput) PreparedRec
 			Decision:       decision,
 			Representation: PreparedRecallRepresentationStatement,
 		})
+	}
+
+	longTerm := make([]struct {
+		summary    ThreadSummary
+		keyMatches int
+	}, 0, len(longTermIndices))
+	for _, index := range longTermIndices {
+		longTerm = append(longTerm, struct {
+			summary    ThreadSummary
+			keyMatches int
+		}{summary: v.longTermSummaries[index], keyMatches: longTermKeyMatches[index]})
+	}
+	sort.SliceStable(longTerm, func(i, j int) bool {
+		if longTerm[i].keyMatches != longTerm[j].keyMatches {
+			return longTerm[i].keyMatches > longTerm[j].keyMatches
+		}
+		if longTerm[i].summary.Score != longTerm[j].summary.Score {
+			return longTerm[i].summary.Score > longTerm[j].summary.Score
+		}
+		if !longTerm[i].summary.StartTime.Equal(longTerm[j].summary.StartTime) {
+			return longTerm[i].summary.StartTime.After(longTerm[j].summary.StartTime)
+		}
+		return longTerm[i].summary.ThreadID < longTerm[j].summary.ThreadID
+	})
+	longTermLimit := input.LongTermLimit
+	if longTermLimit <= 0 {
+		longTermLimit = PreparedRecallDefaultLongTermLimit
+	}
+	if longTermLimit > PreparedRecallMaxLongTermLimit {
+		longTermLimit = PreparedRecallMaxLongTermLimit
+	}
+	for _, item := range longTerm {
+		if len(result.LongTermMemories) >= longTermLimit {
+			break
+		}
+		result.LongTermMemories = append(result.LongTermMemories, clonePreparedRecallThreadSummary(item.summary))
 	}
 
 	now := input.Now
@@ -567,9 +682,9 @@ func (v *PreparedRecallView) Select(input PreparedRecallSelectInput) PreparedRec
 		})
 	}
 
-	if result.Truncated.Keys || result.Truncated.QueryRunes || result.Truncated.PostingVisits || result.Truncated.UserMemoryCandidates || result.Truncated.KnowledgeCandidates {
+	if result.Truncated.Keys || result.Truncated.QueryRunes || result.Truncated.PostingVisits || result.Truncated.UserMemoryCandidates || result.Truncated.KnowledgeCandidates || result.Truncated.LongTermCandidates {
 		result.MatchStatus = PreparedRecallMatchBudgetLimited
-	} else if len(result.UserMemories) > 0 || len(result.Knowledge) > 0 {
+	} else if len(result.UserMemories) > 0 || len(result.Knowledge) > 0 || len(result.LongTermMemories) > 0 {
 		result.MatchStatus = PreparedRecallMatchMatched
 	}
 	return result
@@ -670,4 +785,33 @@ func clonePreparedRecallCategoryRecord(record CategoryRecallRecord) CategoryReca
 	record.Roles = append([]string(nil), record.Roles...)
 	record.PromptSource = llm.ClonePromptSourceRef(record.PromptSource)
 	return record
+}
+
+func clonePreparedRecallThreadSummary(summary ThreadSummary) ThreadSummary {
+	summary.Keywords = append([]string(nil), summary.Keywords...)
+	summary.Roles = append([]string(nil), summary.Roles...)
+	summary.Embedding = nil
+	summary.Receipt = nil
+	return summary
+}
+
+func preparedRecallLongTermIndexText(summary ThreadSummary) string {
+	labels := summary.Domain + " " + strings.Join(summary.Roles, " ") + " " + strings.Join(summary.Keywords, " ")
+	if summary.ThreadKind == ThreadKindDocument && summary.Domain == ReadingMemoryDomain {
+		labels = "この本の感想を記録 読書の感想 " + labels
+		if index := strings.Index(summary.Summary, "reader reflection="); index >= 0 {
+			labels += " " + truncatePreparedRecallLongTermExcerpt(summary.Summary[index+len("reader reflection="):], 24)
+		}
+	} else {
+		labels += " " + truncatePreparedRecallLongTermExcerpt(summary.Summary, 24)
+	}
+	return labels
+}
+
+func truncatePreparedRecallLongTermExcerpt(value string, maxRunes int) string {
+	runes := []rune(strings.Join(strings.Fields(value), " "))
+	if len(runes) > maxRunes {
+		runes = runes[:maxRunes]
+	}
+	return string(runes)
 }

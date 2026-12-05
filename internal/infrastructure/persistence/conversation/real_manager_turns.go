@@ -196,6 +196,16 @@ func (r *RealConversationManager) validatePersistedConversationSessionOwner(ctx 
 	}
 	session, err := r.redisStore.GetSession(ctx, sessionID)
 	if errors.Is(err, domconv.ErrSessionNotFound) {
+		binding, boundOwnerID, bindingErr := resolveBoundConversationOwner(ctx, sessionID)
+		if bindingErr == nil && binding.ValidateForPublication() == nil &&
+			binding.BindingGeneration() != domconv.BindingGenerationUnavailable &&
+			binding.Audience() == domconv.SessionAudiencePrivate && boundOwnerID == ownerID {
+			// The authenticated ingress binding establishes ownership for a
+			// session whose first turn has not yet persisted its Redis session.
+			// This is a read-only admission; CommitConversationTurn remains the
+			// only route that creates the session record.
+			return nil
+		}
 		return domconv.ErrConversationTurnUnavailable
 	}
 	if err != nil {

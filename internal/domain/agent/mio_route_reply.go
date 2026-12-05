@@ -241,7 +241,7 @@ func (m *MioAgent) ChatWithDraft(ctx context.Context, t conversation.TurnInput, 
 		response = enforceExactSharedRecallAnswer(userMessage, response, draft.recallPack)
 		response = conversation.StripLeadingSpeakerLabels(response, draft.speaker)
 	}
-	m.rememberExpression(response)
+	m.rememberExpression(ctx, t, response)
 	if draft.generation.Content != "" {
 		reportGenerationMetrics(ctx, draft.generation)
 	}

@@ -38,21 +38,22 @@ const (
 
 // NewArchiveSQLiteStore は新しいArchiveSQLiteStoreを生成
 func NewArchiveSQLiteStore(dbPath string) (*ArchiveSQLiteStore, error) {
-	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout%3d5000&_time_format=sqlite")
+	store := &ArchiveSQLiteStore{}
+	var err error
+	store.db, err = sql.Open("sqlite", dbPath+"?_pragma=busy_timeout%3d5000&_time_format=sqlite")
 	if err != nil {
 		return nil, fmt.Errorf("failed to open archive sqlite: %w", err)
 	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-
-	store := &ArchiveSQLiteStore{db: db}
+	store.db.SetMaxOpenConns(1)
+	store.db.SetMaxIdleConns(1)
 
 	// テーブル初期化
 	if err := store.initTables(context.Background()); err != nil {
-		db.Close()
+		_ = store.Close()
 		return nil, fmt.Errorf("failed to initialize tables: %w", err)
 	}
 
+	// The returned store owns db and releases it through ArchiveSQLiteStore.Close.
 	return store, nil
 }
 
@@ -74,6 +75,7 @@ func (d *ArchiveSQLiteStore) initTables(ctx context.Context) error {
 		thread_seq INTEGER NOT NULL CHECK (thread_seq > 0),
 		thread_kind TEXT NOT NULL CHECK (thread_kind IN ('user_conversation', 'agent_discussion', 'idlechat', 'document', 'system')),
 		session_id VARCHAR NOT NULL,
+		owner_id TEXT NOT NULL DEFAULT '',
 		ts_start TIMESTAMP NOT NULL,
 		ts_end TIMESTAMP,
 		domain VARCHAR,
@@ -254,6 +256,9 @@ func (d *ArchiveSQLiteStore) initTables(ctx context.Context) error {
 	if err := d.ensureStorageHostUserMemoryIntegrityColumn(ctx); err != nil {
 		return err
 	}
+	if err := d.ensureThreadSummaryOwnerColumn(ctx); err != nil {
+		return err
+	}
 	if err := d.initL1PromotionArchiveReceiptSchema(ctx); err != nil {
 		return err
 	}
@@ -261,6 +266,47 @@ func (d *ArchiveSQLiteStore) initTables(ctx context.Context) error {
 		return err
 	}
 
+	return nil
+}
+
+func (d *ArchiveSQLiteStore) ensureThreadSummaryOwnerColumn(ctx context.Context) error {
+	rows, err := d.db.QueryContext(ctx, "PRAGMA table_info(session_thread)")
+	if err != nil {
+		return fmt.Errorf("inspect thread summary owner schema: %w", err)
+	}
+	found := false
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("inspect thread summary owner schema: %w", err)
+		}
+		if name == "owner_id" {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("inspect thread summary owner schema: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close thread summary owner schema: %w", err)
+	}
+	if found {
+		_, err = d.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_session_thread_owner_ts ON session_thread(owner_id, ts_start DESC)`)
+		if err != nil {
+			return fmt.Errorf("index owner thread summaries: %w", err)
+		}
+		return nil
+	}
+	if _, err := d.db.ExecContext(ctx, `ALTER TABLE session_thread ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("add thread summary owner column: %w", err)
+	}
+	if _, err := d.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_session_thread_owner_ts ON session_thread(owner_id, ts_start DESC)`); err != nil {
+		return fmt.Errorf("index owner thread summaries: %w", err)
+	}
 	return nil
 }
 

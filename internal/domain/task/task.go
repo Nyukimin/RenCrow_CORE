@@ -407,6 +407,8 @@ type Task struct {
 	Artifacts                []string                              `json:"artifacts,omitempty"`
 	ResearchBinding          *ResearchExecutionBinding             `json:"research_binding,omitempty"`
 	ResearchResult           *ResearchResultProjection             `json:"research_result,omitempty"`
+	ReadingEdition           string                                `json:"reading_edition,omitempty"`
+	ReadingUnit              string                                `json:"reading_unit,omitempty"`
 }
 
 type SharedRoleContext struct {
@@ -482,6 +484,11 @@ func (t *Task) ApplyDefaults(now time.Time) {
 }
 
 func (t Task) Validate() error {
+	if t.ModuleID == BookshelfReadingModule || t.ReadingEdition != "" || t.ReadingUnit != "" {
+		if !t.IsBookshelfReading() || t.Route != RouteGeneral || !t.ReadOnly || t.Assignee == "" {
+			return errors.New("bookshelf task requires an edition, unit and named read-only reader")
+		}
+	}
 	if err := t.TaskID.Validate(); err != nil {
 		return fmt.Errorf("task_id is invalid: %w", err)
 	}

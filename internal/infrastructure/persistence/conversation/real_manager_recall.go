@@ -48,7 +48,7 @@ func (r *RealConversationManager) Recall(ctx context.Context, sessionID string, 
 				messages = dedupeAndOrderConversationRecall(messages)
 			}
 		}
-		return messages, nil
+		return r.appendOwnerLongTermMemory(ctx, query, topK, messages), nil
 	}
 
 	// 1.5. L1 hot store（SQLite: 再起動後の当日会話）
@@ -59,7 +59,7 @@ func (r *RealConversationManager) Recall(ctx context.Context, sessionID string, 
 				return nil, err
 			}
 			if found {
-				return messages, nil
+				return r.appendOwnerLongTermMemory(ctx, query, topK, messages), nil
 			}
 			if !hasTypedTurns {
 				// Legacy L1 rows have no active-thread or pending-follower ledger.
@@ -70,7 +70,7 @@ func (r *RealConversationManager) Recall(ctx context.Context, sessionID string, 
 				} else if len(events) > 0 {
 					messages := l1EventsToMessages(events)
 					if len(messages) > 0 {
-						return messages, nil
+						return r.appendOwnerLongTermMemory(ctx, query, topK, messages), nil
 					}
 				}
 			}
@@ -83,7 +83,7 @@ func (r *RealConversationManager) Recall(ctx context.Context, sessionID string, 
 			} else if len(events) > 0 {
 				messages := l1EventsToMessages(events)
 				if len(messages) > 0 {
-					return messages, nil
+					return r.appendOwnerLongTermMemory(ctx, query, topK, messages), nil
 				}
 			}
 		}
@@ -102,7 +102,7 @@ func (r *RealConversationManager) Recall(ctx context.Context, sessionID string, 
 				)
 				messages = append(messages, msg)
 			}
-			return messages, nil
+			return r.appendOwnerLongTermMemory(ctx, query, topK, messages), nil
 		}
 	}
 
@@ -117,8 +117,25 @@ func (r *RealConversationManager) Recall(ctx context.Context, sessionID string, 
 		return []domconv.Message{}, nil
 	}
 
-	// VectorDB検索をリトライ付きで実行
 	var vdbResults []*domconv.ThreadSummary
+	if ownerID, ownerScoped := readingMemoryOwnerFromScope(ctx); ownerScoped {
+		scope, _ := ctx.Value(conversationTurnOwnerReadScopeKey{}).(conversationTurnOwnerReadScope)
+		if searcher, ok := r.vectordbStore.(interface {
+			SearchSimilarForOwner(context.Context, []float32, string, string, int) ([]*domconv.ThreadSummary, error)
+		}); ok {
+			vdbResults, err = searcher.SearchSimilarForOwner(ctx, embedding, ownerID, scope.sessionID, topK)
+			if err != nil {
+				log.Printf("Recall: owner-scoped VectorDB search failed: owner_recall_unavailable")
+				return []domconv.Message{}, nil
+			}
+		} else {
+			log.Printf("Recall: owner-scoped VectorDB search is unavailable: owner_recall_unavailable")
+			return []domconv.Message{}, nil
+		}
+		return threadSummariesToRecallMessages(ownerScopedThreadSummaries(vdbResults, ownerID, scope.sessionID)), nil
+	}
+
+	// VectorDB検索をリトライ付きで実行
 	err = withRetry(ctx, DefaultRetryConfig, func() error {
 		var searchErr error
 		vdbResults, searchErr = r.vectordbStore.SearchSimilar(ctx, embedding, topK)
@@ -128,19 +145,86 @@ func (r *RealConversationManager) Recall(ctx context.Context, sessionID string, 
 		log.Printf("Recall: VectorDB search failed after retries for query %q: %v", query, err)
 		return []domconv.Message{}, nil
 	}
-	if len(vdbResults) == 0 {
-		return []domconv.Message{}, nil
+	return threadSummariesToRecallMessages(vdbResults), nil
+}
+
+func (r *RealConversationManager) appendOwnerLongTermMemory(ctx context.Context, query string, topK int, messages []domconv.Message) []domconv.Message {
+	ownerID, ownerScoped := readingMemoryOwnerFromScope(ctx)
+	if !ownerScoped || r == nil || r.embedder == nil || r.vectordbStore == nil {
+		return messages
 	}
-	messages := make([]domconv.Message, 0, len(vdbResults))
-	for _, s := range vdbResults {
+	scope, _ := ctx.Value(conversationTurnOwnerReadScopeKey{}).(conversationTurnOwnerReadScope)
+	embedding, err := r.embedder.Embed(ctx, query)
+	if err != nil {
+		log.Printf("Recall: owner-scoped long-term embedding failed: owner_recall_unavailable")
+		return messages
+	}
+	searcher, ok := r.vectordbStore.(interface {
+		SearchSimilarForOwner(context.Context, []float32, string, string, int) ([]*domconv.ThreadSummary, error)
+	})
+	if !ok {
+		log.Printf("Recall: owner-scoped VectorDB search is unavailable: owner_recall_unavailable")
+		return messages
+	}
+	summaries, err := searcher.SearchSimilarForOwner(ctx, embedding, ownerID, scope.sessionID, topK)
+	if err != nil {
+		log.Printf("Recall: owner-scoped VectorDB search failed: owner_recall_unavailable")
+		return messages
+	}
+	return append(messages, threadSummariesToRecallMessages(ownerScopedThreadSummaries(summaries, ownerID, scope.sessionID))...)
+}
+
+func ownerScopedThreadSummaries(summaries []*domconv.ThreadSummary, ownerID, currentSessionID string) []*domconv.ThreadSummary {
+	filtered := make([]*domconv.ThreadSummary, 0, len(summaries))
+	for _, summary := range summaries {
+		if summary == nil {
+			continue
+		}
+		if summary.OwnerID == ownerID || summary.OwnerID == "" && summary.SessionID == currentSessionID {
+			filtered = append(filtered, summary)
+		}
+	}
+	return filtered
+}
+
+func threadSummariesToRecallMessages(summaries []*domconv.ThreadSummary) []domconv.Message {
+	if len(summaries) == 0 {
+		return []domconv.Message{}
+	}
+	messages := make([]domconv.Message, 0, len(summaries))
+	for _, s := range summaries {
+		if s == nil {
+			continue
+		}
+		text := fmt.Sprintf("[LongTermMemory] %s (score: %.2f)", s.Summary, s.Score)
+		meta := map[string]interface{}{"thread_id": s.ThreadID, "score": s.Score, "owner_id": s.OwnerID}
+		if s.ThreadKind == domconv.ThreadKindDocument && s.Domain == domconv.ReadingMemoryDomain {
+			reader := summaryReader(s)
+			text = fmt.Sprintf("[ReadingMemory reader=%s] %s (score: %.2f)", reader, s.Summary, s.Score)
+			meta["reader_agent"] = reader
+		}
 		msg := domconv.NewMessage(
 			domconv.SpeakerSystem,
-			fmt.Sprintf("[LongTermMemory] %s (score: %.2f)", s.Summary, s.Score),
-			map[string]interface{}{"thread_id": s.ThreadID, "score": s.Score},
+			text,
+			meta,
 		)
 		messages = append(messages, msg)
 	}
-	return messages, nil
+	return messages
+}
+
+func summaryReader(summary *domconv.ThreadSummary) string {
+	if summary == nil {
+		return "reader"
+	}
+	for _, role := range summary.Roles {
+		for _, candidate := range domconv.AgentLabelNames() {
+			if role == candidate {
+				return role
+			}
+		}
+	}
+	return "reader"
 }
 
 func recallFromL1ConversationProjections(ctx context.Context, store conversationTurnL1Store, sessionID string) ([]domconv.Message, bool, bool, error) {

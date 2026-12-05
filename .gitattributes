@@ -1,1 +1,3 @@
 *.go text eol=lf
+# Preserve the source edition's Shift_JIS bytes and original line endings.
+internal/application/bookshelf/assets/aozora_43754_17659.html binary

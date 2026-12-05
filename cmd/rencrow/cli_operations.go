@@ -49,6 +49,7 @@ Commands:
   tasks     Manage canonical Tasks and interrupt notifications
   actions   Verify the canonical Action store (actions verify)
   source-registry  List/register L1 source registry entries
+  bookshelf        Show a reader's books, editions and bookmarks
   web-gather  Fetch public web pages into pending L1 staging
   browser-actor  Operate an allowlisted browser session from JSON
   knowledge  Import Knowledge DB seed data

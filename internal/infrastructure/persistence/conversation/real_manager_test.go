@@ -887,6 +887,13 @@ func TestArchiveThreadSummaryUsesStableSourceTimeForReplay(t *testing.T) {
 	mgr := newTestManager(nil, nil)
 	ctx := context.Background()
 	thread := newManagerTestThread("stable-replay", "general")
+	if err := mgr.redisStore.SaveSession(ctx, domconv.NewSessionConversation(thread.SessionID, "owner-a")); err != nil {
+		t.Fatalf("save owner session: %v", err)
+	}
+	mutationOwners := []string{}
+	mgr.WithLongTermMemoryMutationCallback(func(ownerID string) {
+		mutationOwners = append(mutationOwners, ownerID)
+	})
 	fixed := time.Date(2026, 8, 16, 18, 30, 0, 0, time.UTC)
 	thread.StartTime = fixed.Add(-time.Minute)
 	thread.AddMessage(domconv.NewMessage(domconv.SpeakerUser, "stable body", nil))
@@ -903,6 +910,9 @@ func TestArchiveThreadSummaryUsesStableSourceTimeForReplay(t *testing.T) {
 	}
 	if !first.EndTime.Equal(second.EndTime) || !first.Receipt.CreatedAt.Equal(second.Receipt.CreatedAt) {
 		t.Fatalf("replay changed archive identity: first=%#v second=%#v", first.Receipt, second.Receipt)
+	}
+	if len(mutationOwners) != 2 || mutationOwners[0] != "owner-a" || mutationOwners[1] != "owner-a" {
+		t.Fatalf("long-term mutation callbacks=%v, want owner invalidation for save and replay", mutationOwners)
 	}
 }
 

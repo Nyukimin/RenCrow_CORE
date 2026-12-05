@@ -26,6 +26,7 @@ func testThreadSummary(t *testing.T) *conversation.ThreadSummary {
 		ThreadSeq:  2,
 		ThreadKind: modulecore.ThreadKindUserConversation,
 		SessionID:  sessionRaw,
+		OwnerID:    "owner-a",
 		Domain:     "conversation",
 		Summary:    "summary",
 		Keywords:   []string{"keyword"},
@@ -58,12 +59,15 @@ func TestVectorDBStore_SaveThreadSummaryPayloadRoundTripsCanonicalTuple(t *testi
 	if got, ok := point.Payload["thread_kind"].GetKind().(*qdrant.Value_StringValue); !ok || got.StringValue != string(summary.ThreadKind) {
 		t.Fatalf("thread_kind payload = %#v, want %q", point.Payload["thread_kind"], summary.ThreadKind)
 	}
+	if got, ok := point.Payload["owner_id"].GetKind().(*qdrant.Value_StringValue); !ok || got.StringValue != summary.OwnerID {
+		t.Fatalf("owner_id payload = %#v, want %q", point.Payload["owner_id"], summary.OwnerID)
+	}
 
 	decoded, err := pointToThreadSummary(&qdrant.ScoredPoint{Payload: point.Payload})
 	if err != nil {
 		t.Fatalf("pointToThreadSummary() error = %v", err)
 	}
-	if decoded.ThreadID != summary.ThreadID || decoded.ThreadSeq != summary.ThreadSeq || decoded.ThreadKind != summary.ThreadKind {
+	if decoded.ThreadID != summary.ThreadID || decoded.ThreadSeq != summary.ThreadSeq || decoded.ThreadKind != summary.ThreadKind || decoded.OwnerID != summary.OwnerID {
 		t.Fatalf("scored tuple = %s/%d/%s, want %s/%d/%s", decoded.ThreadID, decoded.ThreadSeq, decoded.ThreadKind, summary.ThreadID, summary.ThreadSeq, summary.ThreadKind)
 	}
 
@@ -71,8 +75,49 @@ func TestVectorDBStore_SaveThreadSummaryPayloadRoundTripsCanonicalTuple(t *testi
 	if err != nil {
 		t.Fatalf("retrievedPointToThreadSummary() error = %v", err)
 	}
-	if retrieved.ThreadID != summary.ThreadID || retrieved.ThreadSeq != summary.ThreadSeq || retrieved.ThreadKind != summary.ThreadKind {
+	if retrieved.ThreadID != summary.ThreadID || retrieved.ThreadSeq != summary.ThreadSeq || retrieved.ThreadKind != summary.ThreadKind || retrieved.OwnerID != summary.OwnerID {
 		t.Fatalf("retrieved tuple = %s/%d/%s, want %s/%d/%s", retrieved.ThreadID, retrieved.ThreadSeq, retrieved.ThreadKind, summary.ThreadID, summary.ThreadSeq, summary.ThreadKind)
+	}
+}
+
+func TestThreadSummaryPayloadPreservesReadingRolesAndLegacyReader(t *testing.T) {
+	summary := testThreadSummary(t)
+	summary.ThreadKind = modulecore.ThreadKindDocument
+	summary.Domain = conversation.ReadingMemoryDomain
+	summary.Summary = "reader=mio; title=本; reflection=感想"
+	summary.Roles = []string{"mio"}
+	pointID, err := canonicalThreadSummaryPointID(summary.ThreadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	point, err := threadSummaryPoint(summary, pointID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := pointToThreadSummary(&qdrant.ScoredPoint{Payload: point.Payload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Roles) != 1 || decoded.Roles[0] != "mio" {
+		t.Fatalf("stored reading roles = %v, want [mio]", decoded.Roles)
+	}
+	delete(point.Payload, "roles")
+	legacy, err := pointToThreadSummary(&qdrant.ScoredPoint{Payload: point.Payload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(legacy.Roles) != 1 || legacy.Roles[0] != "mio" {
+		t.Fatalf("legacy reading role = %v, want [mio]", legacy.Roles)
+	}
+	ordinary := &conversation.ThreadSummary{ThreadKind: modulecore.ThreadKindUserConversation, Domain: conversation.ReadingMemoryDomain, Summary: summary.Summary}
+	readThreadSummaryRoles(point.Payload, ordinary)
+	if len(ordinary.Roles) != 0 {
+		t.Fatalf("ordinary conversation acquired legacy reader role: %v", ordinary.Roles)
+	}
+	malformed := &conversation.ThreadSummary{ThreadKind: modulecore.ThreadKindDocument, Domain: conversation.ReadingMemoryDomain, Summary: "untrusted; reader=mio; title=本"}
+	readThreadSummaryRoles(point.Payload, malformed)
+	if len(malformed.Roles) != 0 {
+		t.Fatalf("non-header text acquired a reader role: %v", malformed.Roles)
 	}
 }
 

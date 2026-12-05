@@ -11,6 +11,7 @@ import (
 	domainconversation "github.com/Nyukimin/RenCrow_CORE/internal/domain/conversation"
 	domainmemory "github.com/Nyukimin/RenCrow_CORE/internal/domain/memory"
 	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation/l1sqlite"
+	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
 )
 
 const preparedRecallRuntimeTestOwner = "owner-a"
@@ -23,6 +24,46 @@ type preparedRecallRuntimeFakeSource struct {
 	started  chan int
 	finished chan int
 	read     preparedRecallRuntimeReadFunc
+}
+
+type preparedRecallRuntimeLongTermSource struct {
+	*preparedRecallRuntimeFakeSource
+	muLongTerm sync.Mutex
+	summaries  []*domainconversation.ThreadSummary
+	coverage   string
+	ownerID    string
+	err        error
+	reads      int
+}
+
+func (s *preparedRecallRuntimeLongTermSource) ReadPreparedRecallLongTermSummaries(_ context.Context, ownerID string) ([]*domainconversation.ThreadSummary, string, error) {
+	wantOwner := s.ownerID
+	if wantOwner == "" {
+		wantOwner = preparedRecallRuntimeTestOwner
+	}
+	if ownerID != wantOwner {
+		return nil, "", fmt.Errorf("unexpected long-term source owner %q", ownerID)
+	}
+	s.muLongTerm.Lock()
+	defer s.muLongTerm.Unlock()
+	s.reads++
+	if s.err != nil {
+		return nil, domainconversation.PreparedRecallCoveragePartial, s.err
+	}
+	out := make([]*domainconversation.ThreadSummary, 0, len(s.summaries))
+	for _, summary := range s.summaries {
+		if summary == nil {
+			out = append(out, nil)
+			continue
+		}
+		copy := *summary
+		copy.Roles = append([]string(nil), summary.Roles...)
+		copy.Keywords = append([]string(nil), summary.Keywords...)
+		copy.Embedding = nil
+		copy.Receipt = nil
+		out = append(out, &copy)
+	}
+	return out, s.coverage, nil
 }
 
 func (s *preparedRecallRuntimeFakeSource) ReadPreparedRecallUserMemories(ctx context.Context, ownerID string) ([]domainmemory.UserMemory, string, error) {
@@ -84,6 +125,119 @@ func TestPreparedRecallRuntimeWarmPublishesOwnerBoundUserMemoryOnly(t *testing.T
 	}
 	if got := source.callCount(); got != 1 {
 		t.Fatalf("source reads = %d, want one startup snapshot", got)
+	}
+}
+
+func TestPreparedRecallRuntimeWarmMutationAndRestartIncludeOwnerL2Summaries(t *testing.T) {
+	now := time.Now().UTC()
+	summary := &domainconversation.ThreadSummary{
+		ThreadID: modulecore.NewThreadID(), ThreadSeq: 1, ThreadKind: domainconversation.ThreadKindDocument,
+		SessionID: "reading-session", OwnerID: preparedRecallRuntimeTestOwner, Domain: domainconversation.ReadingMemoryDomain,
+		Summary: "reader=aka; title=The Garden; reader reflection=I wonder who opened the gate.",
+		Roles:   []string{"aka"}, StartTime: now,
+	}
+	source := &preparedRecallRuntimeLongTermSource{
+		preparedRecallRuntimeFakeSource: &preparedRecallRuntimeFakeSource{read: func(context.Context, string, int) ([]domainmemory.UserMemory, string, error) {
+			return nil, domainconversation.PreparedRecallCoverageNone, nil
+		}},
+		summaries: []*domainconversation.ThreadSummary{summary}, coverage: domainconversation.PreparedRecallCoverageFull,
+	}
+	runtime := newPreparedRecallRuntimeForTest(t, source)
+	if err := runtime.Warm(context.Background()); err != nil {
+		t.Fatalf("Warm initial: %v", err)
+	}
+	assertPreparedReadingL2Selected(t, runtime, "この本どうだった？", summary.ThreadID)
+
+	updated := *summary
+	updated.Summary = "reader=aka; title=The Garden; reader reflection=The gardener hid the brass key."
+	source.muLongTerm.Lock()
+	source.summaries = []*domainconversation.ThreadSummary{&updated}
+	source.muLongTerm.Unlock()
+	runtime.HandleLongTermMemoryMutation(preparedRecallRuntimeTestOwner)
+	if _, ok := runtime.CurrentCapability(); ok {
+		t.Fatal("long-term mutation left stale projection capability available")
+	}
+	waitForPreparedRecallRuntimeCapability(t, runtime)
+	assertPreparedReadingL2Selected(t, runtime, "この本どうだった？", updated.ThreadID)
+
+	if err := runtime.Close(); err != nil {
+		t.Fatalf("Close before restart: %v", err)
+	}
+	restarted := newPreparedRecallRuntimeForTest(t, source)
+	if err := restarted.Warm(context.Background()); err != nil {
+		t.Fatalf("Warm after restart: %v", err)
+	}
+	assertPreparedReadingL2Selected(t, restarted, "この本どうだった？", updated.ThreadID)
+}
+
+func TestPreparedRecallRuntimeWarmRejectsUnboundedLongTermSnapshot(t *testing.T) {
+	summary := &domainconversation.ThreadSummary{
+		ThreadID: modulecore.NewThreadID(), ThreadSeq: 1, ThreadKind: domainconversation.ThreadKindDocument,
+		SessionID: "reading-session", OwnerID: preparedRecallRuntimeTestOwner, Domain: domainconversation.ReadingMemoryDomain,
+		Summary: "reader=aka; title=The Garden", Roles: []string{"aka"}, StartTime: time.Now().UTC(),
+	}
+	summaries := make([]*domainconversation.ThreadSummary, domainconversation.PreparedRecallMaxLongTermRecords+1)
+	for i := range summaries {
+		copy := *summary
+		copy.ThreadID = modulecore.NewThreadID()
+		summaries[i] = &copy
+	}
+	source := &preparedRecallRuntimeLongTermSource{
+		preparedRecallRuntimeFakeSource: &preparedRecallRuntimeFakeSource{read: func(context.Context, string, int) ([]domainmemory.UserMemory, string, error) {
+			return nil, domainconversation.PreparedRecallCoverageNone, nil
+		}},
+		summaries: summaries, coverage: domainconversation.PreparedRecallCoveragePartial,
+	}
+	runtime := newPreparedRecallRuntimeForTest(t, source)
+	if err := runtime.Warm(context.Background()); err == nil {
+		t.Fatal("Warm accepted an unbounded owner long-term snapshot")
+	}
+	if _, ok := runtime.CurrentCapability(); ok {
+		t.Fatal("CurrentCapability available after an unbounded owner long-term snapshot")
+	}
+}
+
+func TestPreparedRecallLongTermSourceFailureKeepsUserMemoryProjectionReady(t *testing.T) {
+	source := &preparedRecallRuntimeLongTermSource{
+		preparedRecallRuntimeFakeSource: &preparedRecallRuntimeFakeSource{read: func(context.Context, string, int) ([]domainmemory.UserMemory, string, error) {
+			return []domainmemory.UserMemory{preparedRecallRuntimeMemory("memory-1", "owner-a prefers green tea")}, domainconversation.PreparedRecallCoverageFull, nil
+		}},
+		coverage: domainconversation.PreparedRecallCoveragePartial, err: errors.New("archive temporarily unavailable"),
+	}
+	runtime := newPreparedRecallRuntimeForTest(t, source)
+	if err := runtime.Warm(context.Background()); err != nil {
+		t.Fatalf("Warm should keep UserMemory readiness when L2 is unavailable: %v", err)
+	}
+	capability, ok := runtime.CurrentCapability()
+	if !ok {
+		t.Fatal("UserMemory projection unavailable after optional L2 source failure")
+	}
+	selection := selectPreparedRecallRuntime(t, runtime, capability, "green tea")
+	if selection.Coverage.LongTermMemory != domainconversation.PreparedRecallCoveragePartial || len(selection.UserMemories) != 1 {
+		t.Fatalf("partial L2 source degraded existing UserMemory recall: %+v", selection)
+	}
+}
+
+func assertPreparedReadingL2Selected(t *testing.T, runtime *PreparedRecallRuntime, message string, expectedThreadID modulecore.ThreadID) {
+	t.Helper()
+	capability, ok := runtime.CurrentCapability()
+	if !ok {
+		t.Fatal("prepared recall capability unavailable")
+	}
+	lease, _, err := runtime.projection.Acquire(capability.OwnerID(), capability.UserScope(), capability.SourceVersion())
+	if err != nil {
+		t.Fatalf("Acquire prepared recall projection: %v", err)
+	}
+	defer lease.Release()
+	selection, err := lease.Select(domainconversation.PreparedRecallSelectInput{
+		AuthenticatedOwnerID: capability.OwnerID(), UserScope: capability.UserScope(), ExpectedSourceVersion: capability.SourceVersion(),
+		Message: message, Persona: "mio", Role: "chat", Now: time.Now().UTC(),
+	})
+	if err != nil || selection.PreparationStatus != domainconversation.PreparedRecallPreparationReady || len(selection.LongTermMemories) != 1 {
+		t.Fatalf("Select prepared L2 memory = %#v err=%v", selection, err)
+	}
+	if selection.LongTermMemories[0].ThreadID != expectedThreadID || selection.LongTermMemories[0].Roles[0] != "aka" {
+		t.Fatalf("selected L2 attribution=%+v; want thread %s attributed to aka", selection.LongTermMemories[0], expectedThreadID)
 	}
 }
 

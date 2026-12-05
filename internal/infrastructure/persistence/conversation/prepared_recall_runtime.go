@@ -34,6 +34,13 @@ type PreparedRecallUserMemorySource interface {
 	ReadPreparedRecallUserMemories(context.Context, string) ([]domainmemory.UserMemory, string, error)
 }
 
+// PreparedRecallLongTermSource is an optional owner-bound archive snapshot
+// source. Results are copied into the same immutable RAM projection as L1
+// memories and are never queried on the prepared chat request path.
+type PreparedRecallLongTermSource interface {
+	ReadPreparedRecallLongTermSummaries(context.Context, string) ([]*domainconversation.ThreadSummary, string, error)
+}
+
 // PreparedRecallRuntimeCapability is a copied view of the current projection
 // binding. Its getters do not alter the runtime; source versions are equality
 // tokens and callers must not derive ordering from their contents.
@@ -201,6 +208,19 @@ func (r *PreparedRecallRuntime) HandleUserMemoryMutation(notice l1sqlite.UserMem
 	if r == nil || notice.UserID != r.ownerID {
 		return
 	}
+	r.invalidateAndRebuild()
+}
+
+// HandleLongTermMemoryMutation revokes the prepared snapshot before the
+// archive writer reports success, then coalesces a background owner rebuild.
+func (r *PreparedRecallRuntime) HandleLongTermMemoryMutation(ownerID string) {
+	if r == nil || ownerID != r.ownerID {
+		return
+	}
+	r.invalidateAndRebuild()
+}
+
+func (r *PreparedRecallRuntime) invalidateAndRebuild() {
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
@@ -221,8 +241,6 @@ func (r *PreparedRecallRuntime) HandleUserMemoryMutation(notice l1sqlite.UserMem
 	revokeErr := r.projection.Revoke(r.ownerID, r.scope)
 	r.mu.Unlock()
 	if revokeErr != nil {
-		// The manager was created for this exact owner/scope. Any impossible
-		// mismatch is terminal and must leave the runtime unavailable.
 		r.mu.Lock()
 		r.closed = true
 		r.mu.Unlock()
@@ -416,7 +434,20 @@ func (r *PreparedRecallRuntime) rebuild(ctx context.Context) (published bool, st
 		}
 		return false, false, errors.Join(ErrPreparedRecallRuntimeUnavailable, fmt.Errorf("read owner prepared recall source: %w", err))
 	}
-	retainedBytes, err := preparedRecallRuntimeSnapshotBytes(r.ownerID, r.scope, memories, coverage)
+	longTermSummaries := []*domainconversation.ThreadSummary{}
+	longTermCoverage := domainconversation.PreparedRecallCoverageNone
+	if source, ok := r.source.(PreparedRecallLongTermSource); ok {
+		longTermSummaries, longTermCoverage, err = source.ReadPreparedRecallLongTermSummaries(ctx, r.ownerID)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return false, false, err
+			}
+			log.Printf("[PreparedRecallRuntime] owner long-term snapshot unavailable: source_unavailable")
+			longTermSummaries = nil
+			longTermCoverage = domainconversation.PreparedRecallCoveragePartial
+		}
+	}
+	retainedBytes, err := preparedRecallRuntimeSnapshotBytes(r.ownerID, r.scope, memories, coverage, longTermSummaries, longTermCoverage)
 	if err != nil {
 		return false, false, fmt.Errorf("validate owner prepared recall source: %w", err)
 	}
@@ -429,10 +460,12 @@ func (r *PreparedRecallRuntime) rebuild(ctx context.Context) (published bool, st
 			RetainedBytes:       retainedBytes,
 		},
 		Coverage: domainconversation.PreparedRecallCoverage{
-			UserMemory: coverage,
-			Knowledge:  domainconversation.PreparedRecallCoverageNone,
+			UserMemory:     coverage,
+			Knowledge:      domainconversation.PreparedRecallCoverageNone,
+			LongTermMemory: longTermCoverage,
 		},
-		EligibleUserMemories: memories,
+		EligibleUserMemories:   memories,
+		OwnerLongTermSummaries: longTermSummaries,
 		// Knowledge coverage stays none until its owner has a real, synchronous
 		// invalidation path. No Knowledge body enters this projection.
 		ValidatedCategoryRecords: nil,
@@ -488,8 +521,11 @@ func (r *PreparedRecallRuntime) nextBuildVersion() (uint64, string, error) {
 	return r.revision, "prepared-recall/" + strconv.FormatUint(r.versionSequence, 36), nil
 }
 
-func preparedRecallRuntimeSnapshotBytes(ownerID, scope string, memories []domainmemory.UserMemory, coverage string) (uint64, error) {
+func preparedRecallRuntimeSnapshotBytes(ownerID, scope string, memories []domainmemory.UserMemory, coverage string, summaries []*domainconversation.ThreadSummary, summaryCoverage string) (uint64, error) {
 	if len(memories) > domainconversation.PreparedRecallMaxRecordsPerSource {
+		return 0, domainconversation.ErrPreparedRecallCapacity
+	}
+	if len(summaries) > domainconversation.PreparedRecallMaxRecordsPerSource {
 		return 0, domainconversation.ErrPreparedRecallCapacity
 	}
 	switch coverage {
@@ -500,6 +536,15 @@ func preparedRecallRuntimeSnapshotBytes(ownerID, scope string, memories []domain
 		}
 	default:
 		return 0, fmt.Errorf("invalid user memory coverage %q", coverage)
+	}
+	switch summaryCoverage {
+	case domainconversation.PreparedRecallCoverageFull, domainconversation.PreparedRecallCoveragePartial:
+	case domainconversation.PreparedRecallCoverageNone:
+		if len(summaries) != 0 {
+			return 0, fmt.Errorf("none long-term summary coverage returned records")
+		}
+	default:
+		return 0, fmt.Errorf("invalid long-term summary coverage %q", summaryCoverage)
 	}
 
 	total := uint64(512)
@@ -529,6 +574,27 @@ func preparedRecallRuntimeSnapshotBytes(ownerID, scope string, memories []domain
 		}
 		if total > domainconversation.PreparedRecallMaxAggregateBytes {
 			return 0, domainconversation.ErrPreparedRecallCapacity
+		}
+	}
+	for index, summary := range summaries {
+		if summary == nil || summary.OwnerID != ownerID || summary.ThreadID.Validate() != nil || strings.TrimSpace(summary.Summary) == "" {
+			return 0, fmt.Errorf("long-term summary %d is outside the authenticated owner projection", index)
+		}
+		if len(summary.Summary) > domainconversation.PreparedRecallMaxRecordBytes || len(summary.Domain) > domainconversation.PreparedRecallMaxRecordBytes || len(summary.Roles) > 8 || len(summary.Keywords) > 5 {
+			return 0, domainconversation.ErrPreparedRecallCapacity
+		}
+		if !addPreparedRecallRuntimeBytes(&total, uint64(512+len(summary.SessionID)+len(summary.OwnerID)+len(summary.Domain)+len(summary.Summary))) {
+			return 0, domainconversation.ErrPreparedRecallCapacity
+		}
+		for _, role := range summary.Roles {
+			if !addPreparedRecallRuntimeBytes(&total, uint64(16+len(role))) {
+				return 0, domainconversation.ErrPreparedRecallCapacity
+			}
+		}
+		for _, keyword := range summary.Keywords {
+			if !addPreparedRecallRuntimeBytes(&total, uint64(16+len(keyword))) {
+				return 0, domainconversation.ErrPreparedRecallCapacity
+			}
 		}
 	}
 	return total, nil

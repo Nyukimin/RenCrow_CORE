@@ -84,6 +84,7 @@ type ThreadSummary struct {
 	ThreadSeq  ThreadSeq             `json:"thread_seq"`
 	ThreadKind ThreadKind            `json:"thread_kind"`
 	SessionID  string                `json:"session_id"`
+	OwnerID    string                `json:"owner_id,omitempty"`
 	Domain     string                `json:"domain"`
 	Summary    string                `json:"summary"`
 	Keywords   []string              `json:"keywords"`
