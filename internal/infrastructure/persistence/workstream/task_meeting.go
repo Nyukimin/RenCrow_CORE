@@ -110,7 +110,7 @@ func (s *SQLiteStore) LoadOrCreateMeetingOccurrence(ctx context.Context, access 
 		return MeetingOccurrenceRecord{}, domainmeeting.ErrConflict
 	}
 	if found {
-		if !sameMeetingStoreAccess(stored.Access, access) {
+		if !sameMeetingStoreAccess(stored.Access, access) || stored.Meeting.Topic != initial.Topic {
 			return MeetingOccurrenceRecord{}, domainmeeting.ErrConflict
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM artifact WHERE artifact_id = ?`, reservationID); err != nil {
@@ -259,7 +259,7 @@ func validateMeetingStoreCall(ctx context.Context, access domainmeeting.StoreAcc
 }
 
 func validateMeetingCASProjection(current, next domainmeeting.Meeting) error {
-	if current.Key != next.Key || current.ScheduleRevision != next.ScheduleRevision || !sameCanonicalMeetingTiming(current.Timing, next.Timing) ||
+	if current.Key != next.Key || current.Topic != next.Topic || current.ScheduleRevision != next.ScheduleRevision || !sameCanonicalMeetingTiming(current.Timing, next.Timing) ||
 		!reflect.DeepEqual(current.Participants, next.Participants) || !reflect.DeepEqual(current.WorldActorBindings, next.WorldActorBindings) ||
 		current.RegistrationEvidenceID != next.RegistrationEvidenceID || current.Rooms != next.Rooms ||
 		current.WorldBaseURL != next.WorldBaseURL || current.WorldCredentialEnv != next.WorldCredentialEnv || current.WorldID != next.WorldID ||
@@ -318,8 +318,8 @@ type meetingOccurrenceQueryer interface {
 }
 
 func findMeetingOccurrence(ctx context.Context, queryer meetingOccurrenceQueryer, key domainmeeting.OccurrenceKey, workstreamID string) (meetingOccurrenceEnvelope, []byte, bool, error) {
-	query := `SELECT payload FROM artifact WHERE workstream_id = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.artifact_type') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.schedule_id') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.local_date') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.slot') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.timezone') END = ?`
-	rows, err := queryer.QueryContext(ctx, query, workstreamID, taskMeetingOccurrenceArtifactType, string(key.ScheduleID), key.LocalDate, key.Slot, key.Timezone)
+	query := `SELECT payload FROM artifact WHERE workstream_id = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.artifact_type') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.schedule_id') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.local_date') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.slot') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.timezone') END = ? AND COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.request_id') END, '') = ?`
+	rows, err := queryer.QueryContext(ctx, query, workstreamID, taskMeetingOccurrenceArtifactType, string(key.ScheduleID), key.LocalDate, key.Slot, key.Timezone, key.RequestID)
 	if err != nil {
 		return meetingOccurrenceEnvelope{}, nil, false, err
 	}
@@ -363,9 +363,9 @@ type meetingOccurrenceQueryRower interface {
 }
 
 func meetingOccurrenceExistsOutsideWorkstream(ctx context.Context, queryer meetingOccurrenceQueryRower, key domainmeeting.OccurrenceKey, workstreamID string) (bool, error) {
-	query := `SELECT 1 FROM artifact WHERE COALESCE(workstream_id, '') <> ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.artifact_type') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.schedule_id') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.local_date') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.slot') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.timezone') END = ? LIMIT 1`
+	query := `SELECT 1 FROM artifact WHERE COALESCE(workstream_id, '') <> ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.artifact_type') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.schedule_id') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.local_date') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.slot') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.timezone') END = ? AND COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.request_id') END, '') = ? LIMIT 1`
 	var one int
-	err := queryer.QueryRowContext(ctx, query, workstreamID, taskMeetingOccurrenceArtifactType, string(key.ScheduleID), key.LocalDate, key.Slot, key.Timezone).Scan(&one)
+	err := queryer.QueryRowContext(ctx, query, workstreamID, taskMeetingOccurrenceArtifactType, string(key.ScheduleID), key.LocalDate, key.Slot, key.Timezone, key.RequestID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

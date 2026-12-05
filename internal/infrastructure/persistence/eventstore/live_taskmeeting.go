@@ -1855,7 +1855,7 @@ func containsString(values []string, target string) bool {
 }
 
 func validateTaskMeetingGroupSessionRequest(request TaskMeetingGroupSessionRequest) error {
-	if request.OccurrenceKey == "" || strings.TrimSpace(request.OccurrenceKey) != request.OccurrenceKey || len(request.OccurrenceKey) > 128 {
+	if _, err := domainmeeting.ParseOccurrenceKey(request.OccurrenceKey); err != nil {
 		return errors.New("TaskMeeting occurrence key is invalid")
 	}
 	if request.TaskID.Validate() != nil || request.RunID.Validate() != nil || request.RegistrationEvidenceID.Validate() != nil {
@@ -1942,12 +1942,8 @@ func validateTaskMeetingOpenEvent(ctx context.Context, tx *sql.Tx, receipt TaskM
 func taskMeetingSessionOperationID(key string) string { return "taskmeeting:session:" + key }
 
 func validateTaskMeetingRegistrationBindingTx(ctx context.Context, tx *sql.Tx, occurrenceKey, ownerUserID, coordinatorActorID string, audience []string, revision uint64, evidenceID modulecore.EvidenceID, configSHA256 string) error {
-	parts := strings.Split(occurrenceKey, "|")
-	if len(parts) != 4 || evidenceID.Validate() != nil || revision == 0 || !validTaskMeetingDigest(configSHA256) {
-		return ErrTaskMeetingReceiptBad
-	}
-	key := domainmeeting.OccurrenceKey{ScheduleID: modulecore.ScheduleID(parts[0]), LocalDate: parts[1], Slot: parts[2], Timezone: parts[3]}
-	if key.Validate() != nil {
+	key, err := domainmeeting.ParseOccurrenceKey(occurrenceKey)
+	if err != nil || evidenceID.Validate() != nil || revision == 0 || !validTaskMeetingDigest(configSHA256) {
 		return ErrTaskMeetingReceiptBad
 	}
 	registration, found, err := readTaskMeetingRegistrationReceiptTx(ctx, tx, ownerUserID, domainmeeting.TaskMeetingRegistrationKey, revision)

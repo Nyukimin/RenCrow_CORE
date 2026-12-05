@@ -193,9 +193,15 @@ func taskMeetingBoardMessageKey(owner string, key domainmeeting.OccurrenceKey, i
 }
 
 func renderTaskMeetingBoardMinutes(transcript workstreampersistence.TaskMeetingMinutesTranscript) (string, []string, error) {
+	if (transcript.Topic == "") != (transcript.Proposer == "") || (transcript.Topic == "") != (transcript.OccurrenceKey.RequestID == "") || transcript.Topic != "" && (!domainmeeting.ValidTopic(transcript.Topic) || transcript.Proposer != domainmeeting.TopicProposer) {
+		return "", nil, boardcommunication.ErrInvalidRequest
+	}
 	title := fmt.Sprintf("報告会 %s %s", transcript.OccurrenceKey.LocalDate, transcript.OccurrenceKey.Slot)
 	var body strings.Builder
 	fmt.Fprintf(&body, "%s（%s）\n報告会の結果: %s\n参加予定: %s\n", title, transcript.OccurrenceKey.Timezone, meetingBoardOutcome(transcript.Outcome), strings.Join(transcript.Audience, "、"))
+	if transcript.Topic != "" {
+		fmt.Fprintf(&body, "%sからのお題: %s\n", transcript.Proposer, transcript.Topic)
+	}
 	if transcript.ReasonCode != "" {
 		fmt.Fprintf(&body, "理由: %s\n", transcript.ReasonCode)
 	}
@@ -259,6 +265,9 @@ func renderTaskMeetingBoardMinutes(transcript workstreampersistence.TaskMeetingM
 		}
 	}
 	summary := fmt.Sprintf("%s（%s）\n報告会の結果: %s\n参加予定: %s\n報告: %d/%d人、悩みへの回答: %d件、未報告: %d人\n発言・回答の全文を、このページ内に順番に掲載します。", title, transcript.OccurrenceKey.Timezone, meetingBoardOutcome(transcript.Outcome), roster, len(reported), len(transcript.Audience), len(transcript.Answers), missing)
+	if transcript.Topic != "" {
+		summary = fmt.Sprintf("%s\n%sからのお題: %s", summary, transcript.Proposer, transcript.Topic)
+	}
 	chunks := make([]string, 1, partCount+1)
 	chunks[0] = summary
 	for len(runes) > 0 {

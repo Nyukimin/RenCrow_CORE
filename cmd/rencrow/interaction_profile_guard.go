@@ -28,7 +28,10 @@ var interactionProfilePolicies = map[string]interactionProfilePolicy{
 	"portal-living": {
 		client: "RenCrow_PORTAL",
 		allow: func(method, path string) bool {
-			return method == http.MethodGet && (path == "/viewer/world/home" || path == "/viewer/living/heartbeat" || path == "/viewer/living/meeting")
+			if path == "/viewer/living/meeting" {
+				return method == http.MethodGet || method == http.MethodPost
+			}
+			return method == http.MethodGet && (path == "/viewer/world/home" || path == "/viewer/living/heartbeat")
 		},
 	},
 	"portal-other": {

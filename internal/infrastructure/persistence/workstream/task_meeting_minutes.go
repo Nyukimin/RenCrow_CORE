@@ -52,6 +52,8 @@ type TaskMeetingMinutesTranscript struct {
 	OwnerUserID            string                           `json:"owner_user_id"`
 	CoordinatorActorID     string                           `json:"coordinator_actor_id"`
 	OccurrenceKey          domainmeeting.OccurrenceKey      `json:"occurrence_key"`
+	Topic                  string                           `json:"topic,omitempty"`
+	Proposer               string                           `json:"proposer,omitempty"`
 	TranscriptRequestID    string                           `json:"transcript_request_id"`
 	RegistrationEvidenceID modulecore.EvidenceID            `json:"registration_evidence_id"`
 	ConfigRevision         uint64                           `json:"config_revision"`
@@ -356,7 +358,7 @@ func (s *SQLiteStore) FindTaskMeetingMinutes(ctx context.Context, ownerUserID st
 // ListTaskMeetingOccurrenceSummaries returns a bounded owner-scoped index of
 // persisted occurrences and real minutes references. It never includes bodies
 // or reads across the supplied WorkstreamID.
-func (s *SQLiteStore) ListTaskMeetingOccurrenceSummaries(ctx context.Context, workstreamID modulecore.WorkstreamID, ownerUserID string, scheduleID modulecore.ScheduleID, limit int, authorize TaskMeetingOccurrenceListAuthorizationCheck) (TaskMeetingOccurrenceList, error) {
+func (s *SQLiteStore) ListTaskMeetingOccurrenceSummaries(ctx context.Context, workstreamID modulecore.WorkstreamID, ownerUserID string, scheduleID modulecore.ScheduleID, limit int, includeManual bool, authorize TaskMeetingOccurrenceListAuthorizationCheck) (TaskMeetingOccurrenceList, error) {
 	if s == nil || s.db == nil || ctx == nil || workstreamID.Validate() != nil || ownerUserID == "" || ownerUserID != strings.TrimSpace(ownerUserID) || scheduleID.Validate() != nil || limit < 1 || limit > 50 || authorize == nil {
 		return TaskMeetingOccurrenceList{}, domainworkstream.ErrTaskPlanInvalid
 	}
@@ -371,11 +373,15 @@ func (s *SQLiteStore) ListTaskMeetingOccurrenceSummaries(ctx context.Context, wo
 	if err := requireManagedWorkstream(ctx, tx, string(workstreamID), domainworkstream.TaskPlanDataScopeUser, ownerUserID); err != nil {
 		return TaskMeetingOccurrenceList{}, domainworkstream.ErrTaskPlanForbidden
 	}
+	selection := ` FROM artifact WHERE workstream_id=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.artifact_type') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.access.owner_user_id') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.key.schedule_id') END=?`
+	if !includeManual {
+		selection += ` AND COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.key.request_id') END,'')=''`
+	}
 	var total int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM artifact WHERE workstream_id=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.artifact_type') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.access.owner_user_id') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.key.schedule_id') END=?`, string(workstreamID), taskMeetingOccurrenceArtifactType, ownerUserID, string(scheduleID)).Scan(&total); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*)"+selection, string(workstreamID), taskMeetingOccurrenceArtifactType, ownerUserID, string(scheduleID)).Scan(&total); err != nil {
 		return TaskMeetingOccurrenceList{}, classifyTaskPlanStorageError(err)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT artifact_id,created_at,payload FROM artifact WHERE workstream_id=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.artifact_type') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.access.owner_user_id') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.key.schedule_id') END=? ORDER BY json_extract(payload,'$.payload.meeting.scheduled_at') DESC,artifact_id DESC LIMIT ?`, string(workstreamID), taskMeetingOccurrenceArtifactType, ownerUserID, string(scheduleID), limit+1)
+	rows, err := tx.QueryContext(ctx, "SELECT artifact_id,created_at,payload"+selection+` ORDER BY json_extract(payload,'$.payload.meeting.scheduled_at') DESC,artifact_id DESC LIMIT ?`, string(workstreamID), taskMeetingOccurrenceArtifactType, ownerUserID, string(scheduleID), limit+1)
 	if err != nil {
 		return TaskMeetingOccurrenceList{}, classifyTaskPlanStorageError(err)
 	}
@@ -558,8 +564,9 @@ func findTaskMeetingOccurrenceWorkstream(ctx context.Context, db *sql.DB, ownerU
 		AND CASE WHEN json_valid(a.payload) THEN json_extract(a.payload,'$.payload.key.local_date') END=?
 		AND CASE WHEN json_valid(a.payload) THEN json_extract(a.payload,'$.payload.key.slot') END=?
 		AND CASE WHEN json_valid(a.payload) THEN json_extract(a.payload,'$.payload.key.timezone') END=?
+		AND COALESCE(CASE WHEN json_valid(a.payload) THEN json_extract(a.payload,'$.payload.key.request_id') END,'')=?
 		ORDER BY a.created_at,a.artifact_id LIMIT 2`, domainworkstream.TaskPlanDataScopeUser, ownerUserID, taskMeetingOccurrenceArtifactType,
-		ownerUserID, string(key.ScheduleID), key.LocalDate, key.Slot, key.Timezone)
+		ownerUserID, string(key.ScheduleID), key.LocalDate, key.Slot, key.Timezone, key.RequestID)
 	if err != nil {
 		return "", classifyTaskPlanStorageError(err)
 	}
@@ -592,7 +599,7 @@ func findTaskMeetingOccurrenceWorkstream(ctx context.Context, db *sql.DB, ownerU
 }
 
 func findTaskMeetingMinutesReference(ctx context.Context, db *sql.DB, workstreamID modulecore.WorkstreamID, summary TaskMeetingOccurrenceSummary, meeting domainmeeting.Meeting) (TaskMeetingMinutesReference, bool, error) {
-	rows, err := db.QueryContext(ctx, `SELECT artifact_id,created_at,payload FROM artifact WHERE workstream_id=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.artifact_type') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.schedule_id') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.local_date') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.slot') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.timezone') END=?`, string(workstreamID), taskMeetingMinutesArtifactType, string(summary.Key.ScheduleID), summary.Key.LocalDate, summary.Key.Slot, summary.Key.Timezone)
+	rows, err := db.QueryContext(ctx, `SELECT artifact_id,created_at,payload FROM artifact WHERE workstream_id=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.artifact_type') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.schedule_id') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.local_date') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.slot') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.timezone') END=? AND COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.request_id') END,'')=?`, string(workstreamID), taskMeetingMinutesArtifactType, string(summary.Key.ScheduleID), summary.Key.LocalDate, summary.Key.Slot, summary.Key.Timezone, summary.Key.RequestID)
 	if err != nil {
 		return TaskMeetingMinutesReference{}, false, classifyTaskPlanStorageError(err)
 	}
@@ -689,7 +696,7 @@ type storedTaskMeetingMinutes struct {
 }
 
 func findTaskMeetingMinutesTx(ctx context.Context, tx *sql.Tx, key domainmeeting.OccurrenceKey, workstreamID modulecore.WorkstreamID) (storedTaskMeetingMinutes, bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT artifact_id,created_at,payload FROM artifact WHERE workstream_id=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.artifact_type') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.schedule_id') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.local_date') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.slot') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.timezone') END=? ORDER BY created_at`, workstreamID, taskMeetingMinutesArtifactType, string(key.ScheduleID), key.LocalDate, key.Slot, key.Timezone)
+	rows, err := tx.QueryContext(ctx, `SELECT artifact_id,created_at,payload FROM artifact WHERE workstream_id=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.artifact_type') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.schedule_id') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.local_date') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.slot') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.timezone') END=? AND COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.request_id') END,'')=? ORDER BY created_at`, workstreamID, taskMeetingMinutesArtifactType, string(key.ScheduleID), key.LocalDate, key.Slot, key.Timezone, key.RequestID)
 	if err != nil {
 		return storedTaskMeetingMinutes{}, false, classifyTaskPlanStorageError(err)
 	}
@@ -860,11 +867,14 @@ func projectTaskMeetingMinutes(request TaskMeetingMinutesRequest) (TaskMeetingMi
 		transcriptOutcome = domainmeeting.StatusCompleted
 	}
 	transcript := TaskMeetingMinutesTranscript{WorkstreamID: request.WorkstreamID, OwnerUserID: request.OwnerUserID, CoordinatorActorID: request.CoordinatorActorID,
-		OccurrenceKey: meeting.Key, TranscriptRequestID: meeting.TranscriptRequestID, RegistrationEvidenceID: request.RegistrationEvidenceID, ConfigRevision: meeting.ScheduleRevision, ConfigSHA256: request.ConfigSHA256,
+		OccurrenceKey: meeting.Key, Topic: meeting.Topic, TranscriptRequestID: meeting.TranscriptRequestID, RegistrationEvidenceID: request.RegistrationEvidenceID, ConfigRevision: meeting.ScheduleRevision, ConfigSHA256: request.ConfigSHA256,
 		Audience: append([]string(nil), meeting.Participants...), Guard: meeting.Guard(), ScheduledAt: meeting.ScheduledAt, Outcome: transcriptOutcome,
 		MessageOrder: messageOrder,
 		Reports:      make([]TaskMeetingMinutesReport, 0, len(meeting.Reports)), Answers: make([]TaskMeetingMinutesAnswer, 0, len(meeting.Answers)),
 		Messages: append([]TaskMeetingMinutesMessageProof(nil), request.Messages...)}
+	if transcript.Topic != "" {
+		transcript.Proposer = domainmeeting.TopicProposer
+	}
 	if meeting.PartialEvidence != nil {
 		transcript.ReasonCode = meeting.PartialEvidence.ReasonCode
 		transcript.Unresolved = append([]string(nil), meeting.PartialEvidence.Unresolved...)
@@ -892,6 +902,7 @@ func projectTaskMeetingMinutes(request TaskMeetingMinutesRequest) (TaskMeetingMi
 
 func validateTaskMeetingMinutesTranscript(transcript TaskMeetingMinutesTranscript) error {
 	if transcript.WorkstreamID.Validate() != nil || transcript.OwnerUserID == "" || transcript.CoordinatorActorID == "" || transcript.OccurrenceKey.Validate() != nil || transcript.TranscriptRequestID == "" || transcript.TranscriptRequestID != strings.TrimSpace(transcript.TranscriptRequestID) ||
+		(transcript.Topic == "") != (transcript.Proposer == "") || (transcript.Topic == "") != (transcript.OccurrenceKey.RequestID == "") || transcript.Topic != "" && (!domainmeeting.ValidTopic(transcript.Topic) || transcript.Proposer != domainmeeting.TopicProposer) ||
 		transcript.RegistrationEvidenceID.Validate() != nil || transcript.ConfigRevision == 0 || !validTaskCenterSHA256(transcript.ConfigSHA256) || transcript.Guard.Generation == 0 || transcript.Guard.Epoch == 0 || transcript.Guard.ProgressionRevision == 0 || transcript.ScheduledAt.IsZero() || len(transcript.Audience) != domaintask.TaskMeetingAudienceSize {
 		return domainworkstream.ErrTaskPlanUnavailable
 	}

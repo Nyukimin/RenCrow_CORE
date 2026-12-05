@@ -3,6 +3,7 @@ package taskmeeting
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -41,6 +42,61 @@ func testConfig(revision uint64) ConfigSnapshot {
 
 func testKey(config ConfigSnapshot) OccurrenceKey {
 	return OccurrenceKey{ScheduleID: config.ScheduleID, LocalDate: "2026-11-17", Slot: "08:00", Timezone: TimezoneJST}
+}
+
+func TestOccurrenceKeyStringParseDistinguishesDailyAndManual(t *testing.T) {
+	base := OccurrenceKey{ScheduleID: modulecore.NewScheduleID(), LocalDate: "2026-11-17", Slot: "08:00", Timezone: TimezoneJST}
+	daily := base.String()
+	if strings.Count(daily, "|") != 3 {
+		t.Fatalf("daily key changed shape: %q", daily)
+	}
+	parsedDaily, err := ParseOccurrenceKey(daily)
+	if err != nil || parsedDaily != base {
+		t.Fatalf("parse daily key = %+v, %v; want %+v", parsedDaily, err, base)
+	}
+	dailyJSON, err := json.Marshal(base)
+	if err != nil || strings.Contains(string(dailyJSON), `"request_id"`) {
+		t.Fatalf("daily key JSON must omit request_id: %s err=%v", dailyJSON, err)
+	}
+	first := base
+	first.RequestID = "123e4567-e89b-42d3-a456-426614174000"
+	second := base
+	second.RequestID = "123e4567-e89b-42d3-b456-426614174000"
+	if first.String() == second.String() || strings.Count(first.String(), "|") != 4 {
+		t.Fatalf("manual keys did not get distinct canonical suffixes: %q %q", first.String(), second.String())
+	}
+	for _, key := range []OccurrenceKey{first, second} {
+		parsed, err := ParseOccurrenceKey(key.String())
+		if err != nil || parsed != key {
+			t.Fatalf("parse manual key = %+v, %v; want %+v", parsed, err, key)
+		}
+		manualJSON, err := json.Marshal(key)
+		if err != nil || !strings.Contains(string(manualJSON), `"request_id":"`+key.RequestID+`"`) {
+			t.Fatalf("manual key JSON omitted request_id: %s err=%v", manualJSON, err)
+		}
+	}
+}
+
+func TestOccurrenceKeyRejectsNonCanonicalManualRequestID(t *testing.T) {
+	base := OccurrenceKey{ScheduleID: modulecore.NewScheduleID(), LocalDate: "2026-11-17", Slot: "08:00", Timezone: TimezoneJST}
+	for _, requestID := range []string{
+		"123E4567-E89B-42D3-A456-426614174000",
+		"123e4567-e89b-12d3-a456-426614174000",
+		"123e4567-e89b-72d3-a456-426614174000",
+		"not-a-uuid",
+	} {
+		key := base
+		key.RequestID = requestID
+		if err := key.Validate(); err == nil {
+			t.Errorf("Validate accepted request_id %q", requestID)
+		}
+		if _, err := ParseOccurrenceKey(key.String()); err == nil {
+			t.Errorf("ParseOccurrenceKey accepted request_id %q", requestID)
+		}
+	}
+	if _, err := ParseOccurrenceKey(base.String() + "|"); err == nil {
+		t.Fatal("ParseOccurrenceKey accepted an empty manual request ID")
+	}
 }
 
 var testWorldOwnerProof = modulecore.NewEvidenceID()

@@ -110,7 +110,11 @@ func validateTaskMeetingScheduledOccurrence(schedule domainscheduler.Schedule, o
 	if schedule.ScheduleID == "" || schedule.Target != taskMeetingScheduledTarget || schedule.Timing == nil || occurrence.ScheduledAt.IsZero() || occurrence.OccurrenceKey == "" {
 		return errTaskMeetingRequiresScheduledOccurrence
 	}
-	if err := domainmeeting.ValidateDailyMeetingTiming(occurrence.Timing); err != nil {
+	if manual := schedule.TaskMeetingManual; manual != nil {
+		if err := manual.Validate(schedule); err != nil {
+			return err
+		}
+	} else if err := domainmeeting.ValidateDailyMeetingTiming(occurrence.Timing); err != nil {
 		return fmt.Errorf("task meeting requires the configured daily timing: %w", err)
 	}
 	if !sameTaskMeetingTiming(*schedule.Timing, occurrence.Timing) {
@@ -229,7 +233,8 @@ func ensureTaskMeetingSchedule(
 				copySchedule := schedule
 				owned = &copySchedule
 			}
-			if isTaskMeetingSchedule(schedule) && schedule.ScheduleID != ownerScheduleID {
+			if isTaskMeetingSchedule(schedule) && schedule.ScheduleID != ownerScheduleID &&
+				(schedule.TaskMeetingManual == nil || schedule.TaskMeetingManual.OwnerScheduleID != ownerScheduleID || schedule.TaskMeetingManual.Validate(schedule) != nil) {
 				return "", errors.New("an unregistered task meeting schedule target is present")
 			}
 		}
@@ -388,10 +393,12 @@ func cloneRuntimeTaskTiming(timing *modulecore.TaskTiming) *modulecore.TaskTimin
 	return &copyTiming
 }
 
-func startSharedSchedulerLoop(ctx context.Context, service *schedulerapp.Service, scheduleIDs []modulecore.ScheduleID) (context.CancelFunc, <-chan struct{}) {
+type schedulerScheduleIDProvider func(context.Context) ([]modulecore.ScheduleID, error)
+
+func startSharedSchedulerLoop(ctx context.Context, service *schedulerapp.Service, scheduleIDs []modulecore.ScheduleID, providers ...schedulerScheduleIDProvider) (context.CancelFunc, <-chan struct{}) {
 	runtimeCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
-	if service == nil || len(scheduleIDs) == 0 {
+	if service == nil || len(scheduleIDs) == 0 && len(providers) == 0 {
 		cancel()
 		close(done)
 		return func() {}, done
@@ -402,12 +409,32 @@ func startSharedSchedulerLoop(ctx context.Context, service *schedulerapp.Service
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 		inflight := make(map[modulecore.ScheduleID]bool, len(ids))
-		completed := make(chan modulecore.ScheduleID, len(ids))
+		completed := make(chan modulecore.ScheduleID, len(ids)+32)
 		launchOwnedSchedules := func() {
 			if runtimeCtx.Err() != nil {
 				return
 			}
-			for _, scheduleID := range ids {
+			candidates := append([]modulecore.ScheduleID(nil), ids...)
+			for _, provider := range providers {
+				if provider == nil {
+					continue
+				}
+				provided, err := provider(runtimeCtx)
+				if err != nil {
+					log.Printf("[Scheduler] dynamic owner schedule discovery unavailable")
+					continue
+				}
+				candidates = append(candidates, provided...)
+			}
+			seen := make(map[modulecore.ScheduleID]struct{}, len(candidates))
+			for _, scheduleID := range candidates {
+				if scheduleID == "" {
+					continue
+				}
+				if _, duplicate := seen[scheduleID]; duplicate {
+					continue
+				}
+				seen[scheduleID] = struct{}{}
 				if inflight[scheduleID] {
 					continue
 				}
@@ -536,7 +563,10 @@ func sameOptionalTaskMeetingInt64(left, right *int64) bool {
 func unregisteredTaskMeetingScheduleIDs(ctx context.Context, store viewer.SchedulerStore, ownerScheduleID modulecore.ScheduleID) ([]string, error) {
 	if filtered, ok := store.(taskMeetingFilteredScheduleReader); ok {
 		_, excludedIDs, err := filtered.ListSchedulesFiltered(ctx, 1, func(schedule domainscheduler.Schedule) bool {
-			return !isTaskMeetingSchedule(schedule)
+			if !isTaskMeetingSchedule(schedule) || schedule.ScheduleID == ownerScheduleID {
+				return true
+			}
+			return schedule.TaskMeetingManual != nil && schedule.TaskMeetingManual.OwnerScheduleID == ownerScheduleID && schedule.TaskMeetingManual.Validate(schedule) == nil
 		})
 		if err != nil {
 			return nil, err
@@ -559,7 +589,8 @@ func unregisteredTaskMeetingScheduleIDs(ctx context.Context, store viewer.Schedu
 	}
 	rogue := make([]string, 0)
 	for _, schedule := range schedules {
-		if isTaskMeetingSchedule(schedule) && schedule.ScheduleID != ownerScheduleID {
+		if isTaskMeetingSchedule(schedule) && schedule.ScheduleID != ownerScheduleID &&
+			(schedule.TaskMeetingManual == nil || schedule.TaskMeetingManual.OwnerScheduleID != ownerScheduleID || schedule.TaskMeetingManual.Validate(schedule) != nil) {
 			rogue = append(rogue, string(schedule.ScheduleID))
 		}
 	}

@@ -1155,7 +1155,7 @@ func (e *runtimeTaskMeetingOccurrenceExecutor) taskMeetingPrepareIntent(snapshot
 	}
 	return domainagent.TaskMeetingPrepareIntent{
 		OccurrenceKey: meeting.Key.String(), Purpose: purpose, CoordinatorActorID: snapshot.Declaration.CoordinatorActorID,
-		ActorID: actorID, RequestID: modulecore.RequestID(turn.GenerationRequestID), SeedSHA256: seedSHA, Scope: scope,
+		ActorID: actorID, Topic: meeting.Topic, RequestID: modulecore.RequestID(turn.GenerationRequestID), SeedSHA256: seedSHA, Scope: scope,
 		ConfigRevision: snapshot.Declaration.Revision, ConfigSHA256: snapshot.Registration.ConfigSHA256,
 		RegistrationEvidenceID: snapshot.Registration.RegistrationEvidenceID, Audience: append([]string(nil), snapshot.Declaration.Audience...),
 		RootTaskID: rootProof.TaskID, RootRunID: rootProof.RunID, RecipientTaskID: contextTask.TaskID,
@@ -1164,10 +1164,16 @@ func (e *runtimeTaskMeetingOccurrenceExecutor) taskMeetingPrepareIntent(snapshot
 }
 
 func (e *runtimeTaskMeetingOccurrenceExecutor) taskMeetingGenerationRequest(snapshot runtimeTaskMeetingOccurrenceSnapshot, meeting domainmeeting.Meeting, actorID string, purpose domaintask.TaskMeetingPurpose, requestID modulecore.RequestID, frozenInput []byte, intent domainagent.TaskMeetingGenerationIntent, contextTask domaintask.Task, contextRun domaintask.Run, shared domaintask.SharedRoleContext) (domaintask.TaskMeetingInvocationRequest, error) {
-	timing, err := taskMeetingOccurrenceTaskTiming(snapshot.Declaration.Timing, meeting.ScheduledAt)
+	expected, err := taskMeetingOccurrenceTaskTiming(snapshot.Declaration.Timing, meeting.ScheduledAt)
 	if err != nil {
 		return domaintask.TaskMeetingInvocationRequest{}, err
 	}
+	parent := contextTask.TaskMeetingInvocation
+	if parent == nil || !sameTaskMeetingTiming(parent.Timing, expected) {
+		return domaintask.TaskMeetingInvocationRequest{}, domaintask.ErrTaskMeetingConflict
+	}
+	// Keep the exact offset encoding frozen by the scheduler on the native parent.
+	timing := parent.Timing
 	return domaintask.TaskMeetingInvocationRequest{
 		OccurrenceKey: meeting.Key.String(), Purpose: purpose, CoordinatorActorID: snapshot.Declaration.CoordinatorActorID, ActorID: actorID,
 		ConfiguredOwnerUserID: snapshot.Declaration.OwnerUserID, ConfigRevision: snapshot.Declaration.Revision,
@@ -1248,6 +1254,10 @@ func buildRuntimeTaskMeetingOutput(meeting domainmeeting.Meeting, task domaintas
 		if bodyErr != nil {
 			return runtimeTaskMeetingOutput{}, bodyErr
 		}
+		publishedBody = runtimeTaskMeetingOpeningTopic(meeting, task, publishedBody)
+		if !validTaskMeetingPublishedBody(publishedBody) {
+			return runtimeTaskMeetingOutput{}, domaintask.ErrTaskMeetingConflict
+		}
 		evidence.Body = publishedBody
 		concerns := make([]domainmeeting.Concern, 0, len(generated.Concerns))
 		for _, concern := range generated.Concerns {
@@ -1288,6 +1298,14 @@ func buildRuntimeTaskMeetingOutput(meeting domainmeeting.Meeting, task domaintas
 	// prove the exact same generated body.
 	output.Evidence = evidence
 	return output, nil
+}
+
+func runtimeTaskMeetingOpeningTopic(meeting domainmeeting.Meeting, task domaintask.Task, body string) string {
+	if meeting.Topic == "" || meeting.CurrentTurn == nil || meeting.CurrentTurn.Kind != domainmeeting.TurnReport ||
+		task.TaskMeetingInvocation == nil || task.Assignee != task.TaskMeetingInvocation.CoordinatorActorID {
+		return body
+	}
+	return fmt.Sprintf("%sからのお題: %s\n%s", domainmeeting.TopicProposer, meeting.Topic, body)
 }
 
 func runtimeTaskMeetingReportBody(generated *domainagent.TaskMeetingGeneratedReport) (string, error) {

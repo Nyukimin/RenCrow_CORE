@@ -23,7 +23,7 @@ func TestRuntimeLivingMeetingViewRequiresPortalLivingLoopbackRead(t *testing.T) 
 		{name: "wrong client is rejected", method: http.MethodGet, path: runtimeLivingMeetingViewPath, client: "RenCrow_CMD", profile: "portal-living", remote: "127.0.0.1:18790", want: http.StatusNotFound},
 		{name: "wrong profile is rejected", method: http.MethodGet, path: runtimeLivingMeetingViewPath, client: "RenCrow_PORTAL", profile: "portal-board", remote: "127.0.0.1:18790", want: http.StatusNotFound},
 		{name: "non-loopback caller is rejected", method: http.MethodGet, path: runtimeLivingMeetingViewPath, client: "RenCrow_PORTAL", profile: "portal-living", remote: "192.0.2.1:18790", want: http.StatusNotFound},
-		{name: "method is read-only", method: http.MethodPost, path: runtimeLivingMeetingViewPath, client: "RenCrow_PORTAL", profile: "portal-living", remote: "127.0.0.1:18790", want: http.StatusMethodNotAllowed},
+		{name: "unsupported method is rejected", method: http.MethodPut, path: runtimeLivingMeetingViewPath, client: "RenCrow_PORTAL", profile: "portal-living", remote: "127.0.0.1:18790", want: http.StatusMethodNotAllowed},
 		{name: "query is rejected", method: http.MethodGet, path: runtimeLivingMeetingViewPath + "?actor=mio", client: "RenCrow_PORTAL", profile: "portal-living", remote: "127.0.0.1:18790", want: http.StatusBadRequest},
 		{name: "accepted identity reaches availability check", method: http.MethodGet, path: runtimeLivingMeetingViewPath, client: "RenCrow_PORTAL", profile: "portal-living", remote: "127.0.0.1:18790", want: http.StatusServiceUnavailable},
 	}

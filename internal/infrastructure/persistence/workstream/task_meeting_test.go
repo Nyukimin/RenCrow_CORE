@@ -337,3 +337,71 @@ func meetingStoreContext(t *testing.T, access domainmeeting.StoreAccess) context
 	}
 	return tool.WithToolExecutionScope(context.Background(), scope)
 }
+
+func TestManualMeetingOccurrencesWithSameMinutePersistByRequestID(t *testing.T) {
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "manual-meetings.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx, access, config, dailyKey, dailyInitial := meetingStoreFixture(t)
+	daily, err := store.LoadOrCreateMeetingOccurrence(ctx, access, dailyKey, dailyInitial)
+	if err != nil || !daily.Created || daily.Meeting.Key.RequestID != "" {
+		t.Fatalf("create legacy daily occurrence = %+v, %v", daily, err)
+	}
+	config.Topic = "manual topic"
+	manualKeys := []domainmeeting.OccurrenceKey{
+		{ScheduleID: dailyKey.ScheduleID, LocalDate: dailyKey.LocalDate, Slot: "09:35", Timezone: dailyKey.Timezone, RequestID: "123e4567-e89b-42d3-a456-426614174000"},
+		{ScheduleID: dailyKey.ScheduleID, LocalDate: dailyKey.LocalDate, Slot: "09:35", Timezone: dailyKey.Timezone, RequestID: "123e4567-e89b-42d3-b456-426614174000"},
+	}
+	meetings := make([]domainmeeting.Meeting, len(manualKeys))
+	for i, key := range manualKeys {
+		meeting, err := domainmeeting.NewOccurrence(config, key)
+		if err != nil {
+			t.Fatalf("NewOccurrence(%s): %v", key.String(), err)
+		}
+		meetings[i] = meeting
+		created, err := store.LoadOrCreateMeetingOccurrence(ctx, access, key, meeting)
+		if err != nil || !created.Created || created.Meeting.Key != key || created.Meeting.Topic != config.Topic {
+			t.Fatalf("create manual occurrence %d = %+v, %v", i, created, err)
+		}
+	}
+	for i, key := range manualKeys {
+		stored, found, err := store.FindMeetingOccurrence(ctx, access, key)
+		if err != nil || !found || stored.Key != key || stored.Topic != config.Topic {
+			t.Fatalf("find manual occurrence %d = %+v found=%t err=%v", i, stored, found, err)
+		}
+		replay, err := store.LoadOrCreateMeetingOccurrence(ctx, access, key, meetings[i])
+		if err != nil || replay.Created || replay.Meeting.Key != key {
+			t.Fatalf("replay manual occurrence %d = %+v, %v", i, replay, err)
+		}
+	}
+	if manualKeys[0].String() == manualKeys[1].String() {
+		t.Fatal("same-minute manual requests share an occurrence key")
+	}
+	legacyDaily, found, err := store.FindMeetingOccurrence(ctx, access, dailyKey)
+	if err != nil || !found || legacyDaily.Key != dailyKey {
+		t.Fatalf("legacy daily lookup = %+v found=%t err=%v", legacyDaily, found, err)
+	}
+	changedConfig := config
+	changedConfig.Topic = "different topic"
+	changed, err := domainmeeting.NewOccurrence(changedConfig, manualKeys[0])
+	if err != nil {
+		t.Fatalf("NewOccurrence(changed topic): %v", err)
+	}
+	if _, err := store.LoadOrCreateMeetingOccurrence(ctx, access, manualKeys[0], changed); !errors.Is(err, domainmeeting.ErrConflict) {
+		t.Fatalf("same request ID with changed topic error = %v, want ErrConflict", err)
+	}
+	current, err := store.LoadOrCreateMeetingOccurrence(ctx, access, manualKeys[0], meetings[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := current.Meeting.BeginGathering(current.Meeting.Guard(), current.Meeting.ScheduledAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Topic = "changed topic"
+	if _, err := store.SaveMeetingOccurrence(ctx, access, manualKeys[0], current.Meeting.Guard(), current.PayloadHash, next); !errors.Is(err, domainmeeting.ErrConflict) {
+		t.Fatalf("topic mutation on save error = %v, want ErrConflict", err)
+	}
+}

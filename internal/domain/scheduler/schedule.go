@@ -20,6 +20,11 @@ func ValidateSchedule(schedule Schedule) error {
 	if strings.TrimSpace(schedule.Name) == "" {
 		return errors.New("name is required")
 	}
+	if schedule.TaskMeetingManual != nil {
+		if err := schedule.TaskMeetingManual.Validate(schedule); err != nil {
+			return err
+		}
+	}
 	if schedule.Timing != nil {
 		if err := schedule.Timing.Validate(); err != nil {
 			return fmt.Errorf("timing: %w", err)
@@ -32,6 +37,10 @@ func ValidateSchedule(schedule Schedule) error {
 		}
 		if _, err := NextRunAfterSchedule(schedule, time.Now().UTC().Add(-time.Second)); err != nil {
 			return err
+		}
+	} else if schedule.TaskMeetingManual != nil {
+		if schedule.Schedule != "" {
+			return errors.New("manual meeting must use only its typed one-shot timing")
 		}
 	} else {
 		if strings.TrimSpace(schedule.Schedule) == "" {

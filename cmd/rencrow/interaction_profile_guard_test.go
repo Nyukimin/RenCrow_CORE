@@ -44,6 +44,14 @@ func TestInteractionProfileGuardEnforcesKnownClientCapabilities(t *testing.T) {
 			want:    http.StatusNoContent,
 		},
 		{
+			name:    "portal living can submit a meeting topic",
+			client:  "RenCrow_PORTAL",
+			profile: "portal-living",
+			method:  http.MethodPost,
+			path:    "/viewer/living/meeting",
+			want:    http.StatusNoContent,
+		},
+		{
 			name:    "portal living cannot write the heartbeat",
 			client:  "RenCrow_PORTAL",
 			profile: "portal-living",

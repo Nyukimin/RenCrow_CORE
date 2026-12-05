@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 
 	domaintask "github.com/Nyukimin/RenCrow_CORE/internal/domain/task"
+	domainmeeting "github.com/Nyukimin/RenCrow_CORE/internal/domain/taskmeeting"
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
 )
 
@@ -24,7 +25,7 @@ func (s *SQLiteStore) FindTaskMeetingGroupSessionForRoot(
 	if err := s.ensureOpen(); err != nil {
 		return TaskMeetingGroupSessionReceipt{}, false, err
 	}
-	if ctx == nil || reader == nil || authorize == nil || occurrenceKey == "" || taskID.Validate() != nil || runID.Validate() != nil {
+	if _, err := domainmeeting.ParseOccurrenceKey(occurrenceKey); err != nil || ctx == nil || reader == nil || authorize == nil || taskID.Validate() != nil || runID.Validate() != nil {
 		return TaskMeetingGroupSessionReceipt{}, false, ErrTaskMeetingUnavailable
 	}
 	task, run, _, err := reader.GetTaskMeetingInvocationState(ctx, taskID, runID, authorize)
