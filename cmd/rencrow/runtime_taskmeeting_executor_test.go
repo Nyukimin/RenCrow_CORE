@@ -82,7 +82,7 @@ func TestRuntimeTaskMeetingOccurrenceRunsEightActorsThroughNativeOwners(t *testi
 }
 
 func TestRuntimeLivingManualTopicMeetingRunsEightActorsThroughNativeOwners(t *testing.T) {
-	runNativeMeetingFixture(t, "次の読書会で取り上げたい本")
+	runNativeMeetingFixture(t, "れんさんのすきなところをみんなで話し合う")
 }
 
 func runNativeMeetingFixture(t *testing.T, topic string) {
