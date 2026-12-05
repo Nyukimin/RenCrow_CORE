@@ -245,7 +245,12 @@ func (s *Service) runOccurrence(ctx context.Context, schedule domainscheduler.Sc
 	}
 	log.CompletedAt = s.now().UTC()
 	schedule.LastRunAt = log.StartedAt
-	if log.Status == "deferred" && deferredRetryAfter > 0 {
+	if log.Status != "deferred" && schedule.TaskMeetingManual != nil {
+		schedule.Enabled = false
+		schedule.DisabledAt = log.CompletedAt
+		schedule.DisabledBy = "scheduler"
+		schedule.PendingOccurrenceAt = nil
+	} else if log.Status == "deferred" && deferredRetryAfter > 0 {
 		if isDue && schedule.PendingOccurrenceAt == nil {
 			pending := scheduled
 			schedule.PendingOccurrenceAt = &pending
@@ -342,6 +347,18 @@ func (s *Service) findSchedule(ctx context.Context, scheduleID string) (domainsc
 	scheduleID = strings.TrimSpace(scheduleID)
 	if scheduleID == "" {
 		return domainscheduler.Schedule{}, fmt.Errorf("schedule_id is required")
+	}
+	if exact, ok := s.store.(interface {
+		FindScheduleByID(context.Context, string) (domainscheduler.Schedule, bool, error)
+	}); ok {
+		schedule, found, err := exact.FindScheduleByID(ctx, scheduleID)
+		if err != nil {
+			return domainscheduler.Schedule{}, err
+		}
+		if found {
+			return schedule, nil
+		}
+		return domainscheduler.Schedule{}, fmt.Errorf("scheduler schedule not found: %s", scheduleID)
 	}
 	schedules, err := s.store.ListSchedules(ctx, 1000)
 	if err != nil {

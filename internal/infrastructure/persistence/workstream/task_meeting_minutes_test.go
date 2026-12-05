@@ -165,7 +165,7 @@ func TestTaskMeetingMissedMinutesPersistReadbackAndReplayUseRealArtifact(t *test
 	}); err != nil {
 		t.Fatalf("authorized exact artifact read: %v", err)
 	}
-	if _, err := store.ListTaskMeetingOccurrenceSummaries(ctx, reference.WorkstreamID, access.OwnerUserID, key.ScheduleID, 10,
+	if _, err := store.ListTaskMeetingOccurrenceSummaries(ctx, reference.WorkstreamID, access.OwnerUserID, key.ScheduleID, 10, false,
 		func(context.Context, modulecore.WorkstreamID, string, modulecore.ScheduleID, *TaskMeetingOccurrenceSummary) error {
 			return nil
 		}); !errors.Is(err, domainworkstream.ErrTaskPlanUnavailable) {
@@ -207,7 +207,7 @@ func TestTaskMeetingMissedMinutesPersistReadbackAndReplayUseRealArtifact(t *test
 	}); !errors.Is(err, domainworkstream.ErrTaskPlanForbidden) || deniedCalls != 1 {
 		t.Fatalf("terminal authorization must reject before private body lookup: calls=%d err=%v", deniedCalls, err)
 	}
-	list, err := store.ListTaskMeetingOccurrenceSummaries(ctx, reference.WorkstreamID, access.OwnerUserID, key.ScheduleID, 10,
+	list, err := store.ListTaskMeetingOccurrenceSummaries(ctx, reference.WorkstreamID, access.OwnerUserID, key.ScheduleID, 10, false,
 		func(context.Context, modulecore.WorkstreamID, string, modulecore.ScheduleID, *TaskMeetingOccurrenceSummary) error {
 			return nil
 		})
@@ -435,12 +435,22 @@ func TestListTaskMeetingOccurrenceSummariesIsBoundedAndOwnerScoped(t *testing.T)
 	if _, err := store.LoadOrCreateMeetingOccurrence(ctx, access, secondKey, secondMeeting); err != nil {
 		t.Fatal(err)
 	}
+	manualKey := secondKey
+	manualKey.RequestID = "cf700a7b-7f37-4341-8ff0-c15e0c5ea9c7"
+	config.Topic = "午後に確認すること"
+	manual, err := domainmeeting.NewOccurrence(config, manualKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.LoadOrCreateMeetingOccurrence(ctx, access, manualKey, manual); err != nil {
+		t.Fatal(err)
+	}
 	var workstreamID modulecore.WorkstreamID
 	if err := store.db.QueryRowContext(ctx, `SELECT workstream_id FROM artifact WHERE json_extract(payload,'$.artifact_type')=? LIMIT 1`, taskMeetingOccurrenceArtifactType).Scan(&workstreamID); err != nil {
 		t.Fatal(err)
 	}
 	var authCalls int
-	list, err := store.ListTaskMeetingOccurrenceSummaries(ctx, workstreamID, access.OwnerUserID, config.ScheduleID, 1, func(_ context.Context, gotWorkstream modulecore.WorkstreamID, owner string, schedule modulecore.ScheduleID, summary *TaskMeetingOccurrenceSummary) error {
+	list, err := store.ListTaskMeetingOccurrenceSummaries(ctx, workstreamID, access.OwnerUserID, config.ScheduleID, 1, false, func(_ context.Context, gotWorkstream modulecore.WorkstreamID, owner string, schedule modulecore.ScheduleID, summary *TaskMeetingOccurrenceSummary) error {
 		if gotWorkstream != workstreamID || owner != access.OwnerUserID || schedule != config.ScheduleID {
 			t.Fatalf("authorization scope = %q/%q/%q", gotWorkstream, owner, schedule)
 		}
@@ -460,6 +470,12 @@ func TestListTaskMeetingOccurrenceSummariesIsBoundedAndOwnerScoped(t *testing.T)
 	}
 	if list.Occurrences[0].TaskRef != nil || list.Occurrences[0].RunRef != nil || list.Occurrences[0].Minutes != nil {
 		t.Fatalf("summary invented native execution or minutes references: %#v", list.Occurrences[0])
+	}
+	all, err := store.ListTaskMeetingOccurrenceSummaries(ctx, workstreamID, access.OwnerUserID, config.ScheduleID, 3, true, func(context.Context, modulecore.WorkstreamID, string, modulecore.ScheduleID, *TaskMeetingOccurrenceSummary) error {
+		return nil
+	})
+	if err != nil || all.TotalCount != 3 || len(all.Occurrences) != 3 || all.HasMore {
+		t.Fatalf("LIVING meeting history must include the manual occurrence: %+v, err=%v", all, err)
 	}
 }
 

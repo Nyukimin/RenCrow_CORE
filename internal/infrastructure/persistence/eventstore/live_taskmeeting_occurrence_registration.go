@@ -130,8 +130,10 @@ func (s *SQLiteStore) pinTaskMeetingOccurrenceRegistrationInline(ctx context.Con
 		registration.RegistrationKey != domainmeeting.TaskMeetingRegistrationKey || registration.ScheduleID != occurrence.ScheduleID {
 		return TaskMeetingOccurrenceRegistrationReceipt{}, ErrTaskMeetingConflict
 	}
-	if declaration.Timing.Recurrence == nil || !containsString(declaration.Timing.Recurrence.Times, occurrence.Slot) {
-		return TaskMeetingOccurrenceRegistrationReceipt{}, ErrTaskMeetingConflict
+	if occurrence.RequestID == "" {
+		if declaration.Timing.Recurrence == nil || !containsString(declaration.Timing.Recurrence.Times, occurrence.Slot) {
+			return TaskMeetingOccurrenceRegistrationReceipt{}, ErrTaskMeetingConflict
+		}
 	}
 	inputHash, err := hashJSON(struct {
 		OccurrenceKey          string                `json:"occurrence_key"`

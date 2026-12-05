@@ -46,12 +46,12 @@ type OpenResult struct {
 	Unavailable []string
 }
 
-// OccurrenceKeyFromScheduled derives the meeting owner's stable schedule/date/
-// slot/timezone identity from the scheduler's immutable due occurrence.
+// OccurrenceKeyFromScheduled maps a scheduler delivery to its registered meeting
+// owner. Each manual request has a separate dispatch row and occurrence identity.
 func OccurrenceKeyFromScheduled(schedule domainscheduler.Schedule, due domainscheduler.ScheduledOccurrence) (domainmeeting.OccurrenceKey, error) {
 	if schedule.ScheduleID == "" || due.ScheduledAt.IsZero() || due.OccurrenceKey == "" || due.Timing.Timezone != domainmeeting.TimezoneJST ||
-		due.Timing.Recurrence == nil || due.Timing.Recurrence.Frequency != modulecore.TaskRecurrenceDaily {
-		return domainmeeting.OccurrenceKey{}, fmt.Errorf("%w: a typed daily JST scheduler occurrence is required", ErrUnavailable)
+		due.Timing.Recurrence == nil {
+		return domainmeeting.OccurrenceKey{}, fmt.Errorf("%w: a typed JST scheduler occurrence is required", ErrUnavailable)
 	}
 	location, err := time.LoadLocation(domainmeeting.TimezoneJST)
 	if err != nil {
@@ -63,6 +63,17 @@ func OccurrenceKeyFromScheduled(schedule domainscheduler.Schedule, due domainsch
 		LocalDate:  local.Format("2006-01-02"),
 		Slot:       local.Format("15:04"),
 		Timezone:   domainmeeting.TimezoneJST,
+	}
+	if manual := schedule.TaskMeetingManual; manual != nil {
+		if due.Timing.Recurrence.Frequency != modulecore.TaskRecurrenceNone ||
+			due.Timing.ScheduledStartAt == nil || !due.Timing.ScheduledStartAt.Equal(due.ScheduledAt) ||
+			schedule.Timing == nil || !sameTiming(*schedule.Timing, due.Timing) {
+			return domainmeeting.OccurrenceKey{}, fmt.Errorf("%w: manual meeting requires its original one-shot delivery", ErrUnavailable)
+		}
+		key.ScheduleID = manual.OwnerScheduleID
+		key.RequestID = manual.RequestID
+	} else if due.Timing.Recurrence.Frequency != modulecore.TaskRecurrenceDaily {
+		return domainmeeting.OccurrenceKey{}, fmt.Errorf("%w: daily meeting requires its registered recurrence", ErrUnavailable)
 	}
 	if err := key.Validate(); err != nil {
 		return domainmeeting.OccurrenceKey{}, err
@@ -90,11 +101,18 @@ func (c *Coordinator) OpenDue(ctx context.Context, input ScheduledInput) (OpenRe
 	if err != nil {
 		return OpenResult{}, err
 	}
-	config, err := c.config.MeetingConfig(ctx, schedule.ScheduleID, due.ScheduledAt)
+	config, err := c.config.MeetingConfig(ctx, key.ScheduleID, due.ScheduledAt)
 	if err != nil {
 		return OpenResult{}, fmt.Errorf("load meeting configuration: %w", err)
 	}
-	if config.ScheduleID != schedule.ScheduleID || config.Timing.Timezone != due.Timing.Timezone || !sameTiming(config.Timing, due.Timing) {
+	if config.ScheduleID != key.ScheduleID || config.Timing.Timezone != due.Timing.Timezone {
+		return OpenResult{}, fmt.Errorf("%w: meeting configuration and occurrence owner disagree", ErrUnavailable)
+	}
+	if manual := schedule.TaskMeetingManual; manual != nil {
+		if manual.Topic == "" || config.Topic != manual.Topic {
+			return OpenResult{}, fmt.Errorf("%w: meeting topic differs from its admitted request", ErrUnavailable)
+		}
+	} else if !sameTiming(config.Timing, due.Timing) {
 		return OpenResult{}, fmt.Errorf("%w: meeting configuration and scheduled timing disagree", ErrUnavailable)
 	}
 	access, err := c.authority.AuthorizeOccurrence(ctx, key, config)

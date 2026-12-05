@@ -83,7 +83,7 @@ func registerRuntimeTaskMeetingDailySource(deps *Dependencies, cfg *config.Confi
 			effectiveAxis = taskMeetingScheduleEffectiveAxis(cfg, deps, scheduleState, sourceRef)
 		}
 		registeredActors := taskMeetingDailyRegisteredActors(meeting)
-		occurrenceState := readTaskMeetingOccurrenceSummaries(ctx, deps, scope, ownerUserID, deps.taskMeetingScheduleID, registeredActors)
+		occurrenceState := readTaskMeetingOccurrenceSummaries(ctx, deps, scope, ownerUserID, deps.taskMeetingScheduleID, registeredActors, false)
 		timingProjection := taskMeetingDailyTiming(meeting, cfg != nil, sourceRef)
 		if scheduleState.err == nil && len(scheduleState.schedules) == 1 && scheduleState.schedules[0].Timing != nil {
 			timingProjection = taskMeetingDailyTimingFromTiming(*scheduleState.schedules[0].Timing, "scheduler.schedule.timing")
@@ -168,6 +168,7 @@ type taskMeetingOccurrenceSummaryReader interface {
 		string,
 		modulecore.ScheduleID,
 		int,
+		bool,
 		workstreampersistence.TaskMeetingOccurrenceListAuthorizationCheck,
 	) (workstreampersistence.TaskMeetingOccurrenceList, error)
 }
@@ -187,6 +188,7 @@ func readTaskMeetingOccurrenceSummaries(
 	ownerUserID string,
 	scheduleID modulecore.ScheduleID,
 	registeredActors map[string]struct{},
+	includeManual bool,
 ) taskMeetingOccurrenceSummarySnapshot {
 	if err := validateTaskMeetingDailyReadScope(ctx, scope, ownerUserID, registeredActors, deps != nil && deps.taskMeetingBindingsReady); err != nil {
 		return taskMeetingOccurrenceSummarySnapshot{err: err}
@@ -220,7 +222,7 @@ func readTaskMeetingOccurrenceSummaries(
 		}
 		return authorizeTaskMeetingDailyActor(scope, *summary)
 	}
-	list, err := reader.ListTaskMeetingOccurrenceSummaries(ctx, workstreamID, ownerUserID, scheduleID, taskcenter.DailyMaxOccurrences, authorize)
+	list, err := reader.ListTaskMeetingOccurrenceSummaries(ctx, workstreamID, ownerUserID, scheduleID, taskcenter.DailyMaxOccurrences, includeManual, authorize)
 	if err != nil {
 		return taskMeetingOccurrenceSummarySnapshot{err: err}
 	}

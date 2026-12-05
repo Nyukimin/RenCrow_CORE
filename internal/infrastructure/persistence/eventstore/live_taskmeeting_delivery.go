@@ -6,8 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"strings"
 	"time"
 
 	domaintask "github.com/Nyukimin/RenCrow_CORE/internal/domain/task"
@@ -388,10 +386,5 @@ func taskMeetingDeliveryOperationID(reference domaintask.TaskMeetingMessageRefer
 }
 
 func parseTaskMeetingOccurrenceKey(value string) (domainmeeting.OccurrenceKey, error) {
-	parts := strings.Split(value, "|")
-	if len(parts) != 4 {
-		return domainmeeting.OccurrenceKey{}, fmt.Errorf("invalid TaskMeeting occurrence key")
-	}
-	key := domainmeeting.OccurrenceKey{ScheduleID: modulecore.ScheduleID(parts[0]), LocalDate: parts[1], Slot: parts[2], Timezone: parts[3]}
-	return key, key.Validate()
+	return domainmeeting.ParseOccurrenceKey(value)
 }

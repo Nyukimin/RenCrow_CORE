@@ -95,7 +95,7 @@ func resolveRuntimeTaskMeetingOccurrence(
 		if canonicalErr != nil {
 			return runtimeTaskMeetingOccurrenceSnapshot{}, canonicalErr
 		}
-		if !sameTaskMeetingTiming(declaration.Timing, occurrence.Timing) || !declaration.Timing.Ready(occurrence.ScheduledAt) {
+		if (schedule.TaskMeetingManual == nil && !sameTaskMeetingTiming(declaration.Timing, occurrence.Timing)) || !declaration.Timing.Ready(occurrence.ScheduledAt) {
 			return runtimeTaskMeetingOccurrenceSnapshot{}, errors.New("current TaskMeeting declaration does not own this due slot")
 		}
 		if !taskMeetingRuntimeBindingsReady(cfg, agents, coders...) {
@@ -164,6 +164,9 @@ func resolveRuntimeTaskMeetingOccurrence(
 		return runtimeTaskMeetingOccurrenceSnapshot{}, err
 	}
 	meetingConfig := runtimeTaskMeetingConfigSnapshot(registration, declaration, cfg, agents, coders...)
+	if manual := schedule.TaskMeetingManual; manual != nil {
+		meetingConfig.Topic = manual.Topic
+	}
 	if _, err := domainmeeting.NewOccurrence(meetingConfig, key); err != nil {
 		return runtimeTaskMeetingOccurrenceSnapshot{}, fmt.Errorf("pinned TaskMeeting declaration is not ready for this slot: %w", err)
 	}

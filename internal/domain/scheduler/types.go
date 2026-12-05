@@ -1,27 +1,62 @@
 package scheduler
 
 import (
+	"errors"
 	"time"
 
+	domainmeeting "github.com/Nyukimin/RenCrow_CORE/internal/domain/taskmeeting"
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
+	"github.com/google/uuid"
 )
 
+// ManualTaskMeetingSchedule records immutable admission metadata for one
+// owner-created meeting request. It is carried by a separate one-shot
+// scheduler row while OwnerScheduleID remains the frozen meeting registration.
+type ManualTaskMeetingSchedule struct {
+	OwnerScheduleID modulecore.ScheduleID `json:"owner_schedule_id"`
+	RequestID       string                `json:"request_id"`
+	Topic           string                `json:"topic"`
+}
+
 type Schedule struct {
-	ScheduleID          modulecore.ScheduleID  `json:"schedule_id"`
-	Name                string                 `json:"name"`
-	Schedule            string                 `json:"schedule"`
-	Prompt              string                 `json:"prompt,omitempty"`
-	Target              string                 `json:"target,omitempty"`
-	Enabled             bool                   `json:"enabled"`
-	CreatedAt           time.Time              `json:"created_at"`
-	UpdatedAt           time.Time              `json:"updated_at"`
-	LastRunAt           time.Time              `json:"last_run_at,omitempty"`
-	NextRunAt           time.Time              `json:"next_run_at,omitempty"`
-	PendingOccurrenceAt *time.Time             `json:"pending_occurrence_at,omitempty"`
-	DisabledAt          time.Time              `json:"disabled_at,omitempty"`
-	DisabledBy          string                 `json:"disabled_by,omitempty"`
-	Description         string                 `json:"description,omitempty"`
-	Timing              *modulecore.TaskTiming `json:"timing,omitempty"`
+	ScheduleID          modulecore.ScheduleID      `json:"schedule_id"`
+	Name                string                     `json:"name"`
+	Schedule            string                     `json:"schedule"`
+	Prompt              string                     `json:"prompt,omitempty"`
+	Target              string                     `json:"target,omitempty"`
+	Enabled             bool                       `json:"enabled"`
+	CreatedAt           time.Time                  `json:"created_at"`
+	UpdatedAt           time.Time                  `json:"updated_at"`
+	LastRunAt           time.Time                  `json:"last_run_at,omitempty"`
+	NextRunAt           time.Time                  `json:"next_run_at,omitempty"`
+	PendingOccurrenceAt *time.Time                 `json:"pending_occurrence_at,omitempty"`
+	DisabledAt          time.Time                  `json:"disabled_at,omitempty"`
+	DisabledBy          string                     `json:"disabled_by,omitempty"`
+	Description         string                     `json:"description,omitempty"`
+	Timing              *modulecore.TaskTiming     `json:"timing,omitempty"`
+	TaskMeetingManual   *ManualTaskMeetingSchedule `json:"taskmeeting_manual,omitempty"`
+}
+
+func (manual ManualTaskMeetingSchedule) Validate(schedule Schedule) error {
+	parsed, err := uuid.Parse(manual.RequestID)
+	if err != nil || parsed.String() != manual.RequestID || parsed.Version() != 4 || parsed.Variant() != uuid.RFC4122 {
+		return errors.New("manual meeting request_id must be a canonical UUID v4")
+	}
+	if manual.OwnerScheduleID.Validate() != nil || !domainmeeting.ValidTopic(manual.Topic) {
+		return errors.New("manual meeting schedule metadata is invalid")
+	}
+	if schedule.Target != "taskmeeting.daily_report" || schedule.Timing == nil || schedule.Timing.Timezone == "" ||
+		schedule.Timing.Recurrence == nil || schedule.Timing.Recurrence.Frequency != modulecore.TaskRecurrenceNone || schedule.Timing.ScheduledStartAt == nil {
+		return errors.New("manual meeting requires an owner one-shot schedule")
+	}
+	if schedule.PendingOccurrenceAt != nil {
+		if !schedule.PendingOccurrenceAt.Equal(*schedule.Timing.ScheduledStartAt) || schedule.NextRunAt.Before(*schedule.PendingOccurrenceAt) {
+			return errors.New("manual meeting retry must preserve its original scheduled occurrence")
+		}
+	} else if schedule.Enabled && !schedule.NextRunAt.Equal(*schedule.Timing.ScheduledStartAt) {
+		return errors.New("manual meeting initial schedule must match its scheduled start")
+	}
+	return nil
 }
 
 type RunLog struct {

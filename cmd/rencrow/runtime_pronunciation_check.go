@@ -81,6 +81,7 @@ func buildPronunciationCheckRuntime(cfg *config.Config, deps *Dependencies, agen
 	}
 	schedulerService := schedulerapp.NewService(deps.schedulerStore, router)
 	targets := make([]modulecore.ScheduleID, 0, 2)
+	meetingScheduleReady := false
 	if pronunciationScheduleID != "" {
 		targets = append(targets, pronunciationScheduleID)
 	}
@@ -104,6 +105,7 @@ func buildPronunciationCheckRuntime(cfg *config.Config, deps *Dependencies, agen
 				}
 			} else {
 				targets = append(targets, registeredID)
+				meetingScheduleReady = registeredID == deps.taskMeetingScheduleID
 			}
 		}
 	} else if deps.schedulerStore != nil {
@@ -126,7 +128,20 @@ func buildPronunciationCheckRuntime(cfg *config.Config, deps *Dependencies, agen
 	)
 	registerRuntimeTaskMeetingDailySource(deps, cfg)
 	if len(targets) > 0 {
-		cancel, done := startSharedSchedulerLoop(context.Background(), schedulerService, targets)
+		providers := []schedulerScheduleIDProvider{}
+		if meetingEnabled && registrationErr == nil && registrationReady && meetingScheduleReady && router.taskMeeting != nil && deps.taskMeetingScheduleID != "" {
+			manualExecutor, manualExecutorReady := deps.taskMeetingOccurrenceExecutor.(*runtimeTaskMeetingOccurrenceExecutor)
+			if manualExecutorReady && manualExecutor != nil {
+				providers = append(providers, func(ctx context.Context) ([]modulecore.ScheduleID, error) {
+					now := time.Now().UTC()
+					if manualExecutor.clock != nil {
+						now = manualExecutor.clock().UTC()
+					}
+					return runtimeLivingMeetingManualScheduleIDs(ctx, deps.schedulerStore, deps.taskMeetingScheduleID, now)
+				})
+			}
+		}
+		cancel, done := startSharedSchedulerLoop(context.Background(), schedulerService, targets, providers...)
 		deps.schedulerRuntimeCancel = cancel
 		deps.schedulerRuntimeDone = done
 		if pronunciationScheduleID != "" {

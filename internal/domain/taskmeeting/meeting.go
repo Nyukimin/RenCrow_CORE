@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	domaintask "github.com/Nyukimin/RenCrow_CORE/internal/domain/task"
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
@@ -33,6 +34,7 @@ const (
 type registrationSnapshotPayload struct {
 	ScheduleID         modulecore.ScheduleID `json:"schedule_id"`
 	Revision           uint64                `json:"revision"`
+	Topic              string                `json:"topic,omitempty"`
 	ConfiguredActors   []string              `json:"configured_actors"`
 	WorldActorBindings []WorldActorBinding   `json:"world_actor_bindings"`
 	RegisteredActors   []string              `json:"registered_actors"`
@@ -72,8 +74,8 @@ func NewOccurrence(config ConfigSnapshot, key OccurrenceKey) (Meeting, error) {
 	if key.ScheduleID != config.ScheduleID || key.Timezone != config.Timing.Timezone {
 		return Meeting{}, errors.New("occurrence key does not match schedule snapshot")
 	}
-	if !contains(config.Timing.Recurrence.Times, key.Slot) {
-		return Meeting{}, errors.New("occurrence slot is not present in the schedule timing")
+	if !validMeetingAdmission(key, config.Topic, config.Timing) {
+		return Meeting{}, errors.New("occurrence does not match the requested topic or scheduled slot")
 	}
 	location, err := time.LoadLocation(key.Timezone)
 	if err != nil {
@@ -104,6 +106,7 @@ func NewOccurrence(config ConfigSnapshot, key OccurrenceKey) (Meeting, error) {
 		Key:                      key,
 		ScheduleRevision:         config.Revision,
 		Timing:                   cloneTiming(config.Timing),
+		Topic:                    config.Topic,
 		WorldBaseURL:             config.WorldBaseURL,
 		WorldCredentialEnv:       config.WorldCredentialEnv,
 		WorldID:                  config.WorldID,
@@ -127,7 +130,7 @@ func NewOccurrence(config ConfigSnapshot, key OccurrenceKey) (Meeting, error) {
 		EvidenceClaims:           []EvidenceClaim{},
 	}
 	registrationSnapshot := registrationSnapshotPayload{
-		ScheduleID: config.ScheduleID, Revision: config.Revision,
+		ScheduleID: config.ScheduleID, Revision: config.Revision, Topic: config.Topic,
 		ConfiguredActors:   append([]string(nil), config.ConfiguredActors...),
 		WorldActorBindings: append([]WorldActorBinding(nil), config.WorldActorBindings...),
 		RegisteredActors:   append([]string(nil), config.RegisteredActors...),
@@ -141,6 +144,20 @@ func NewOccurrence(config ConfigSnapshot, key OccurrenceKey) (Meeting, error) {
 	}
 	meeting.EvidenceClaims = append(meeting.EvidenceClaims, claim)
 	return meeting, meeting.Validate()
+}
+
+// ValidTopic checks the canonical text that can be stored and spoken at a meeting.
+func ValidTopic(topic string) bool {
+	return topic != "" && topic == strings.TrimSpace(topic) && utf8.ValidString(topic) &&
+		utf8.RuneCountInString(topic) <= 300 && !strings.ContainsRune(topic, '\x00')
+}
+
+// A manual request is a distinct occurrence under the same registered roster.
+func validMeetingAdmission(key OccurrenceKey, topic string, timing modulecore.TaskTiming) bool {
+	if key.RequestID != "" {
+		return ValidTopic(topic)
+	}
+	return topic == "" && timing.Recurrence != nil && contains(timing.Recurrence.Times, key.Slot)
 }
 
 func validateConfig(config ConfigSnapshot) error {
@@ -286,7 +303,6 @@ func (meeting Meeting) Validate() error {
 			return errors.New("frozen World read scope is incomplete or invalid")
 		}
 	}
-	times := meeting.Timing.Recurrence.Times
 	if err := meeting.Rooms.Validate(); err != nil {
 		return err
 	}
@@ -347,7 +363,7 @@ func (meeting Meeting) Validate() error {
 	}
 	if !meeting.ScheduledAt.Equal(expectedStart) ||
 		!meeting.DeadlineAt.Equal(expectedDeadline) ||
-		!contains(times, meeting.Key.Slot) || !meeting.Timing.Ready(expectedStart) {
+		!validMeetingAdmission(meeting.Key, meeting.Topic, meeting.Timing) || !meeting.Timing.Ready(expectedStart) {
 		return errors.New("meeting occurrence does not match its stable schedule key and deadline")
 	}
 	if meeting.TaskRef != nil {
@@ -2288,7 +2304,7 @@ func (meeting *Meeting) finishDeliveredTurn(messageID modulecore.MessageID) erro
 		if !ok {
 			return ErrInvalidState
 		}
-		if report.ConcernDeclaration == ConcernsNone {
+		if report.ConcernDeclaration != ConcernsListed {
 			meeting.advanceToNextReporter()
 		} else {
 			meeting.Status = StatusAnswering
@@ -2318,9 +2334,9 @@ func validateReport(report Report) error {
 		return err
 	}
 	switch report.ConcernDeclaration {
-	case ConcernsNone:
+	case ConcernsNone, ConcernsNotDisclosed:
 		if len(report.Concerns) != 0 {
-			return errors.New("explicit no-concerns report must not include concerns")
+			return errors.New("a report without listed concerns must not include concern details")
 		}
 	case ConcernsListed:
 		if len(report.Concerns) == 0 {
@@ -2332,7 +2348,7 @@ func validateReport(report Report) error {
 			}
 		}
 	default:
-		return errors.New("concerns must be explicitly declared none or listed")
+		return errors.New("unknown concern declaration")
 	}
 	return nil
 }

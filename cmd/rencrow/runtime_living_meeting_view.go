@@ -23,6 +23,8 @@ type runtimeLivingMeetingResponse struct {
 }
 
 type runtimeLivingMeetingOccurrenceDTO struct {
+	Topic         string    `json:"topic,omitempty"`
+	Proposer      string    `json:"proposer,omitempty"`
 	OccurrenceID  string    `json:"occurrence_id"`
 	Status        string    `json:"status"`
 	FacilitatorID string    `json:"facilitator_id"`
@@ -56,11 +58,6 @@ func runtimeLivingMeetingViewHandler(cfg *config.Config, deps *Dependencies) htt
 			http.NotFound(w, r)
 			return
 		}
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
 		if r.URL.Path != runtimeLivingMeetingViewPath || r.URL.EscapedPath() != runtimeLivingMeetingViewPath {
 			http.NotFound(w, r)
 			return
@@ -71,6 +68,15 @@ func runtimeLivingMeetingViewHandler(cfg *config.Config, deps *Dependencies) htt
 		}
 		if r.Header.Get("X-RenCrow-Client") != "RenCrow_PORTAL" || r.Header.Get(interactionProfileHeader) != "portal-living" || !security.IsDirectLoopbackRequest(r) {
 			http.NotFound(w, r)
+			return
+		}
+		if r.Method == http.MethodPost {
+			runtimeLivingMeetingManualAdmissionHandler(cfg, deps).ServeHTTP(w, r)
+			return
+		}
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET, POST")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		if cfg == nil || !cfg.Heartbeat.Routine.DailyReportMeetings.Enabled || deps == nil || deps.taskMeetingOccurrenceExecutor == nil {
@@ -118,7 +124,7 @@ func runtimeLivingMeetingProject(ctx context.Context, executor *runtimeTaskMeeti
 		return runtimeLivingMeetingResponse{}, err
 	}
 	ctx = tool.WithToolExecutionScope(ctx, scope)
-	occurrenceState := readTaskMeetingOccurrenceSummaries(ctx, executor.deps, scope, ownerID, executor.deps.taskMeetingScheduleID, taskMeetingDailyRegisteredActors(meetingCfg))
+	occurrenceState := readTaskMeetingOccurrenceSummaries(ctx, executor.deps, scope, ownerID, executor.deps.taskMeetingScheduleID, taskMeetingDailyRegisteredActors(meetingCfg), true)
 	if occurrenceState.err != nil {
 		return runtimeLivingMeetingResponse{}, occurrenceState.err
 	}
@@ -129,6 +135,10 @@ func runtimeLivingMeetingProject(ctx context.Context, executor *runtimeTaskMeeti
 			return runtimeLivingMeetingResponse{}, err
 		}
 		response.LatestOccurrence = &runtimeLivingMeetingOccurrenceDTO{OccurrenceID: latest.Key.String(), Status: meeting.Status, FacilitatorID: declaration.CoordinatorActorID, ScheduledAt: meeting.ScheduledAt}
+		if meeting.Topic != "" {
+			response.LatestOccurrence.Topic = meeting.Topic
+			response.LatestOccurrence.Proposer = taskmeeting.TopicProposer
+		}
 	}
 	for _, slot := range meetingCfg.Times {
 		key := taskmeeting.OccurrenceKey{ScheduleID: executor.deps.taskMeetingScheduleID, LocalDate: date, Slot: slot, Timezone: meetingCfg.Timezone}

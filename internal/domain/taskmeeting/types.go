@@ -10,10 +10,12 @@ import (
 
 	domaintask "github.com/Nyukimin/RenCrow_CORE/internal/domain/task"
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
+	"github.com/google/uuid"
 )
 
 const (
-	TimezoneJST = "Asia/Tokyo"
+	TimezoneJST   = "Asia/Tokyo"
+	TopicProposer = "れん"
 
 	StatusScheduled = "scheduled"
 	StatusGathering = "gathering"
@@ -81,24 +83,67 @@ type OccurrenceKey struct {
 	LocalDate  string                `json:"local_date"`
 	Slot       string                `json:"slot"`
 	Timezone   string                `json:"timezone"`
+	RequestID  string                `json:"request_id,omitempty"`
 }
 
 func (key OccurrenceKey) String() string {
-	return string(key.ScheduleID) + "|" + key.LocalDate + "|" + key.Slot + "|" + key.Timezone
+	value := string(key.ScheduleID) + "|" + key.LocalDate + "|" + key.Slot + "|" + key.Timezone
+	if key.RequestID != "" {
+		value += "|" + key.RequestID
+	}
+	return value
+}
+
+// ParseOccurrenceKey decodes the canonical daily or manual stable identity.
+// Four-part daily keys retain their historical representation; manual keys
+// append one canonical UUIDv4 request identity.
+func ParseOccurrenceKey(value string) (OccurrenceKey, error) {
+	parts := strings.Split(value, "|")
+	if len(parts) != 4 && len(parts) != 5 {
+		return OccurrenceKey{}, errors.New("occurrence key must have four daily parts or five manual parts")
+	}
+	key := OccurrenceKey{ScheduleID: modulecore.ScheduleID(parts[0]), LocalDate: parts[1], Slot: parts[2], Timezone: parts[3]}
+	if len(parts) == 5 {
+		key.RequestID = parts[4]
+	}
+	if err := key.Validate(); err != nil {
+		return OccurrenceKey{}, err
+	}
+	if key.String() != value {
+		return OccurrenceKey{}, errors.New("occurrence key is not canonical")
+	}
+	return key, nil
 }
 
 func (key OccurrenceKey) Validate() error {
 	if err := key.ScheduleID.Validate(); err != nil {
 		return fmt.Errorf("schedule_id: %w", err)
 	}
-	if _, err := time.Parse("2006-01-02", key.LocalDate); err != nil {
+	date, err := time.Parse("2006-01-02", key.LocalDate)
+	if err != nil {
 		return fmt.Errorf("local_date must be YYYY-MM-DD: %w", err)
 	}
-	if _, err := time.Parse("15:04", key.Slot); err != nil {
+	if date.Format("2006-01-02") != key.LocalDate {
+		return errors.New("local_date must be a canonical YYYY-MM-DD date")
+	}
+	clock, err := time.Parse("15:04", key.Slot)
+	if err != nil {
 		return fmt.Errorf("slot must be HH:MM: %w", err)
+	}
+	if clock.Format("15:04") != key.Slot {
+		return errors.New("slot must be a canonical HH:MM time")
 	}
 	if key.Timezone != TimezoneJST {
 		return fmt.Errorf("timezone must be %q", TimezoneJST)
+	}
+	if key.RequestID != "" {
+		id, err := uuid.Parse(key.RequestID)
+		if err != nil || id.Version() != 4 || id.Variant() != uuid.RFC4122 || id.String() != key.RequestID {
+			return errors.New("request_id must be a canonical lowercase UUIDv4")
+		}
+	}
+	if len(key.String()) > 128 {
+		return errors.New("occurrence key exceeds 128 characters")
 	}
 	return nil
 }
@@ -134,6 +179,7 @@ type ConfigSnapshot struct {
 	ScheduleID               modulecore.ScheduleID `json:"schedule_id"`
 	Revision                 uint64                `json:"revision"`
 	Timing                   modulecore.TaskTiming `json:"timing"`
+	Topic                    string                `json:"topic,omitempty"`
 	WorldBaseURL             string                `json:"world_base_url,omitempty"`
 	WorldCredentialEnv       string                `json:"world_credential_env,omitempty"`
 	WorldID                  string                `json:"world_id,omitempty"`
@@ -180,6 +226,7 @@ type Meeting struct {
 	Key                      OccurrenceKey           `json:"occurrence_key"`
 	ScheduleRevision         uint64                  `json:"schedule_revision"`
 	Timing                   modulecore.TaskTiming   `json:"timing"`
+	Topic                    string                  `json:"topic,omitempty"`
 	WorldBaseURL             string                  `json:"world_base_url,omitempty"`
 	WorldCredentialEnv       string                  `json:"world_credential_env,omitempty"`
 	WorldID                  string                  `json:"world_id,omitempty"`
