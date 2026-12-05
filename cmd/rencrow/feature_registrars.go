@@ -37,5 +37,6 @@ func registerFeatureRoutes(
 	registerPresenceRoutes(mux, dependencies)
 	registerIdleChatRoutes(mux, dependencies)
 	registerRuntimeRoutineHouseViewRoute(mux, cfg, dependencies)
+	registerRuntimeLivingMeetingViewRoute(mux, cfg, dependencies)
 	registerHealthRoutes(mux, dependencies, cfg)
 }

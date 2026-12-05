@@ -21,6 +21,7 @@ type TaskMeetingWorldGatherClient interface {
 	Snapshot(context.Context) (worldread.Snapshot, error)
 	Events(context.Context, uint64) (worldread.EventBatch, error)
 	Command(context.Context, string, string, worldread.HomeActionPayload) (worldread.CommandResult, error)
+	LookupCommand(context.Context, string, string, worldread.HomeActionPayload) (worldread.CommandResult, error)
 }
 
 type taskMeetingWorldGatherClient struct {
@@ -39,6 +40,9 @@ func (client *taskMeetingWorldGatherClient) Events(ctx context.Context, after ui
 }
 func (client *taskMeetingWorldGatherClient) Command(ctx context.Context, key, action string, payload worldread.HomeActionPayload) (worldread.CommandResult, error) {
 	return client.life.Command(ctx, key, action, payload)
+}
+func (client *taskMeetingWorldGatherClient) LookupCommand(ctx context.Context, key, action string, payload worldread.HomeActionPayload) (worldread.CommandResult, error) {
+	return client.life.LookupCommand(ctx, key, action, payload)
 }
 
 // NewConfiguredWorldGatherClient resolves the frozen reader token and the
@@ -83,6 +87,7 @@ func NewConfiguredWorldGatherClient(declaration domainmeeting.TaskMeetingDeclara
 }
 
 type worldGatherActor struct {
+	attempt uint32
 	coreID  string
 	worldID string
 	target  string
@@ -145,7 +150,7 @@ func ensureTaskMeetingGather(ctx context.Context, owner *WorldPresenceOwner, req
 		if intentErr != nil {
 			return intentErr
 		}
-		if err := reconcileGatherActor(ctx, owner, client, startIntent, member.actor, ownerWorldNow(owner).Before(request.ValidUntil)); err != nil {
+		if err := reconcileGatherActor(ctx, owner, client, startIntent, member.actor, snapshot.StateSeq, ownerWorldNow(owner).Before(request.ValidUntil)); err != nil {
 			if errors.Is(err, domainmeeting.ErrNotReady) {
 				pending = true
 				continue
@@ -201,22 +206,40 @@ func (owner *WorldPresenceOwner) SettlePendingGather(ctx context.Context, reques
 		if err != nil {
 			return err
 		}
-		persisted, startOutcome, found, err := owner.EventStore.FindTaskMeetingWorldGather(ctx, start, owner.TaskReader, owner.AuthorizeRead)
+		persisted, startOutcome, found, err := latestGatherStart(ctx, owner, start, 0, true)
 		if err != nil {
 			return err
 		}
 		if !found {
 			continue
 		}
-		if startOutcome.Receipt.EventID == "" {
-			unknownStart = true
+		if startOutcome.Receipt.ReceiptID == "" {
+			if owner.GatherClientFactory == nil || owner.AuthorizeGather == nil {
+				unknownStart = true
+				continue
+			}
+			client, err := owner.GatherClientFactory()
+			if err != nil || client == nil || !matchesConfiguredReadScope(client.ReadScope(), declaration) {
+				return appmeeting.ErrUnavailable
+			}
+			result, lookupErr := client.LookupCommand(ctx, persisted.StableKey, worldread.HomeActionMove, worldread.HomeActionPayload{ActorID: persisted.WorldActorID, RoomID: persisted.TargetRoomID})
+			if lookupErr != nil && !errors.Is(lookupErr, worldread.ErrCommandRejected) {
+				unknownStart = true
+				continue
+			}
+			startOutcome, err = recordGatherStart(ctx, owner, client, persisted, result, lookupErr)
+			if err != nil {
+				return err
+			}
+		}
+		if startOutcome.RejectionReason != "" {
 			continue
 		}
 		if err := startOutcome.ValidateFor(persisted); err != nil {
 			return err
 		}
 		finish, err := gatherIntent(persisted.Scope, worldGatherActor{coreID: persisted.ActorID, worldID: persisted.WorldActorID,
-			target: persisted.TargetRoomID}, domainmeeting.WorldGatherPhaseFinish, startOutcome.Receipt)
+			target: persisted.TargetRoomID, attempt: persisted.Attempt}, domainmeeting.WorldGatherPhaseFinish, startOutcome.Receipt)
 		if err != nil {
 			return err
 		}
@@ -264,7 +287,7 @@ func (owner *WorldPresenceOwner) SettlePendingGather(ctx context.Context, reques
 			pending = true
 			continue
 		}
-		if err := reconcileGatherActor(ctx, owner, client, persisted, actor, false); err != nil {
+		if err := reconcileGatherActor(ctx, owner, client, persisted, actor, snapshot.StateSeq, false); err != nil {
 			if errors.Is(err, domainmeeting.ErrNotReady) {
 				pending = true
 				continue
@@ -288,7 +311,7 @@ func gatherTargetRoom(declaration domainmeeting.TaskMeetingDeclaration, index in
 func gatherIntent(request domainmeeting.WorldObservationRequest, member worldGatherActor, phase domainmeeting.WorldGatherCommandPhase, started domainmeeting.WorldGatherCommandReceipt) (domainmeeting.WorldGatherCommandIntent, error) {
 	payload := worldread.HomeActionPayload{ActorID: member.worldID, RoomID: member.target}
 	encoded, _ := json.Marshal(payload)
-	intent := domainmeeting.WorldGatherCommandIntent{Scope: request, ActorID: member.coreID, WorldActorID: member.worldID,
+	intent := domainmeeting.WorldGatherCommandIntent{Attempt: member.attempt, Scope: request, ActorID: member.coreID, WorldActorID: member.worldID,
 		TargetRoomID: member.target, Phase: phase, ActivityID: started.ActivityID, Payload: encoded}
 	if phase == domainmeeting.WorldGatherPhaseFinish {
 		intent.RouteID, intent.SceneSHA256, intent.DueAt = started.RouteID, started.SceneSHA256, started.DueAt
@@ -307,14 +330,30 @@ func gatherIntent(request domainmeeting.WorldObservationRequest, member worldGat
 	return intent, nil
 }
 
-func reconcileGatherActor(ctx context.Context, owner *WorldPresenceOwner, client TaskMeetingWorldGatherClient, start domainmeeting.WorldGatherCommandIntent, actor worldread.Actor, allowNewStart bool) error {
-	persisted, startOutcome, found, err := owner.EventStore.FindTaskMeetingWorldGather(ctx, start, owner.TaskReader, owner.AuthorizeRead)
+// Follow only retry attempts backed by a definitive capacity rejection. During
+// settlement, a missing successor means no new operation was ever prepared.
+func latestGatherStart(ctx context.Context, owner *WorldPresenceOwner, start domainmeeting.WorldGatherCommandIntent, stateSeq uint64, settling bool) (domainmeeting.WorldGatherCommandIntent, domainmeeting.WorldGatherCommandOutcome, bool, error) {
+	for {
+		persisted, outcome, found, err := owner.EventStore.FindTaskMeetingWorldGather(ctx, start, owner.TaskReader, owner.AuthorizeRead)
+		if !found || err != nil {
+			return start, outcome, found, err
+		}
+		if outcome.RejectionReason != "resource_conflict" || (!settling && stateSeq <= outcome.RejectedStateSeq) {
+			return persisted, outcome, true, nil
+		}
+		start, err = persisted.StartAttempt(persisted.Attempt + 1)
+		if err != nil {
+			return start, outcome, false, err
+		}
+	}
+}
+
+func reconcileGatherActor(ctx context.Context, owner *WorldPresenceOwner, client TaskMeetingWorldGatherClient, start domainmeeting.WorldGatherCommandIntent, actor worldread.Actor, stateSeq uint64, allowNewStart bool) error {
+	persisted, startOutcome, found, err := latestGatherStart(ctx, owner, start, stateSeq, !allowNewStart)
 	if err != nil {
 		return err
 	}
-	if found {
-		start = persisted
-	}
+	start = persisted
 	if !found {
 		if actor.ActivityKind == "move" {
 			return domainmeeting.ErrNotReady
@@ -337,6 +376,12 @@ func reconcileGatherActor(ctx context.Context, owner *WorldPresenceOwner, client
 		}
 		return domainmeeting.ErrNotReady
 	}
+	if startOutcome.RejectionReason != "" {
+		if actor.Present && actor.ActivityKind == "" && (actor.RoomID == start.Scope.Rooms.Living || actor.RoomID == start.Scope.Rooms.Dining) {
+			return nil
+		}
+		return domainmeeting.ErrNotReady
+	}
 	if startOutcome.Receipt.ActivityID == "" {
 		if !allowNewStart {
 			return domainmeeting.ErrNotReady
@@ -347,7 +392,7 @@ func reconcileGatherActor(ctx context.Context, owner *WorldPresenceOwner, client
 		return domainmeeting.ErrNotReady
 	}
 	started := startOutcome.Receipt
-	finish, err := gatherIntent(start.Scope, worldGatherActor{coreID: start.ActorID, worldID: start.WorldActorID, target: start.TargetRoomID}, domainmeeting.WorldGatherPhaseFinish, started)
+	finish, err := gatherIntent(start.Scope, worldGatherActor{coreID: start.ActorID, worldID: start.WorldActorID, target: start.TargetRoomID, attempt: start.Attempt}, domainmeeting.WorldGatherPhaseFinish, started)
 	if err != nil {
 		return err
 	}
@@ -414,14 +459,27 @@ func dispatchGatherStart(ctx context.Context, owner *WorldPresenceOwner, client 
 		return err
 	}
 	result, commandErr := client.Command(ctx, intent.StableKey, worldread.HomeActionMove, worldread.HomeActionPayload{ActorID: intent.WorldActorID, RoomID: intent.TargetRoomID})
-	if commandErr != nil {
-		return commandErr
+	_, err := recordGatherStart(ctx, owner, client, intent, result, commandErr)
+	return err
+}
+
+func recordGatherStart(ctx context.Context, owner *WorldPresenceOwner, client TaskMeetingWorldGatherClient, intent domainmeeting.WorldGatherCommandIntent, result worldread.CommandResult, commandErr error) (domainmeeting.WorldGatherCommandOutcome, error) {
+	var outcome domainmeeting.WorldGatherCommandOutcome
+	if errors.Is(commandErr, worldread.ErrCommandRejected) && result.Receipt.Status == "rejected" {
+		outcome = domainmeeting.WorldGatherCommandOutcome{StableKey: intent.StableKey, Phase: intent.Phase, RejectionReason: result.Receipt.Reason, RejectedStateSeq: result.Receipt.StateSeq,
+			Receipt: domainmeeting.WorldGatherCommandReceipt{ReceiptID: result.Receipt.ReceiptID}}
+	} else {
+		if commandErr != nil {
+			return outcome, commandErr
+		}
+		var err error
+		outcome, err = verifyGatherReceipt(ctx, client, intent, result, "life.home.move.started", domainmeeting.WorldGatherCommandReceipt{})
+		if err != nil {
+			return outcome, err
+		}
 	}
-	outcome, err := verifyGatherReceipt(ctx, client, intent, result, "life.home.move.started", domainmeeting.WorldGatherCommandReceipt{})
-	if err != nil {
-		return err
-	}
-	return owner.EventStore.RecordTaskMeetingWorldGatherOutcome(ctx, intent, outcome, owner.TaskReader, owner.AuthorizeRead, owner.AuthorizeGather)
+	err := owner.EventStore.RecordTaskMeetingWorldGatherOutcome(ctx, intent, outcome, owner.TaskReader, owner.AuthorizeRead, owner.AuthorizeGather)
+	return outcome, err
 }
 
 func verifyGatherArrivalSnapshot(ctx context.Context, client TaskMeetingWorldGatherClient, start domainmeeting.WorldGatherCommandIntent, started domainmeeting.WorldGatherCommandReceipt) error {

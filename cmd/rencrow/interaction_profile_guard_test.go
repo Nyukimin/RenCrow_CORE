@@ -36,6 +36,14 @@ func TestInteractionProfileGuardEnforcesKnownClientCapabilities(t *testing.T) {
 			want:    http.StatusNoContent,
 		},
 		{
+			name:    "portal living can read the meeting projection",
+			client:  "RenCrow_PORTAL",
+			profile: "portal-living",
+			method:  http.MethodGet,
+			path:    "/viewer/living/meeting",
+			want:    http.StatusNoContent,
+		},
+		{
 			name:    "portal living cannot write the heartbeat",
 			client:  "RenCrow_PORTAL",
 			profile: "portal-living",

@@ -139,6 +139,26 @@ func (s *SQLiteStore) PrepareTaskMeetingWorldGather(
 	}
 	defer unlock()
 	defer tx.Rollback()
+	if intent.Phase == domainmeeting.WorldGatherPhaseStart && intent.Attempt > 0 {
+		previous, err := intent.StartAttempt(intent.Attempt - 1)
+		if err != nil {
+			return domainmeeting.WorldGatherCommandIntent{}, false, err
+		}
+		record, found, err := readTaskMeetingWorldGatherIntentTx(ctx, tx, previous)
+		if err != nil {
+			return domainmeeting.WorldGatherCommandIntent{}, false, err
+		}
+		if !found {
+			return domainmeeting.WorldGatherCommandIntent{}, false, ErrTaskMeetingConflict
+		}
+		rejected, found, err := readTaskMeetingWorldGatherOutcomeTx(ctx, tx, previous, record)
+		if err != nil {
+			return domainmeeting.WorldGatherCommandIntent{}, false, err
+		}
+		if !found || rejected.RejectionReason != "resource_conflict" {
+			return domainmeeting.WorldGatherCommandIntent{}, false, ErrTaskMeetingConflict
+		}
+	}
 	prior, found, err := readOperationReceipt(ctx, tx, taskMeetingWorldGatherIntentOperationID(intent.StableKey))
 	if err != nil {
 		return domainmeeting.WorldGatherCommandIntent{}, false, err
@@ -546,7 +566,7 @@ func validateTaskMeetingWorldGatherStartTx(ctx context.Context, tx *sql.Tx, inte
 	var started taskMeetingWorldGatherStoredRecord
 	if json.Unmarshal([]byte(prior.resultJSON), &started) != nil || started.Outcome == nil || started.Intent.Phase != domainmeeting.WorldGatherPhaseStart ||
 		started.Intent.StableKey != intent.StartStableKey || started.Intent.Validate() != nil || !sameTaskMeetingWorldGatherScope(started.Intent.Scope, intent.Scope) ||
-		started.Intent.ActorID != intent.ActorID || started.Intent.WorldActorID != intent.WorldActorID || started.Intent.TargetRoomID != intent.TargetRoomID ||
+		started.Intent.Attempt != intent.Attempt || started.Intent.ActorID != intent.ActorID || started.Intent.WorldActorID != intent.WorldActorID || started.Intent.TargetRoomID != intent.TargetRoomID ||
 		started.Outcome.Receipt.ActivityID != intent.ActivityID || started.Outcome.Receipt.RouteID != intent.RouteID || started.Outcome.Receipt.SceneSHA256 != intent.SceneSHA256 ||
 		!started.Outcome.Receipt.DueAt.Equal(intent.DueAt) || started.Outcome.ValidateFor(started.Intent) != nil || started.EventID.Validate() != nil || started.EventSeq == 0 {
 		return ErrTaskMeetingConflict

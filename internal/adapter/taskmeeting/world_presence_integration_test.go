@@ -26,6 +26,15 @@ import (
 )
 
 func TestWorldPresenceOwnerGathersBeforeSnapshotAndRecoversImmutableCommands(t *testing.T) {
+	exerciseGatherRecovery(t, false)
+}
+
+func TestExpiredGatherSettlesOnlyAfterMatchingRejectedReceipt(t *testing.T) {
+	exerciseGatherRecovery(t, true)
+}
+
+func exerciseGatherRecovery(t *testing.T, rejectedStart bool) {
+	t.Helper()
 	ctx := context.Background()
 	var snapshotCalls atomic.Int32
 	declaration, audience, bindings := worldPresenceTestDeclaration()
@@ -165,6 +174,44 @@ func TestWorldPresenceOwnerGathersBeforeSnapshotAndRecoversImmutableCommands(t *
 	}
 	if got := fakeGather.commandAttemptsForActor(worldread.HomeActionMove, bindings[0].WorldActorID); got != 0 {
 		t.Fatalf("terminal cleanup dispatched an unknown/new move: command attempts=%d", got)
+	}
+	if rejectedStart {
+		if err := owner.SettlePendingGather(ctx, settlementScope, declaration); !errors.Is(err, domainmeeting.ErrNotReady) {
+			t.Fatalf("missing receipt: %v", err)
+		}
+		fakeGather.commands[unknownStart.StableKey] = worldread.CommandResult{Receipt: worldread.CommandReceipt{ReceiptID: "rcp_kuro", Status: "rejected", Reason: "resource_conflict"}, Duplicate: true}
+		if err := owner.SettlePendingGather(ctx, settlementScope, declaration); err != nil {
+			t.Fatal(err)
+		}
+		_, outcome, found, err := eventStore.FindTaskMeetingWorldGather(ctx, unknownStart, taskStore, stateAuth)
+		if err != nil || !found || outcome.RejectionReason != "resource_conflict" || outcome.Receipt.ReceiptID != "rcp_kuro" {
+			t.Fatalf("missing rejection: %+v, %v", outcome, err)
+		}
+		if err := neverStarted.SettlePendingGather(ctx, settlementScope, declaration); err != nil {
+			t.Fatalf("persisted rejection: %v", err)
+		}
+		if len(fakeGather.commandAttempts) != 0 {
+			t.Fatal("settlement issued a movement command")
+		}
+		actor := fakeGather.actors[firstMember.worldID]
+		// No retry until WORLD advances past the rejected snapshot.
+		if err := reconcileGatherActor(ctx, &owner, fakeGather, unknownStart, actor, 0, true); !errors.Is(err, domainmeeting.ErrNotReady) || len(fakeGather.commandAttempts) != 0 {
+			t.Fatalf("unchanged WORLD state retried: %v", err)
+		}
+		if err := reconcileGatherActor(ctx, &owner, fakeGather, unknownStart, actor, 1, true); !errors.Is(err, domainmeeting.ErrNotReady) {
+			t.Fatalf("bounded retry: %v", err)
+		}
+		if fakeGather.commandAttemptsForActor(worldread.HomeActionMove, firstMember.worldID) != 1 {
+			t.Fatal("expected exactly one new move attempt")
+		}
+		now = now.Add(2 * time.Minute)
+		if err := owner.SettlePendingGather(ctx, settlementScope, declaration); err != nil {
+			t.Fatalf("settle committed successor after expiration: %v", err)
+		}
+		if err := neverStarted.SettlePendingGather(ctx, settlementScope, declaration); err != nil {
+			t.Fatalf("recover completed successor: %v", err)
+		}
+		return
 	}
 	requestID := key.String() + "|gather"
 	if _, _, err := owner.GatherAndRead(ctx, meeting, requestID, session.ThreadID); !errors.Is(err, errWorldGatherResponseLost) {
@@ -367,6 +414,16 @@ func (fixture *taskMeetingGatherWorldFixture) Events(ctx context.Context, after 
 	return worldread.EventBatch{Events: events, NextSeq: fixture.stateSeq, Done: true}, nil
 }
 
+func (fixture *taskMeetingGatherWorldFixture) LookupCommand(ctx context.Context, key, action string, payload worldread.HomeActionPayload) (worldread.CommandResult, error) {
+	result, found := fixture.commands[key]
+	if !found {
+		return result, errors.New("no receipt")
+	}
+	if result.Receipt.Status == "rejected" {
+		return result, worldread.ErrCommandRejected
+	}
+	return result, nil
+}
 func (fixture *taskMeetingGatherWorldFixture) Command(ctx context.Context, key, action string, payload worldread.HomeActionPayload) (worldread.CommandResult, error) {
 	if err := ctx.Err(); err != nil {
 		return worldread.CommandResult{}, err

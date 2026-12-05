@@ -341,7 +341,7 @@ func (o *taskMeetingOccurrenceTestOwner) FindTaskMeetingOccurrenceRegistration(c
 	if err := auth(ctx, owner, key.String()); err != nil {
 		return eventstore.TaskMeetingOccurrenceRegistrationReceipt{}, false, err
 	}
-	if !o.pinFound || o.pin.OwnerUserID != owner {
+	if !o.pinFound || o.pin.OwnerUserID != owner || o.pin.OccurrenceKey != key.String() {
 		return eventstore.TaskMeetingOccurrenceRegistrationReceipt{}, false, domaintask.ErrTaskMeetingNotFound
 	}
 	return o.pin, true, nil

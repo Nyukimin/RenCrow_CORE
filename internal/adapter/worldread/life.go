@@ -100,6 +100,15 @@ func NewLife(cfg LifeConfig) (*LifeClient, error) {
 // key. A 409 handler rejection returns its validated receipt together with
 // ErrCommandRejected; other 409 bodies without a receipt are contract errors.
 func (c *LifeClient) Command(ctx context.Context, key, action string, payload HomeActionPayload) (CommandResult, error) {
+	return c.commandRequest(ctx, "commands", key, action, payload)
+}
+
+// LookupCommand retrieves the receipt for the exact authenticated envelope without dispatching it.
+func (c *LifeClient) LookupCommand(ctx context.Context, key, action string, payload HomeActionPayload) (CommandResult, error) {
+	return c.commandRequest(ctx, "command-receipts", key, action, payload)
+}
+
+func (c *LifeClient) commandRequest(ctx context.Context, resource, key, action string, payload HomeActionPayload) (CommandResult, error) {
 	if c == nil || c.client == nil || c.client.httpClient == nil || ctx == nil {
 		return CommandResult{}, &ReadError{Op: "command", Err: ErrInvalidConfig}
 	}
@@ -117,7 +126,7 @@ func (c *LifeClient) Command(ctx context.Context, key, action string, payload Ho
 	if err != nil {
 		return CommandResult{}, &ReadError{Op: "command", Err: fmt.Errorf("%w: encode request", ErrContract)}
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.client.urlFor("commands", nil).String(), bytes.NewReader(requestBody))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.client.urlFor(resource, nil).String(), bytes.NewReader(requestBody))
 	if err != nil {
 		return CommandResult{}, &ReadError{Op: "command", Err: fmt.Errorf("%w: build request", ErrContract)}
 	}
@@ -157,6 +166,9 @@ func (c *LifeClient) Command(ctx context.Context, key, action string, payload Ho
 	}
 	if err := validateCommandResult(response.StatusCode, wire); err != nil {
 		return CommandResult{}, &ReadError{Op: "command", Status: response.StatusCode, Err: err}
+	}
+	if resource == "command-receipts" && !result.Duplicate {
+		return CommandResult{}, &ReadError{Op: resource, Err: ErrContract}
 	}
 	switch result.Receipt.Status {
 	case "rejected":

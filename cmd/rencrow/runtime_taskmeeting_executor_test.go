@@ -754,6 +754,9 @@ func (c runtimeTaskMeetingFakeGatherClient) Snapshot(ctx context.Context) (world
 func (runtimeTaskMeetingFakeGatherClient) Events(context.Context, uint64) (worldread.EventBatch, error) {
 	return worldread.EventBatch{}, nil
 }
+func (runtimeTaskMeetingFakeGatherClient) LookupCommand(context.Context, string, string, worldread.HomeActionPayload) (worldread.CommandResult, error) {
+	return worldread.CommandResult{}, errors.New("unexpected receipt lookup for gathered actors")
+}
 func (runtimeTaskMeetingFakeGatherClient) Command(context.Context, string, string, worldread.HomeActionPayload) (worldread.CommandResult, error) {
 	return worldread.CommandResult{}, errors.New("unexpected WORLD life command in all actors already gathered fixture")
 }

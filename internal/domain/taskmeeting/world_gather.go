@@ -27,6 +27,7 @@ const (
 // observation request ID and refreshed snapshot timestamps are deliberately
 // excluded from the command's stable identity.
 type WorldGatherCommandIntent struct {
+	Attempt        uint32                  `json:"attempt,omitempty"`
 	Scope          WorldObservationRequest `json:"scope"`
 	ActorID        string                  `json:"actor_id"`
 	WorldActorID   string                  `json:"world_actor_id"`
@@ -55,9 +56,12 @@ type WorldGatherCommandReceipt struct {
 }
 
 type WorldGatherCommandOutcome struct {
-	StableKey string                    `json:"stable_key"`
-	Phase     WorldGatherCommandPhase   `json:"phase"`
-	Receipt   WorldGatherCommandReceipt `json:"receipt"`
+	// RejectionReason is set only for a verified start that produced no WORLD events.
+	RejectionReason  string                    `json:"rejection_reason,omitempty"`
+	RejectedStateSeq uint64                    `json:"rejected_state_seq,omitempty"`
+	StableKey        string                    `json:"stable_key"`
+	Phase            WorldGatherCommandPhase   `json:"phase"`
+	Receipt          WorldGatherCommandReceipt `json:"receipt"`
 }
 
 // WorldGatherCommandPayload mirrors the stable fields accepted by the WORLD
@@ -138,6 +142,7 @@ func WorldGatherCommandStableKey(intent WorldGatherCommandIntent) (string, error
 		return "", err
 	}
 	identity := struct {
+		Attempt      uint32                  `json:"attempt,omitempty"`
 		Occurrence   string                  `json:"occurrence"`
 		TaskID       string                  `json:"task_id"`
 		RunID        string                  `json:"run_id"`
@@ -162,7 +167,7 @@ func WorldGatherCommandStableKey(intent WorldGatherCommandIntent) (string, error
 		StartKey     string                  `json:"start_stable_key,omitempty"`
 		Payload      json.RawMessage         `json:"payload"`
 	}{
-		Occurrence: intent.Scope.Key.String(), TaskID: string(intent.Scope.TaskID), RunID: string(intent.Scope.RunID),
+		Attempt: intent.Attempt, Occurrence: intent.Scope.Key.String(), TaskID: string(intent.Scope.TaskID), RunID: string(intent.Scope.RunID),
 		ConfigRev: intent.Scope.ConfigRevision, ConfigSHA: intent.Scope.ConfigSHA256, Owner: intent.Scope.OwnerUserID,
 		Registration: string(intent.Scope.RegistrationEvidenceID), Coordinator: intent.Scope.CoordinatorActorID,
 		Session: string(intent.Scope.Session), Thread: string(intent.Scope.Thread), Audience: intent.Scope.Audience,
@@ -176,6 +181,17 @@ func WorldGatherCommandStableKey(intent WorldGatherCommandIntent) (string, error
 	}
 	digest := sha256.Sum256(encoded)
 	return "taskmeeting-world-gather:" + hex.EncodeToString(digest[:]), nil
+}
+
+// StartAttempt reconstructs a stable retry identity for this start and actor.
+func (intent WorldGatherCommandIntent) StartAttempt(attempt uint32) (WorldGatherCommandIntent, error) {
+	if intent.Phase != WorldGatherPhaseStart {
+		return WorldGatherCommandIntent{}, ErrWorldGatherCommandConflict
+	}
+	intent.Attempt = attempt
+	key, err := WorldGatherCommandStableKey(intent)
+	intent.StableKey = key
+	return intent, err
 }
 
 func canonicalWorldGatherCommandPayload(raw json.RawMessage) (json.RawMessage, WorldGatherCommandPayload, error) {
@@ -224,6 +240,14 @@ func validateWorldGatherScope(scope WorldObservationRequest) error {
 
 func (outcome WorldGatherCommandOutcome) ValidateFor(intent WorldGatherCommandIntent) error {
 	receipt := outcome.Receipt
+	if outcome.RejectionReason != "" {
+		if intent.Phase != WorldGatherPhaseStart || outcome.StableKey != intent.StableKey || outcome.Phase != intent.Phase ||
+			!validOpaqueWorldValue(outcome.RejectionReason) || !validOpaqueWorldValue(receipt.ReceiptID) ||
+			receipt != (WorldGatherCommandReceipt{ReceiptID: receipt.ReceiptID}) {
+			return ErrWorldGatherCommandConflict
+		}
+		return nil
+	}
 	if outcome.StableKey != intent.StableKey || outcome.Phase != intent.Phase || !validOpaqueWorldValue(receipt.ReceiptID) || !validOpaqueWorldValue(receipt.EventID) ||
 		receipt.EventSeq == 0 || !validOpaqueWorldValue(receipt.ActivityID) || !validOpaqueWorldValue(receipt.RouteID) || !canonicalWorldHash(receipt.SceneSHA256) ||
 		!validOpaqueWorldValue(receipt.TargetRoomID) || receipt.DueAt.IsZero() || receipt.TargetRoomID != intent.TargetRoomID {
