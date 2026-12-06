@@ -62,14 +62,6 @@ type researchPublisherLinkFinder interface {
 	ExternalLinksByTitle(context.Context, string, string) ([]string, error)
 }
 
-func (s *researchSources) discoveryEligible(input engine.DiscoveryRequest) bool {
-	if input.Provider.ProviderID != modulewebgather.MediaWikiPublisherLinksProvider {
-		return true
-	}
-	title, prefix := researchPublisherWork(input.Request)
-	return s.publisherLinks != nil && title != "" && s.publisherPrefixes[prefix]
-}
-
 func (s *researchSources) discoverPublisherWorks(ctx context.Context, input engine.DiscoveryRequest) (engine.DiscoveryResult, error) {
 	if s.policy == nil || !s.discoveryEligible(input) {
 		return engine.DiscoveryResult{Code: "unavailable"}, nil

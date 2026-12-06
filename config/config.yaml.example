@@ -113,6 +113,10 @@ research:
   enabled: false
   # artifact_root: "/absolute/path/to/RenCrow_Tools/research"
   # permitted_providers: ["google_browser", "bing_rss"]  # 先頭の適格な provider を選択
+  # For a named official schema.org Movie catalog serving director credits,
+  # enable movie_credit_catalog and approve its host for that provider and primary_hosts.
+  # movie_credit_catalogs:
+  #   スタジオジブリ: https://www.ghibli.jp/works/
   # provider_retention_allowed_hosts:
   #   google_browser: ["example.org"]  # 検索で見つけた本文の取得・保存を許可するホスト
   # mediawiki_publisher_links を使う場合は permitted_providers に mediawiki と

@@ -226,8 +226,13 @@ func (a *Adapters) Acquire(ctx context.Context, candidate c.Candidate) (result e
 		Extractor: modulewebgather.DefaultExtractor, StoreStaging: false, StoreStagingSet: true,
 		Policy: modulewebgather.DefaultFetchPolicy(), Refresh: engine.FreshAcquisition(ctx),
 	}
-	if candidate.ProviderID == modulewebgather.MediaWikiPublisherLinksProvider {
+	switch candidate.ProviderID {
+	case modulewebgather.MediaWikiPublisherLinksProvider:
 		request.Policy.MaxRedirects = 0
+	case modulewebgather.MovieCreditCatalogProvider:
+		request.Policy.MaxRedirects = 0
+		request.Extractor = modulewebgather.MovieCreditExtractor
+		request.Policy.MaxBodyBytes = modulewebgather.MovieCreditMaxBodyBytes
 	}
 	if err := paceResearchFetch(leaseCtx, a.fetcher, &request); err != nil {
 		return engine.AcquireResult{Code: researchAcquireFailureCode(err)}, err
@@ -491,7 +496,7 @@ func (a *Adapters) stagedBodyForCacheHit(ctx context.Context, envelope c.Envelop
 	}
 	sourceID := modulewebgather.SourceIDFromURL(finalURL)
 	var cached c.Document
-	if candidate.ProviderID == modulewebgather.MediaWikiPublisherLinksProvider {
+	if candidate.ProviderID == modulewebgather.MediaWikiPublisherLinksProvider || candidate.ProviderID == modulewebgather.MovieCreditCatalogProvider {
 		cached = c.Document{ProviderID: candidate.ProviderID, SourceKind: candidate.SourceKind,
 			SourceRef: candidate.StableID, ContentScope: "extracted_text"}
 	}
@@ -631,6 +636,8 @@ func validResearchDocumentIdentity(doc c.Document) bool {
 		switch doc.ProviderID {
 		case "direct", "google_browser_manual", modulewebgather.GoogleBrowserSearchProvider, "bing_rss", "bing_news_rss", "rss_atom", "sitemap", "searxng", "yacy", "local_cache":
 			return doc.Revision == ""
+		case modulewebgather.MovieCreditCatalogProvider:
+			return doc.Revision == "" && doc.SourceRef == doc.OriginalURL && doc.SourceRef == doc.FinalURL
 		case modulewebgather.MediaWikiPublisherLinksProvider:
 			return doc.Revision == "" && modulewebgather.IsPublisherWorkURL(doc.SourceRef) &&
 				doc.SourceRef == doc.OriginalURL && doc.SourceRef == doc.FinalURL
@@ -718,7 +725,7 @@ func researchEventID(sourceID, finalURL, contentHash string, doc c.Document) str
 	if strings.EqualFold(doc.ContentKind, "application/pdf") {
 		return "research:pdf:" + digestBytes([]byte(sourceID+"\x00"+finalURL+"\x00"+contentHash+"\x00"+doc.OriginalHash+"\x00"+persistedPDFPages(doc)))
 	}
-	if doc.Revision == "" && doc.ProviderID != modulewebgather.MediaWikiPublisherLinksProvider {
+	if doc.Revision == "" && doc.ProviderID != modulewebgather.MediaWikiPublisherLinksProvider && doc.ProviderID != modulewebgather.MovieCreditCatalogProvider {
 		return modulewebgather.EventID(sourceID, finalURL, contentHash)
 	}
 	identity, _ := json.Marshal(struct {

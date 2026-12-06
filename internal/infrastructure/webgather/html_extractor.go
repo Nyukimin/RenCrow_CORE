@@ -65,7 +65,12 @@ func extractHTML(artifact modulewebgather.FetchArtifact, requestedExtractor stri
 	isNHKArticle := strings.HasPrefix(artifact.FinalURL, "https://news.web.nhk/newsweb/na/")
 	isAozoraWorkHTML := isAozoraWorkHTMLURL(artifact.FinalURL)
 	text := ""
-	if isNHKArticle {
+	if requestedExtractor == modulewebgather.MovieCreditExtractor {
+		text, err = extractMovieCredits(doc, artifact.FinalURL)
+		if err != nil {
+			return modulewebgather.ExtractedDocument{}, err
+		}
+	} else if isNHKArticle {
 		text = extractNHKArticleText(doc)
 	} else if isAozoraWorkHTML {
 		text, err = extractAozoraMainText(doc)
@@ -81,7 +86,9 @@ func extractHTML(artifact modulewebgather.FetchArtifact, requestedExtractor stri
 		return modulewebgather.ExtractedDocument{}, modulewebgather.NewError(modulewebgather.ErrEmptyContent, "HTML extracted text is empty")
 	}
 	extractor := "html_basic"
-	if isNHKArticle {
+	if requestedExtractor == modulewebgather.MovieCreditExtractor {
+		extractor = requestedExtractor
+	} else if isNHKArticle {
 		extractor = "nhk_news_article"
 	} else if isAozoraWorkHTML {
 		extractor = "aozora_main_text"
