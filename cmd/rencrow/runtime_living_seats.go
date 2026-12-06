@@ -101,7 +101,7 @@ func physicalRestSlot(slot string) string {
 	return slot
 }
 
-func assignRestSeats(desired map[string]livingSeatActivity, actors []worldread.Actor, bindings map[string]string) {
+func assignRestSeats(desired map[string]livingSeatActivity, actors []worldread.Actor, bindings map[string]string, meetingActive bool) {
 	occupied := make(map[string]string)
 	current := make(map[string]string)
 	for _, actor := range actors {
@@ -129,6 +129,9 @@ func assignRestSeats(desired map[string]livingSeatActivity, actors []worldread.A
 		}
 		for offset := range livingRestSlots {
 			slot := livingRestSlots[(start+offset)%len(livingRestSlots)]
+			if meetingActive && livingSeatRoom(slot) == "living" {
+				continue
+			}
 			if owner, used := occupied[slot]; used && owner != id {
 				continue
 			}
@@ -295,18 +298,19 @@ func (r *agentRoutineRuntime) reconcileLivingSeats(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	assignRestSeats(desired, read.snapshot.Actors, r.worldActorIDs)
+	for actorID := range meetingAudience {
+		delete(desired, actorID)
+	}
+	assignRestSeats(desired, read.snapshot.Actors, r.worldActorIDs, meetingActive)
 	for _, actor := range read.snapshot.Actors {
 		coreID, ok := r.worldActorIDs[actor.ActorID]
 		if !ok || !actor.Present || !actor.HasPosition {
 			continue
 		}
-		if meetingActive {
-			if _, ownsActor := meetingAudience[coreID]; ownsActor {
-				continue
-			}
-		}
 		target := desired[coreID]
+		if actor.ActivityID == "" && target.pose == "relax" && r.cfg != nil && slices.Contains(r.cfg.Heartbeat.PausedActors, coreID) {
+			target = livingSeatActivity{}
+		}
 		sourceRoom := livingSeatRoom(actor.SlotID)
 		action := worldread.HomeActionMove
 		payload := worldread.HomeActionPayload{ActorID: actor.ActorID}

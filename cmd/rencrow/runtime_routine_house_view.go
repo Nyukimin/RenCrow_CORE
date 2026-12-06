@@ -146,7 +146,7 @@ func runtimeRoutineHouseViewProject(ctx context.Context, runtime *agentRoutineRu
 	}
 	runtime.livingConversationMu.Unlock()
 	desired := buildCanonicalLivingSeatTargets(currentActivities, conversations)
-	assignRestSeats(desired, read.snapshot.Actors, runtime.worldActorIDs)
+	assignRestSeats(desired, read.snapshot.Actors, runtime.worldActorIDs, false)
 	for _, actor := range read.snapshot.Actors {
 		coreActorID, allowed := runtime.worldActorIDs[actor.ActorID]
 		if !allowed {

@@ -647,7 +647,7 @@ func TestRestSeatsReservePhysicalChairsAndKeepConfirmedOccupants(t *testing.T) {
 		desired[id] = livingSeatActivity{pose: "relax"}
 	}
 	actors := []worldread.Actor{{ActorID: "world-shiro", SlotID: "sofa-stool"}, {ActorID: "visitor", SlotID: "meeting-sofa-center"}, {ActorID: "another", TargetSlotID: "dining-window-north"}}
-	assignRestSeats(desired, actors, map[string]string{"world-shiro": "shiro"})
+	assignRestSeats(desired, actors, map[string]string{"world-shiro": "shiro"}, false)
 	used := map[string]bool{"sofa": true, "dining-window-north": true}
 	for id, target := range desired {
 		if used[target.slot] || target.room == "" || target.room != livingSeatRoom(target.slot) || target.pose != "relax" {
@@ -660,5 +660,11 @@ func TestRestSeatsReservePhysicalChairsAndKeepConfirmedOccupants(t *testing.T) {
 	}
 	if len(livingRestSlots) != 11 {
 		t.Fatalf("got %d rest points", len(livingRestSlots))
+	}
+	assignRestSeats(desired, actors, map[string]string{"world-shiro": "shiro"}, true)
+	for _, target := range desired {
+		if target.room != "dining" {
+			t.Fatalf("rest blocked a meeting sofa seat: %+v", target)
+		}
 	}
 }
