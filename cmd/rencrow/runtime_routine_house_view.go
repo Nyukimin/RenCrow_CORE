@@ -37,6 +37,7 @@ type runtimeRoutineHouseViewActorDTO struct {
 	ActivityDueAt         string                                 `json:"activity_due_at,omitempty"`
 	MovePoints            [][3]float64                           `json:"move_points,omitempty"`
 	TargetRoomID          string                                 `json:"target_room_id,omitempty"`
+	TargetSlotID          string                                 `json:"target_slot_id,omitempty"`
 	MirrorPoseCompletions *uint64                                `json:"mirror_pose_completions,omitempty"`
 	CurrentActivity       *runtimeRoutineHouseCurrentActivityDTO `json:"current_activity,omitempty"`
 }
@@ -197,6 +198,10 @@ func runtimeRoutineHouseViewProject(ctx context.Context, runtime *agentRoutineRu
 				}
 				if actor.ActivityKind == "move" {
 					dto.TargetRoomID = actor.TargetRoomID
+					if actor.Present && actor.TargetRoomID == "living" &&
+						(domainmeeting.IsWorldMeetingSeatID(actor.TargetSlotID) || actor.TargetSlotID == "meeting-"+coreActorID) {
+						dto.TargetSlotID = actor.TargetSlotID
+					}
 					if points := read.snapshot.MovePoints[actor.ActorID]; len(points) > 0 {
 						dto.MovePoints = append([][3]float64(nil), points...)
 					}

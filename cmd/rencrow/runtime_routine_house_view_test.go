@@ -204,6 +204,50 @@ func TestRoutineHouseViewProjectsMeetingSeatID(t *testing.T) {
 	t.Fatal("projected HOUSE view omitted Mio")
 }
 
+func TestRoutineHouseViewProjectsOwnMeetingMoveTargetSlotOnly(t *testing.T) {
+	for _, test := range []struct {
+		name, targetRoom, targetSlot, want string
+	}{
+		{name: "own canonical meeting destination", targetRoom: "living", targetSlot: "meeting-mio", want: "meeting-mio"},
+		{name: "registered meeting seat destination", targetRoom: "living", targetSlot: "meeting-chaise", want: "meeting-chaise"},
+		{name: "ordinary move slot", targetRoom: "living", targetSlot: "sofa"},
+		{name: "another actor meeting slot", targetRoom: "living", targetSlot: "meeting-aka"},
+		{name: "meeting slot in another room", targetRoom: "hallway", targetSlot: "meeting-mio"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, deps, server := newRoutineHouseViewTestRuntime(t, true)
+			defer server.Close()
+			snapshot, err := deps.agentRoutine.world.Snapshot(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range snapshot.Actors {
+				if snapshot.Actors[i].ActorID == "home-mio" {
+					snapshot.Actors[i].ActivityID = "move-mio"
+					snapshot.Actors[i].ActivityKind = "move"
+					snapshot.Actors[i].TargetRoomID = test.targetRoom
+					snapshot.Actors[i].TargetSlotID = test.targetSlot
+				}
+			}
+			projected, err := runtimeRoutineHouseViewProject(context.Background(), deps.agentRoutine, routineSnapshotRead{
+				snapshot: snapshot, readAt: time.Date(2026, time.November, 14, 2, 4, 0, 0, time.UTC),
+			})
+			if err != nil {
+				t.Fatalf("project meeting move: %v", err)
+			}
+			for _, actor := range projected.Actors {
+				if actor.ID == "mio" {
+					if actor.TargetSlotID != test.want {
+						t.Fatalf("target_slot_id = %q, want %q", actor.TargetSlotID, test.want)
+					}
+					return
+				}
+			}
+			t.Fatal("projected HOUSE view omitted Mio")
+		})
+	}
+}
+
 func TestRoutineHouseViewProjectsFashionShowAndReadingActivityState(t *testing.T) {
 	_, deps, server := newRoutineHouseViewTestRuntime(t, true)
 	defer server.Close()
