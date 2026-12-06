@@ -208,6 +208,7 @@ func (u *UseCase) FetchURL(ctx context.Context, req modulewebgather.FetchRequest
 		RawHash:          rawHash,
 		RawBytes:         artifact.RawBytes,
 		ExtractedChars:   len([]rune(doc.Text)),
+		PDF:              doc.PDF,
 		StagingID:        staged.ID,
 		ValidationStatus: staged.ValidationStatus,
 		SecurityWarnings: warnings,

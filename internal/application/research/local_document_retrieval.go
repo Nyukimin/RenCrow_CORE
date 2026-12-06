@@ -87,6 +87,10 @@ func (r *LocalDocumentRetriever) ReadDocuments(ctx context.Context, envelope c.E
 			continue
 		}
 		doc := researchDocumentFromStagingMeta(item)
+		if c.ValidatePDFTextRanges(doc) != nil {
+			result.Missing = []string{"documents"}
+			continue
+		}
 		allowed := true
 		for _, checkedURL := range []string{originalURL, finalURL} {
 			candidate := c.Candidate{SourceKind: doc.SourceKind, ProviderID: doc.ProviderID, URL: checkedURL}
@@ -104,10 +108,10 @@ func (r *LocalDocumentRetriever) ReadDocuments(ctx context.Context, envelope c.E
 		document := c.Document{
 			ID: item.ID, SourceKind: doc.SourceKind, ProviderID: doc.ProviderID, SourceRef: doc.SourceRef,
 			OriginalURL: originalURL, FinalURL: finalURL, Title: finalURL, PublishedAt: doc.PublishedAt,
-			RetrievedAt: retrievedAt, TimeBasis: basis, Revision: doc.Revision, ContentScope: doc.ContentScope,
+			RetrievedAt: retrievedAt, TimeBasis: basis, Revision: doc.Revision, ContentScope: doc.ContentScope, ContentKind: doc.ContentKind,
 			ContentState: "fetched", OriginalHash: metaString(meta, "original_hash"), ExtractedHash: item.RawHash,
 			Text: item.RawText, RetentionAllowed: true, Complete: true,
-			IndependentSource: independentSource(finalURL),
+			IndependentSource: independentSource(finalURL), PDFPages: doc.PDFPages,
 		}
 		receipt := c.Receipt{
 			Owner: "core.l1_staging", OwnerRoute: KnowledgeStagingTarget, AuditRef: item.EventID,

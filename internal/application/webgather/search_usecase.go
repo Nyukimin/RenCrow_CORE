@@ -86,6 +86,9 @@ func (u *SearchUseCase) Search(ctx context.Context, req modulewebgather.SearchRe
 					"error":      "",
 				},
 			}
+			if req.Provider == modulewebgather.GoogleBrowserSearchProvider {
+				resp.Browser = &modulewebgather.BrowserSearchObservation{PageState: "cached"}
+			}
 			log.Printf("web_gather.search_completed provider=%s result_count=%d elapsed_ms=%d cache_hit=true", req.Provider, len(resp.Results), time.Since(start).Milliseconds())
 			return resp, nil
 		}
@@ -98,7 +101,9 @@ func (u *SearchUseCase) Search(ctx context.Context, req modulewebgather.SearchRe
 	resp, err := provider.Search(ctx, req)
 	if err != nil {
 		log.Printf("web_gather.search_failed provider=%s error_code=%s elapsed_ms=%d", req.Provider, searchErrorCode(err), time.Since(start).Milliseconds())
-		return searchFailure(req, err, start), err
+		failure := searchFailure(req, err, start)
+		failure.Browser = resp.Browser
+		return failure, err
 	}
 	resp.Query = req.Query
 	resp.Provider = req.Provider
@@ -114,7 +119,9 @@ func (u *SearchUseCase) Search(ctx context.Context, req modulewebgather.SearchRe
 	if u.cache != nil && len(resp.Results) > 0 {
 		if err := u.cache.Save(ctx, req.Provider, req.Query, resp.Results, 6*time.Hour); err != nil {
 			wrapped := modulewebgather.WrapError(modulewebgather.ErrCacheError, "failed to save search cache", err)
-			return searchFailure(req, wrapped, start), wrapped
+			failure := searchFailure(req, wrapped, start)
+			failure.Browser = resp.Browser
+			return failure, wrapped
 		}
 	}
 	log.Printf("web_gather.search_completed provider=%s result_count=%d elapsed_ms=%d cache_hit=false", req.Provider, len(resp.Results), time.Since(start).Milliseconds())

@@ -32,31 +32,33 @@ type RunRequest struct {
 }
 
 type Action struct {
-	Type      string `json:"type"`
-	Selector  string `json:"selector,omitempty"`
-	Value     string `json:"value,omitempty"`
-	Key       string `json:"key,omitempty"`
-	Name      string `json:"name,omitempty"`
-	TimeoutMS int    `json:"timeout_ms,omitempty"`
-	StartMS   int64  `json:"start_ms,omitempty"`
-	MaxPlayMS int    `json:"max_play_ms,omitempty"`
+	Type        string `json:"type"`
+	CaptureText bool   `json:"capture_text,omitempty"`
+	Selector    string `json:"selector,omitempty"`
+	Value       string `json:"value,omitempty"`
+	Key         string `json:"key,omitempty"`
+	Name        string `json:"name,omitempty"`
+	TimeoutMS   int    `json:"timeout_ms,omitempty"`
+	StartMS     int64  `json:"start_ms,omitempty"`
+	MaxPlayMS   int    `json:"max_play_ms,omitempty"`
 }
 
 type RunResponse struct {
-	SchemaVersion string            `json:"schema_version,omitempty"`
-	RunID         string            `json:"run_id,omitempty"`
-	Status        string            `json:"status"`
-	RiskLevel     string            `json:"risk_level,omitempty"`
-	StartedAt     string            `json:"started_at,omitempty"`
-	CompletedAt   string            `json:"completed_at,omitempty"`
-	StartURL      string            `json:"start_url,omitempty"`
-	FinalURL      string            `json:"final_url,omitempty"`
-	Title         string            `json:"title,omitempty"`
-	ArtifactDir   string            `json:"artifact_dir,omitempty"`
-	Artifacts     map[string]string `json:"artifacts,omitempty"`
-	Actions       []ActionResult    `json:"actions,omitempty"`
-	Warnings      []string          `json:"warnings,omitempty"`
-	Error         *Error            `json:"error,omitempty"`
+	SchemaVersion      string            `json:"schema_version,omitempty"`
+	RunID              string            `json:"run_id,omitempty"`
+	Status             string            `json:"status"`
+	RiskLevel          string            `json:"risk_level,omitempty"`
+	StartedAt          string            `json:"started_at,omitempty"`
+	CompletedAt        string            `json:"completed_at,omitempty"`
+	StartURL           string            `json:"start_url,omitempty"`
+	FinalURL           string            `json:"final_url,omitempty"`
+	DocumentHTTPStatus int               `json:"document_http_status,omitempty"`
+	Title              string            `json:"title,omitempty"`
+	ArtifactDir        string            `json:"artifact_dir,omitempty"`
+	Artifacts          map[string]string `json:"artifacts,omitempty"`
+	Actions            []ActionResult    `json:"actions,omitempty"`
+	Warnings           []string          `json:"warnings,omitempty"`
+	Error              *Error            `json:"error,omitempty"`
 }
 
 type ActionResult struct {
@@ -80,8 +82,9 @@ type Capture struct {
 }
 
 type CaptureLink struct {
-	URL   string `json:"url"`
-	Title string `json:"title"`
+	URL        string `json:"url"`
+	Title      string `json:"title"`
+	InViewport *bool  `json:"in_viewport,omitempty"`
 }
 
 // Playback contains only typed execution evidence returned by the Browser Actor.

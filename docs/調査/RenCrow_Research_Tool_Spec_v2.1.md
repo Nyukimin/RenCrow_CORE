@@ -283,6 +283,42 @@ YouTube API利用時は、検索結果/metadataのキャッシュ・更新/消�
 - PDFはページ番号、動画/音声は開始終了時刻、投稿はID/引用先関係、GitHubはcommit/revisionを根拠の位置として保存。
 - 原資料のhash・取得時刻・URL・原サービスID・発生日と公開日・取得状態を固定する。権利上保持できない原文は保持しない。URLのみの場合を取得済み資料と数えない。
 
+#### 文書取得・本文抽出の復旧手順
+
+- 通常のHTTP取得で成功したPDF本文のbytesだけを、同じ取得処理内でローカル抽出する。HTTP取得失敗をPDF抽出失敗として扱わず、抽出用にURLを再取得しない。ローカル資料の登録、PageIndex、添付、Bookshelfの契約は各ownerに従う。
+- 主抽出は `RENCROW_RESEARCH_PDF_PYTHON` に指定した専用PythonのPyPDFiumを使う。通常は一回だけ抽出する。可視原文のある頁が主抽出で空または確実に欠落し、同じbytesをPyMuPDFで読んで回復する事例を実測できたときに限り、その再現条件で一度だけ補完する。合成Adobe-Japan1 fixtureは主抽出で全文を取得できたため、現在は補完を行わない。画像OCRは行わず、空の資料を本文の根拠に数えない。
+- 元URL・取得先URL・原本SHA-256と、本文SHA-256・物理PDF頁番号（1始まり）を対応づける。テキスト解析は頁を跨がず、Mioへ渡る検証済みReportの出典に頁番号と元資料URLを付ける。頁番号はモデルの推測や印刷されたノンブルから決めない。
+- 現行HTTP上限に加え、32頁、抽出本文96 KiB、抽出処理合計10秒を上限にする。HTTP取得失敗、PDFを開けない場合、抽出可能な本文がない場合、上限超過を識別する。補完を追加する際は補完失敗も識別する。
+- 受入では実機の主抽出器とPyMuPDFで、非埋め込みAdobe-Japan1の非機密PDFを同一bytesから検査し、2頁の日本語本文と頁ごとの固有文言を照合する。実物iOS生成PDFを取得できない場合は合成fixtureと出自を明記し、iOS実物の検証結果に代用しない。回帰では正常時に再読なし、HTTP失敗、本文なし、頁付き出典を検査する。
+
+復旧時は、利用許可のある保存済み原本・取得先URL・取得時に記録した原本SHA-256・対象の物理頁番号を揃える。原本が残っていない場合は今回のbytesを復元済みと扱わない。次のローカル照合でSHA-256が一致したPDFだけをPyMuPDFで指定頁まで読み、原本の可視テキストと突き合わせる。ネットワーク取得やOCRは行わない。
+
+```sh
+"$PDF_PYTHON" -I - "$SAVED_PDF" "$ORIGINAL_SHA256" "$PHYSICAL_PAGE" <<'PY'
+from hashlib import sha256
+from pathlib import Path
+import sys
+
+import pymupdf
+
+path, expected, page_arg = sys.argv[1:]
+with Path(path).open("rb") as source:
+    data = source.read(5 * 1024 * 1024 + 1)
+if len(data) > 5 * 1024 * 1024 or sha256(data).hexdigest() != expected:
+    raise SystemExit("PDF size or original SHA-256 mismatch")
+number = int(page_arg)
+with pymupdf.open(stream=data, filetype="pdf") as document:
+    if not 1 <= number <= len(document):
+        raise SystemExit("physical page out of range")
+    recovered = document[number - 1].get_text()
+if not recovered.strip():
+    raise SystemExit("no extractable page text")
+print(recovered)
+PY
+```
+
+復旧結果には元URLと取得先URL、原本SHA-256、物理頁番号、主抽出時の症状、今回の結果（回復・本文なし・再読失敗）を記録する。本文の閲覧と保存には元資料の権利・scopeを引き継ぐ。
+
 ### 8.3 Understanding / Verification
 
 `collect` は機械的な読み取り・構造化まで。`investigate` は明示的に意味解析を追加する。

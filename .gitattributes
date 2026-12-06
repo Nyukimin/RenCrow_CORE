@@ -1,3 +1,5 @@
 *.go text eol=lf
 # Preserve the source edition's Shift_JIS bytes and original line endings.
 internal/application/bookshelf/assets/aozora_43754_17659.html binary
+# Preserve the generated PDF's xref offsets and original SHA-256.
+internal/infrastructure/webgather/testdata/synthetic-japanese-cid-2pages.pdf binary
