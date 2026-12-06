@@ -132,7 +132,7 @@ func TestRuntimeMioRetrieval_RejectsUnsafeQueriesWithoutTruncation(t *testing.T)
 		return glossaryapp.LookupResult{}, nil
 	})
 	port := newRuntimeMioRetrieval(lookup, nil)
-	for _, query := range []string{strings.Repeat("x", runtimeMioRetrievalMaxQueryBytes+1), "term\x00suffix", "  \n\t "} {
+	for _, query := range []string{strings.Repeat("x", domainagent.MioRetrievalMaxQueryBytes+1), "term\x00suffix", "  \n\t "} {
 		result, err := port.Retrieve(authenticatedMioRetrievalContext(t, "ren"), domainconversation.TurnInput{}, domainagent.MioRetrievalRequest{
 			SourceKind: domainagent.MioRetrievalSourceGlossary, Query: query,
 		})

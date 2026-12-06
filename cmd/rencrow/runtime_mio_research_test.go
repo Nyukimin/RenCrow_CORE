@@ -95,11 +95,20 @@ func (r *observedMioResearchRunner) ExecuteV2(ctx context.Context, name string, 
 }
 
 func TestAuthenticatedCMDMioResearchRecordsAndPublishesFailedTerminal(t *testing.T) {
+	const question = "架空著者『北の海』の第2版のISBNを、出版社のページで確認して"
+	t.Run("source verification rule", func(t *testing.T) {
+		assertAuthenticatedCMDResearchTerminal(t, question, question, infrarouting.NewRuleDictionary(), 0)
+	})
+	t.Run("model selected research", func(t *testing.T) {
+		assertAuthenticatedCMDResearchTerminal(t, question, "架空著者 北の海 第2版 ISBN 出版社", &runtimeClassifierTestRules{}, 1)
+	})
+}
+
+func assertAuthenticatedCMDResearchTerminal(t *testing.T, question, query string, dictionary domainagent.RuleDictionary, wantProviderCalls int) {
+	t.Helper()
 	const (
-		token    = "viewer-send-research-owner-token-0123456789"
-		question = "宮部みゆき『火車』の文庫版のISBNを、出版社のページで確認して"
-		query    = "宮部みゆき 火車 文庫 ISBN 出版社"
-		google   = modulewebgather.GoogleBrowserSearchProvider
+		token  = "viewer-send-research-owner-token-0123456789"
+		google = modulewebgather.GoogleBrowserSearchProvider
 	)
 	root := t.TempDir()
 	tokenPath := filepath.Join(root, "agent-ops.token")
@@ -146,7 +155,7 @@ func TestAuthenticatedCMDMioResearchRecordsAndPublishesFailedTerminal(t *testing
 	toolRuntime.WorkerRunnerV2.WithResearchEngine(engine).
 		WithResearchResultRecorder(&coreresearch.ResultRecorder{Store: artifacts, Tasks: tasks})
 	provider := &mioResearchOutcomeProvider{requests: []byte(`[{"source_kind":"research","query":"` + query + `","references":[],"information_needed":"出版社のISBN情報"}]`)}
-	mio := domainagent.NewMioAgent(provider, infrarouting.NewLLMClassifier(provider, "fixture"), &runtimeClassifierTestRules{}, nil, nil, chatEngine)
+	mio := domainagent.NewMioAgent(provider, infrarouting.NewLLMClassifier(provider, "fixture"), dictionary, nil, nil, chatEngine)
 	orch := orchestrator.NewMessageOrchestrator(repo, mio, nil, nil, nil, nil, nil, nil)
 	orch.SetEventListener(deps.eventRelay)
 	orch.SetTaskLifecycleManager(tasks)
@@ -210,7 +219,7 @@ func TestAuthenticatedCMDMioResearchRecordsAndPublishesFailedTerminal(t *testing
 			record, err := artifacts.Load(context.Background(), task.ResearchResult.ResearchRunID)
 			browserURL, urlErr := url.Parse(browser.request.StartURL)
 			if err != nil || urlErr != nil || browserURL.Query().Get("q") != query || record.Request.Objective != question ||
-				record.Envelope.OwnerID != "ren" || record.Envelope.RunID != string(event.RunID) || provider.calls != 1 ||
+				record.Envelope.OwnerID != "ren" || record.Envelope.RunID != string(event.RunID) || provider.calls != wantProviderCalls ||
 				len(record.Result.SearchPath) != 1 || record.Result.SearchPath[0].ProviderID != google || record.Result.SearchPath[0].State != "failed" {
 				t.Fatalf("Research request lineage: browser URL=%q, recorded=%+v, search path=%+v, owner load error=%v, provider calls=%d", browser.request.StartURL, record.Envelope, record.Result.SearchPath, err, provider.calls)
 			}

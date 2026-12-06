@@ -164,32 +164,42 @@ func NewRuleDictionary() *RuleDictionary {
 
 // Match はタスクメッセージをルールと照合
 func (d *RuleDictionary) Match(t conversation.TurnInput) (routing.Route, float64, bool) {
+	route, confidence, matched, _ := d.MatchWithSourceVerification(t)
+	return route, confidence, matched
+}
+
+// MatchWithSourceVerification marks the specific rule that requires a Research
+// receipt. Other callers can still dispatch its ordinary RESEARCH route.
+func (d *RuleDictionary) MatchWithSourceVerification(t conversation.TurnInput) (routing.Route, float64, bool, bool) {
 	message := strings.ToLower(t.MessageText())
 
 	if path := routing.DetectCodexWorkPath(message); path.Found() {
-		return routing.RouteWILD, 0.92, true
+		return routing.RouteWILD, 0.92, true, false
 	}
 
 	if isCodeEditRequest(message) {
-		return routing.RouteCODE2, 0.9, true
+		return routing.RouteCODE2, 0.9, true, false
 	}
 
 	// ルールを順番にチェック
 	for _, rule := range d.rules {
 		for _, keyword := range rule.keywords {
 			if containsActionableKeyword(message, strings.ToLower(keyword)) {
-				return rule.route, rule.confidence, true
+				return rule.route, rule.confidence, true, false
 			}
 		}
 	}
+	if !hasRuleFileReference(message) && routing.ExplicitSourceVerification(message) {
+		return routing.RouteRESEARCH, 0.95, true, true
+	}
 	if isObviousGreeting(message) {
-		return routing.RouteCHAT, 0.98, true
+		return routing.RouteCHAT, 0.98, true, false
 	}
 	if isHighConfidenceConversation(message) {
-		return routing.RouteCHAT, 0.95, true
+		return routing.RouteCHAT, 0.95, true, false
 	}
 
-	return "", 0.0, false
+	return "", 0.0, false, false
 }
 
 // containsActionableKeyword scans every occurrence so a reportive use can be
@@ -278,20 +288,7 @@ func isHighConfidenceConversation(message string) bool {
 }
 
 func isCodeEditRequest(message string) bool {
-	hasFileRef := fileRefPattern.MatchString(message)
-	if !hasFileRef {
-		for _, token := range strings.Fields(message) {
-			ext := strings.ToLower(filepath.Ext(strings.Trim(token, `"'()[]{}<>。、,`)))
-			switch ext {
-			case ".go", ".py", ".js", ".ts", ".tsx", ".jsx", ".json", ".yaml", ".yml", ".md", ".html", ".css", ".sh", ".txt":
-				hasFileRef = true
-			}
-			if hasFileRef {
-				break
-			}
-		}
-	}
-	if !hasFileRef {
+	if !hasRuleFileReference(message) {
 		return false
 	}
 	editHints := []string{
@@ -299,6 +296,20 @@ func isCodeEditRequest(message string) bool {
 	}
 	for _, hint := range editHints {
 		if containsActionableKeyword(message, hint) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasRuleFileReference(message string) bool {
+	if fileRefPattern.MatchString(message) {
+		return true
+	}
+	for _, token := range strings.Fields(message) {
+		ext := strings.ToLower(filepath.Ext(strings.Trim(token, `"'()[]{}<>。、,`)))
+		switch ext {
+		case ".go", ".py", ".js", ".ts", ".tsx", ".jsx", ".json", ".yaml", ".yml", ".md", ".html", ".css", ".sh", ".txt":
 			return true
 		}
 	}

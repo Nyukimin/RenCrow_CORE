@@ -22,8 +22,7 @@ import (
 )
 
 const (
-	runtimeMioRetrievalMaxQueryBytes = 512
-	runtimeMioRetrievalMaxItems      = 8
+	runtimeMioRetrievalMaxItems = 8
 )
 
 type runtimeMioRetrieval struct {
@@ -400,7 +399,7 @@ func runtimeMioRetrievalAuthenticatedUser(ctx context.Context) (string, bool) {
 }
 
 func normalizeRuntimeMioRetrievalQuery(query string) (string, bool) {
-	if !utf8.ValidString(query) || len(query) > runtimeMioRetrievalMaxQueryBytes {
+	if !utf8.ValidString(query) || len(query) > domainagent.MioRetrievalMaxQueryBytes {
 		return "", false
 	}
 	query = strings.TrimSpace(query)

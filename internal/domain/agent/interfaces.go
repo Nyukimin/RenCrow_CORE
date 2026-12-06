@@ -87,6 +87,8 @@ var ErrInvalidMioTurnOutcome = errors.New("invalid Mio turn outcome")
 
 // MioRetrievalRequest is a bounded semantic request. The authenticated owner
 // and scope are selected by CORE and are never supplied by the model.
+const MioRetrievalMaxQueryBytes = 512
+
 type MioRetrievalRequest struct {
 	SourceKind        MioRetrievalSourceKind `json:"source_kind"`
 	Query             string                 `json:"query"`

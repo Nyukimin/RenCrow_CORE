@@ -23,6 +23,8 @@ type webResearchProvider struct {
 	allowed  []string
 }
 
+type mioSourceVerificationKey struct{}
+
 // WebResearchRunResult keeps the result fields required to explain an
 // incomplete Research run while RawResult retains the exact typed payload.
 type WebResearchRunResult struct {
@@ -70,7 +72,8 @@ func (p *webResearchProvider) Name() string { return p.inner.Name() }
 func (p *webResearchProvider) Generate(ctx context.Context, request llm.GenerateRequest) (llm.GenerateResponse, error) {
 	// Mio's logical outcome continuation already has a fenced retrieval owner.
 	// Do not create a second acquisition or consume its one-shot admission.
-	if request.LogicalOutcomeStream != "" || !webResearchRequested(request.Messages) {
+	sourceVerification, _ := ctx.Value(mioSourceVerificationKey{}).(bool)
+	if request.LogicalOutcomeStream != "" || !sourceVerification && !webResearchRequested(request.Messages) {
 		return p.inner.Generate(ctx, request)
 	}
 	evidence, err := p.research.Gather(ctx, p.inner, request, p.allowed)

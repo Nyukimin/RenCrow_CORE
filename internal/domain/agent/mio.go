@@ -149,18 +149,33 @@ func (m *MioAgent) decideAction(ctx context.Context, t conversation.TurnInput, a
 	}
 
 	// 優先度2: ルール辞書
-	if route, confidence, matched := m.ruleDictionary.Match(t); matched {
+	route, confidence, matched, sourceVerification := matchMioRouteRule(m.ruleDictionary, t)
+	if matched {
+		query := strings.TrimSpace(t.MessageText())
+		preparedResearch := sourceVerification && len(query) <= MioRetrievalMaxQueryBytes && allowCombined && m.canUseCombinedChatDraft(ctx, t)
+		reason := "rule dictionary matched"
+		if preparedResearch {
+			route = routing.RouteCHAT
+			reason = "explicit primary-source verification requires Research retrieval"
+		}
 		evidence = append(evidence, routing.DecisionEvidence{
 			Source:     routing.EvidenceSourceRuleDictionary,
 			Matched:    true,
 			Route:      route,
 			Confidence: confidence,
-			Reason:     "rule dictionary matched",
+			Reason:     reason,
 		})
 		decision := routing.NewDecisionWithEvidence(route, confidence, "Rule dictionary match", evidence...)
+		if preparedResearch {
+			request := MioRetrievalRequest{
+				SourceKind: MioRetrievalSourceResearch, Query: query,
+				InformationNeeded: "Verify the requested fact against the specified primary source.",
+			}
+			return m.classifyChatWithDraft(ctx, t, evidence, &decision, &request)
+		}
 		if allowCombined && route == routing.RouteCHAT && m.canUseCombinedChatDraft(ctx, t) {
 			if _, ok := m.classifier.(MioTurnClassifier); ok {
-				return m.classifyChatWithDraft(ctx, t, evidence, &decision)
+				return m.classifyChatWithDraft(ctx, t, evidence, &decision, nil)
 			}
 		}
 		return decision, nil, nil
@@ -173,7 +188,7 @@ func (m *MioAgent) decideAction(ctx context.Context, t conversation.TurnInput, a
 
 	if allowCombined && m.canUseCombinedChatDraft(ctx, t) {
 		if _, ok := m.classifier.(MioTurnClassifier); ok {
-			return m.classifyChatWithDraft(ctx, t, evidence, nil)
+			return m.classifyChatWithDraft(ctx, t, evidence, nil, nil)
 		}
 	}
 
@@ -239,12 +254,19 @@ func (m *MioAgent) Chat(ctx context.Context, t conversation.TurnInput) (string, 
 	}
 	turntiming.Mark(ctx, turntiming.PointAgentInvocationStarted)
 	userMessage := t.MessageText()
+	sourceVerification := t.Route() == routing.RouteRESEARCH && routing.ExplicitSourceVerification(userMessage)
+	if sourceVerification {
+		if !hasWebResearch(m.llmProvider) {
+			return "", fmt.Errorf("Mio Research owner is unavailable")
+		}
+		ctx = context.WithValue(ctx, mioSourceVerificationKey{}, true)
+	}
 	currentSpeaker := conversationSpeakerForViewerRecipient(t.ViewerRecipient(), conversation.SpeakerMio)
 	speechPlanMode := SpeechPlanCallbackFromContext(ctx) != nil
 
 	// === v5.1: ConversationEngine による RecallPack 生成 ===
 	recallPack, messages := m.beginChatRecall(ctx, t, userMessage)
-	if response, ok := exactSharedRecallAnswer(userMessage, recallPack); ok {
+	if response, ok := exactSharedRecallAnswer(userMessage, recallPack); ok && !sourceVerification {
 		if !reportDeterministicSpeechPlan(ctx, response) {
 			if onToken := llm.StreamCallbackFromContext(ctx); onToken != nil {
 				onToken(response)
@@ -364,7 +386,7 @@ func (m *MioAgent) Chat(ctx context.Context, t conversation.TurnInput) (string, 
 		response = planResult.DisplayText
 	}
 	finalGeneration := resp
-	if !structuredSpeechPlan && violatesAttributionInChat(response, latestOther) {
+	if !sourceVerification && !structuredSpeechPlan && violatesAttributionInChat(response, latestOther) {
 		retryMessages := append([]llm.Message{}, messages...)
 		retryMessages = append(retryMessages, llm.Message{
 			Role:    "user",
