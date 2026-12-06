@@ -226,6 +226,9 @@ func (a *Adapters) Acquire(ctx context.Context, candidate c.Candidate) (result e
 		Extractor: modulewebgather.DefaultExtractor, StoreStaging: false, StoreStagingSet: true,
 		Policy: modulewebgather.DefaultFetchPolicy(), Refresh: engine.FreshAcquisition(ctx),
 	}
+	if candidate.ProviderID == modulewebgather.MediaWikiPublisherLinksProvider {
+		request.Policy.MaxRedirects = 0
+	}
 	if err := paceResearchFetch(leaseCtx, a.fetcher, &request); err != nil {
 		return engine.AcquireResult{Code: researchAcquireFailureCode(err)}, err
 	}
@@ -239,7 +242,7 @@ func (a *Adapters) Acquire(ctx context.Context, candidate c.Candidate) (result e
 	text := strings.TrimSpace(resp.ExtractedText)
 	if resp.Status == "ok" && text == "" && cacheHit(resp) {
 		if envelope, ok := engine.ExecutionEnvelope(ctx); ok {
-			if cached, found := a.stagedBodyForCacheHit(ctx, envelope, canonicalURL, resp); found {
+			if cached, found := a.stagedBodyForCacheHit(ctx, envelope, candidate, canonicalURL, resp); found {
 				resp.ExtractedText = cached.text
 				resp.ExtractedChars = len([]rune(cached.text))
 				if resp.FinalURL == "" {
@@ -468,7 +471,7 @@ type stagedCacheBody struct {
 	finalURL string
 }
 
-func (a *Adapters) stagedBodyForCacheHit(ctx context.Context, envelope c.Envelope, originalURL string, response modulewebgather.FetchResponse) (stagedCacheBody, bool) {
+func (a *Adapters) stagedBodyForCacheHit(ctx context.Context, envelope c.Envelope, candidate c.Candidate, originalURL string, response modulewebgather.FetchResponse) (stagedCacheBody, bool) {
 	cacheHash := canonicalHash(response.RawHash)
 	if a == nil || a.staging == nil || ctx == nil || cacheHash == "" {
 		return stagedCacheBody{}, false
@@ -488,6 +491,10 @@ func (a *Adapters) stagedBodyForCacheHit(ctx context.Context, envelope c.Envelop
 	}
 	sourceID := modulewebgather.SourceIDFromURL(finalURL)
 	var cached c.Document
+	if candidate.ProviderID == modulewebgather.MediaWikiPublisherLinksProvider {
+		cached = c.Document{ProviderID: candidate.ProviderID, SourceKind: candidate.SourceKind,
+			SourceRef: candidate.StableID, ContentScope: "extracted_text"}
+	}
 	if response.PDF != nil {
 		bindPDFProvenance(&cached, response.PDF)
 	}
@@ -624,6 +631,9 @@ func validResearchDocumentIdentity(doc c.Document) bool {
 		switch doc.ProviderID {
 		case "direct", "google_browser_manual", modulewebgather.GoogleBrowserSearchProvider, "bing_rss", "bing_news_rss", "rss_atom", "sitemap", "searxng", "yacy", "local_cache":
 			return doc.Revision == ""
+		case modulewebgather.MediaWikiPublisherLinksProvider:
+			return doc.Revision == "" && modulewebgather.IsShinchoshaBookURL(doc.SourceRef) &&
+				doc.SourceRef == doc.OriginalURL && doc.SourceRef == doc.FinalURL
 		}
 	case doc.SourceKind == "mediawiki" && doc.ProviderID == "mediawiki" && doc.ContentScope == "revision_text":
 		return doc.Revision != ""
@@ -672,6 +682,7 @@ func researchDocumentFromStagingMeta(item l1sqlite.L1StagingItem) c.Document {
 		SourceKind: metaString(item.Meta, "source_kind"), ProviderID: metaString(item.Meta, "provider_id"),
 		SourceRef: sourceRef, Revision: metaString(item.Meta, "revision"),
 		ContentScope: metaString(item.Meta, "content_scope"), PublishedAt: published,
+		OriginalURL: metaString(item.Meta, "original_url"), FinalURL: metaString(item.Meta, "final_url"),
 	}
 	if strings.EqualFold(metaString(item.Meta, "content_kind"), "application/pdf") || strings.HasPrefix(item.EventID, "research:pdf:") {
 		doc.ContentKind = "application/pdf"
@@ -707,7 +718,7 @@ func researchEventID(sourceID, finalURL, contentHash string, doc c.Document) str
 	if strings.EqualFold(doc.ContentKind, "application/pdf") {
 		return "research:pdf:" + digestBytes([]byte(sourceID+"\x00"+finalURL+"\x00"+contentHash+"\x00"+doc.OriginalHash+"\x00"+persistedPDFPages(doc)))
 	}
-	if doc.Revision == "" {
+	if doc.Revision == "" && doc.ProviderID != modulewebgather.MediaWikiPublisherLinksProvider {
 		return modulewebgather.EventID(sourceID, finalURL, contentHash)
 	}
 	identity, _ := json.Marshal(struct {
