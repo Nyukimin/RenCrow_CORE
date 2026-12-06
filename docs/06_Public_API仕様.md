@@ -1652,7 +1652,7 @@ Continuationは現在のTask、最新Run、immutable owner provenance、Engine f
 
 ### 専門解析の限定Port
 
-CORE内部のResearch Engine `AnalysisPort` は、管理設定から注入されたGateway base URL／logical alias／HTTP clientだけを使い、loopbackまたはRFC1918/IPv6 ULAのprivate Gatewayとroot base pathを受理します。要求に任意URL、model、Agent identityはありません。信頼済み`task_id`／`run_id`／`trace_id`／`request_id`と目的・言語、および収集artifact全体の段落分割（完全取得したWeb資料では各段落に最終取得URLを本文と別の出典情報として付与）をGatewayの`POST /v1/research/analyze`へ渡します。COREが段落ID、document ID、Unicode rune offset、document SHA-256の対応を作り、Gateway/modelは段落IDとclaim文だけを提案します。`document_understanding`が返すclaimsとunresolvedを、2回目の`claim_evidence_check`が出典paragraph ID付きで判定します。COREは両応答のparagraph IDを元collectionへ照合し、`supported`かつ有効なsource位置を持つclaimだけをverifiedにします。未確認・矛盾・未対応claimが残る場合はcoverage incompleteとしてEngineのpartial結果にし、モデル生成reportを受け入れず、Engineがverified claim/evidenceから決定的にreportを描画します。
+CORE内部のResearch Engine `AnalysisPort` は、管理設定から注入されたGateway base URL／logical alias／HTTP clientだけを使い、loopbackまたはRFC1918/IPv6 ULAのprivate Gatewayとroot base pathを受理します。要求に任意URL、model、Agent identityはありません。信頼済み`task_id`／`run_id`／`trace_id`／`request_id`と目的・言語、および収集artifact全体の段落分割（完全取得したWeb資料では各段落に最終取得URLを本文と別の出典情報として付与）をGatewayの`POST /v1/research/analyze`へ渡します。COREが段落ID、document ID、Unicode rune offset、document SHA-256の対応を作り、Gateway/modelは段落IDとclaim文だけを提案します。`document_understanding`が返すclaimsとunresolvedを、2回目の`claim_evidence_check`が出典paragraph ID付きで判定します。COREは両応答のparagraph IDを元collectionへ照合し、`supported`かつ有効なsource位置を持つclaimだけをverifiedにします。未確認・矛盾・未対応claimが残る場合はcoverage incompleteとしてEngineのpartial結果にし、モデル生成reportを受け入れず、Engineがverified claim/evidenceから決定的にreportを描画します。 全段落に取得済みの出典URLがある場合、末尾の出典提示依頼はEngineの引用表示で満たし、分析にはその前の目的と出典条件を渡します。
 
 ## X Bookmark Viewer API
 

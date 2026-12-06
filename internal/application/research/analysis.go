@@ -13,6 +13,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -28,7 +30,7 @@ const (
 	analysisMaxRequestBytes       = 128 * 1024
 	analysisMaxResponseBytes      = 1 * 1024 * 1024
 	analysisHTTPTimeout           = 45 * time.Second
-	analysisEngineRevision        = "gateway_research_analysis.v2"
+	analysisEngineRevision        = "gateway_research_analysis.v3"
 	analysisMaxClaims             = 8
 	analysisMaxClaimTextRunes     = 600
 	analysisMaxParagraphIDs       = 3
@@ -36,6 +38,8 @@ const (
 )
 
 var errAnalysisUnavailable = errors.New("research analysis: unavailable")
+
+var trailingCitationRequest = regexp.MustCompile(`([。！!？?、,])[ \t　]*出典(?:の)?(?i:URL)?(?:も|を)(?:教えて|示して)(?:ください)?[。！!？? \t　]*$`)
 
 type HTTPAnalysisPort struct {
 	endpoint string
@@ -192,6 +196,7 @@ func (p *HTTPAnalysisPort) Analyze(ctx context.Context, request engine.AnalysisR
 	if question == "" {
 		return result, fmt.Errorf("%w: research objective is empty", errAnalysisUnavailable)
 	}
+	question = analysisQuestion(question, paragraphs)
 	metadata := analysisWireMetadata{RequestID: request.Envelope.RequestID, TraceID: request.Envelope.TraceID, TaskID: request.Envelope.TaskID, RunID: request.Envelope.RunID}
 	firstInput := documentUnderstandingInput{Question: question, Language: language, Paragraphs: paragraphs}
 	firstRequest, err := p.encodeRequest("document_understanding", firstInput, metadata)
@@ -266,6 +271,18 @@ func (p *HTTPAnalysisPort) Analyze(ctx context.Context, request engine.AnalysisR
 	}
 	result.Coverage = "complete"
 	return result, nil
+}
+
+// The report renderer attaches the verified source URL for each cited paragraph.
+func analysisQuestion(objective string, paragraphs []analysisParagraph) string {
+	if slices.ContainsFunc(paragraphs, func(paragraph analysisParagraph) bool { return paragraph.SourceURL == "" }) {
+		return objective
+	}
+	factualObjective := trailingCitationRequest.ReplaceAllString(objective, "$1")
+	if factualObjective == objective {
+		return objective
+	}
+	return strings.TrimRight(factualObjective, "、, \t　")
 }
 
 func (p *HTTPAnalysisPort) encodeRequest(operation string, input any, metadata analysisWireMetadata) ([]byte, error) {

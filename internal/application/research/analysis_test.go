@@ -51,6 +51,8 @@ func TestHTTPAnalysisPortVerifiesBatchParagraphEvidence(t *testing.T) {
 	document.Complete = true
 	document.OriginalURL = "https://source.example/start"
 	document.FinalURL = "https://source.example/verified"
+	factualObjective := "作品ページで日本初公開日を確認して。"
+	request.Objective = factualObjective + "出典URLも教えて。"
 	got, err := port.Analyze(context.Background(), request)
 	if err != nil {
 		t.Fatalf("Analyze() error=%v", err)
@@ -116,13 +118,25 @@ func TestHTTPAnalysisPortVerifiesBatchParagraphEvidence(t *testing.T) {
 				t.Errorf("call %d did not bind paragraph to fetched source: %#v", i+1, paragraph)
 			}
 		}
-		if input["question"] != request.Objective || input["language"] != request.Language {
+		if input["question"] != factualObjective || input["language"] != request.Language {
 			t.Errorf("call %d lost question/language context: %#v", i+1, input)
 		}
 		if i == 1 {
 			if claims, ok := input["claims"].([]any); !ok || len(claims) != 2 {
 				t.Errorf("claim check did not batch all claims: %#v", input["claims"])
 			}
+		}
+	}
+}
+
+func TestAnalysisQuestionLeavesCitationRequestWithoutFetchedURLs(t *testing.T) {
+	const request = "公開年を映画.comで確認して、出典URLも教えて。"
+	for _, paragraphs := range [][]analysisParagraph{
+		{{Text: "https://eiga.com/movie/123/"}},
+		{{SourceURL: "https://eiga.com/movie/123/"}, {Text: "Local document"}},
+	} {
+		if got := analysisQuestion(request, paragraphs); got != request {
+			t.Fatalf("citation request was dropped without bound URLs: %q", got)
 		}
 	}
 }
