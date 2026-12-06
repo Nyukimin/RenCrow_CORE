@@ -882,7 +882,6 @@ function movieDbBind() {
       movieDbFetchFromWindow(url);
     });
   }
-  movieDbRefreshList();
 }
 
 document.addEventListener('DOMContentLoaded', movieDbBind);

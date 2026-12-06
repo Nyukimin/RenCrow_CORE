@@ -22,6 +22,7 @@ func TestRegisterBaseRoutesRegistersViewerBasePaths(t *testing.T) {
 		DataCapabilityCatalog:       statusHandler(http.StatusIMUsed),
 		RuntimeCapabilities:         statusHandler(http.StatusEarlyHints),
 		PersonRelatedCatalog:        statusHandler(http.StatusAlreadyReported),
+		MusicDB:                     statusHandler(http.StatusOK),
 		LivingHeartbeat:             statusHandler(http.StatusOK),
 		BoardAgentWork:              statusHandler(http.StatusOK),
 	}})
@@ -43,6 +44,7 @@ func TestRegisterBaseRoutesRegistersViewerBasePaths(t *testing.T) {
 		{path: "/viewer/databases/catalog", want: http.StatusIMUsed},
 		{path: "/viewer/capabilities", want: http.StatusEarlyHints},
 		{path: "/viewer/movie-catalog/person-related", want: http.StatusAlreadyReported},
+		{path: "/viewer/music-db", want: http.StatusOK},
 		{path: "/viewer/living/heartbeat", want: http.StatusOK},
 		{path: "/viewer/board/agent-work", want: http.StatusOK},
 	}

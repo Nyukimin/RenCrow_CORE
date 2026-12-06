@@ -38,6 +38,12 @@ function sourceBetween(source, startNeedle, endNeedle) {
   return source.slice(start, end);
 }
 
+function memorySourceBetween(source, startNeedle, endNeedle) {
+  const selected = sourceBetween(source, startNeedle, endNeedle);
+  if (!selected.includes('memoryViewerRead(')) return selected;
+  return 'globalThis.memoryViewerRead = (url, options) => fetch(url, options);\n' + selected;
+}
+
 function loadViewerSendHarness(viewerJs, fetchHandler) {
   const requested = [];
   const timelineEvents = [];
@@ -625,7 +631,7 @@ const state = {memory: {layers: {l0: [{ID: 'old', Message: 'old memory', Layer: 
 const memorySession = document.getElementById('memorySession');
 const memoryNamespace = document.getElementById('memoryNamespace');
 const memoryDomain = document.getElementById('memoryDomain');
-` + sourceBetween(memoryJs, 'function renderMemoryLayers', 'function memoryEventNamespaceValue') + `
+` + memorySourceBetween(memoryJs, 'function renderMemoryLayers', 'function memoryEventNamespaceValue') + `
 globalThis.__refresh = refreshMemoryLayers;
 globalThis.__state = state;
 `;
@@ -1303,7 +1309,7 @@ const state = {memory: {knowledgeMemory: {
   {id: 'stg_personal', validation_status: 'pending'},
   {id: 'stg_movie', source_id: 'src_movie', validation_status: 'pending'},
 ], knowledgeMemoryDetail: {detail_type: 'personal_archive', id: 'pa_1', item: {entry_id: 'pa_1', source_ref: 'stg_personal', original_text: 'raw bio', compressed_summary: 'bio digest', protected: true, review_status: 'protected', security_warnings: ['prompt-like text']}}}};
-` + sourceBetween(memoryJs, 'function knowledgeMemoryID', 'function refreshMemoryEvents') + `
+` + memorySourceBetween(memoryJs, 'function knowledgeMemoryID', 'function refreshMemoryEvents') + `
 renderKnowledgeMemoryLedger();
 globalThis.__body = document.getElementById('knowledgeMemoryBody').innerHTML;
 globalThis.__detail = document.getElementById('knowledgeMemoryDetail').innerHTML;
@@ -1371,7 +1377,7 @@ const state = {memory: {
   knowledgeMemoryFetchError: '',
   knowledgeMemoryDetail: null,
 }};
-` + sourceBetween(memoryJs, 'function knowledgeMemoryID', 'function refreshMemoryEvents') + `
+` + memorySourceBetween(memoryJs, 'function knowledgeMemoryID', 'function refreshMemoryEvents') + `
 globalThis.__refreshKnowledgeMemoryLedger = refreshKnowledgeMemoryLedger;
 globalThis.__state = state;
 `;
@@ -1440,7 +1446,7 @@ const state = {memory: {
   knowledgeMemoryFetchError: '',
   knowledgeMemoryDetail: {detail_type: 'news_knowledge', id: 'stale_news', item: {topic: 'stale detail'}},
 }};
-` + sourceBetween(memoryJs, 'function knowledgeMemoryID', 'function refreshMemoryEvents') + `
+` + memorySourceBetween(memoryJs, 'function knowledgeMemoryID', 'function refreshMemoryEvents') + `
 globalThis.__fetchMemoryKnowledgeDetail = fetchMemoryKnowledgeDetail;
 globalThis.__state = state;
 renderKnowledgeMemoryDetail();
@@ -1499,7 +1505,7 @@ const state = {memory: {
     {id: 'stg_news', source_url: 'https://example.com/news', validation_status: 'pending', kind: 'external_fetch', namespace: 'kb:news', summary_draft: 'news source'},
   ],
 }};
-` + sourceBetween(memoryJs, 'function knowledgeMemoryID', 'function setSourceRegistryStagingStatus') + `
+` + memorySourceBetween(memoryJs, 'function knowledgeMemoryID', 'function setSourceRegistryStagingStatus') + `
 renderSourceRegistryStaging();
 globalThis.__body = document.getElementById('sourceRegistryStagingBody').innerHTML;
 `;
@@ -1548,7 +1554,7 @@ const state = {memory: {
 function refreshSourceRegistryStaging() { globalThis.__stagingRefreshCount += 1; }
 function refreshMemorySnapshot() { globalThis.__snapshotRefreshCount += 1; }
 function refreshDomainGraphAssertions() { globalThis.__graphRefreshCount += 1; }
-` + sourceBetween(memoryJs, 'function renderSourceRegistry', 'function saveSourceRegistryEntry') + `
+` + memorySourceBetween(memoryJs, 'function renderSourceRegistry', 'function saveSourceRegistryEntry') + `
 refreshSourceRegistryStaging = function() { globalThis.__stagingRefreshCount += 1; };
 refreshMemorySnapshot = function() { globalThis.__snapshotRefreshCount += 1; };
 refreshDomainGraphAssertions = function() { globalThis.__graphRefreshCount += 1; };
@@ -1614,7 +1620,7 @@ const state = {memory: {sourceRegistry: [], sourceRegistryStaging: [], knowledge
 function refreshSourceRegistryStaging() {}
 function refreshMemorySnapshot() {}
 function refreshDomainGraphAssertions() {}
-` + sourceBetween(memoryJs, 'function renderSourceRegistry', 'function saveSourceRegistryEntry') + `
+` + memorySourceBetween(memoryJs, 'function renderSourceRegistry', 'function saveSourceRegistryEntry') + `
 refreshSourceRegistryStaging = function() {};
 refreshMemorySnapshot = function() {};
 refreshDomainGraphAssertions = function() {};
@@ -1665,7 +1671,7 @@ const state = {memory: {
   sourceRegistry: [{kind: 'web_gather', source_id: 'web:bad', last_status: 'error', last_error: 'request timed out'}],
   sourceRegistryStaging: [{id: 'stg_web', validation_status: 'pending', source_id: 'web:example', summary_draft: 'web gather item', meta: {fetcher: 'web_gather', security_warnings: ['warn']}}],
 }};
-` + sourceBetween(memoryJs, 'function eventPayloadSummary', 'function sourceRegistryStagingReviewSummary') + `
+` + memorySourceBetween(memoryJs, 'function eventPayloadSummary', 'function sourceRegistryStagingReviewSummary') + `
 renderWebGatherDiagnostics();
 globalThis.__summary = document.getElementById('webGatherSummaryBody').innerHTML;
 globalThis.__recent = document.getElementById('webGatherRecentBody').innerHTML;
@@ -1708,7 +1714,7 @@ const state = {memory: {
   sourceRegistryFetchError: '',
   sourceRegistryStagingFetchError: '',
 }};
-` + sourceBetween(memoryJs, 'function renderSourceRegistry', 'function saveSourceRegistryEntry') + `
+` + memorySourceBetween(memoryJs, 'function renderSourceRegistry', 'function saveSourceRegistryEntry') + `
 globalThis.__refreshSourceRegistry = refreshSourceRegistry;
 globalThis.__refreshSourceRegistryStaging = refreshSourceRegistryStaging;
 globalThis.__state = state;
@@ -1775,7 +1781,7 @@ const state = {memory: {
   domainGraphAssertionsMeta: {limit: 50, offset: 0, total: 0},
   domainGraphAssertionsFetchError: '',
 }};
-` + sourceBetween(memoryJs, 'function domainGraphAssertionCounts', 'function renderSourceRegistry') + `
+` + memorySourceBetween(memoryJs, 'function domainGraphAssertionCounts', 'function renderSourceRegistry') + `
 globalThis.__refreshDomainGraphAssertions = refreshDomainGraphAssertions;
 globalThis.__state = state;
 `;
@@ -1854,7 +1860,7 @@ const state = {memory: {
   domainGraphAssertionsMeta: {limit: 50, offset: 0, total: 1},
   domainGraphAssertionsFetchError: '',
 }};
-` + sourceBetween(memoryJs, 'function domainGraphAssertionCounts', 'function renderSourceRegistry') + `
+` + memorySourceBetween(memoryJs, 'function domainGraphAssertionCounts', 'function renderSourceRegistry') + `
 globalThis.__refreshDomainGraphAssertions = refreshDomainGraphAssertions;
 globalThis.__state = state;
 `;
@@ -1910,7 +1916,7 @@ const state = {memory: {
   knowledgeMemory: {},
   sourceRegistryLastRun: null,
 }};
-` + sourceBetween(memoryJs, 'function renderSourceRegistry', 'function saveSourceRegistryEntry') + `
+` + memorySourceBetween(memoryJs, 'function renderSourceRegistry', 'function saveSourceRegistryEntry') + `
 globalThis.__validateSourceRegistryStaging = validateSourceRegistryStaging;
 globalThis.__promoteSourceRegistryStaging = promoteSourceRegistryStaging;
 globalThis.__runSourceRegistryEntry = runSourceRegistryEntry;
@@ -2009,7 +2015,7 @@ const state = {memory: {
   knowledgeMemory: {},
   sourceRegistryLastRun: null,
 }};
-` + sourceBetween(memoryJs, 'function renderSourceRegistry', 'function refreshMemorySnapshot') + `
+` + memorySourceBetween(memoryJs, 'function renderSourceRegistry', 'function refreshMemorySnapshot') + `
 globalThis.__saveSourceRegistryEntry = saveSourceRegistryEntry;
 globalThis.__exportSourceRegistryYAML = exportSourceRegistryYAML;
 globalThis.__importSourceRegistryYAML = importSourceRegistryYAML;
@@ -2122,6 +2128,7 @@ const state = {
 };
 ` + sourceBetween(opsJs, 'function latestOpsEventBy', 'function toolHarnessField') + `
 function renderDeskViews() { globalThis.__deskRendered = true; }
+function viewerReadOnce(url, options) { return fetch(url, options); }
 ` + sourceBetween(viewerJs, 'function refreshOpsData', 'function refreshToolHarnessData') + `
 globalThis.__refreshOpsData = refreshOpsData;
 globalThis.__state = state;
@@ -2162,6 +2169,7 @@ globalThis.__state = state;
 test('viewer marks agents unavailable on viewer status fetch errors', async () => {
   const viewerJs = fs.readFileSync('internal/adapter/viewer/assets/js/viewer.js', 'utf8');
   const source = `
+function viewerReadOnce(url, options) { return fetch(url, options); }
 const AGENTS = ['mio', 'shiro', 'coder'];
 const state = {
   viewerStatusFetchError: '',
@@ -2238,7 +2246,7 @@ const state = {memory: {
   memoryEventsFetchError: '',
   recallTraceFetchError: '',
 }};
-` + sourceBetween(memoryJs, 'function memoryEventNamespaceValue', 'function renderSourceRegistry') + `
+` + memorySourceBetween(memoryJs, 'function memoryEventNamespaceValue', 'function renderSourceRegistry') + `
 ` + recallSource + `
 globalThis.__refreshMemoryEvents = refreshMemoryEvents;
 globalThis.__refreshRecallTraces = refreshRecallTraces;
@@ -2313,7 +2321,7 @@ const state = {memory: {
     ],
   }],
 }};
-` + sourceBetween(memoryJs, 'function renderRecallTraces', 'function refreshRecallTraces') + `
+` + memorySourceBetween(memoryJs, 'function renderRecallTraces', 'function refreshRecallTraces') + `
 globalThis.__renderRecallTraces = renderRecallTraces;
 `;
   const context = vm.createContext({document});
@@ -2366,7 +2374,7 @@ const state = {memory: {
     ]},
   ],
 }};
-` + sourceBetween(memoryJs, 'function renderRecallTraces', 'function refreshRecallTraces') + `
+` + memorySourceBetween(memoryJs, 'function renderRecallTraces', 'function refreshRecallTraces') + `
 globalThis.__renderRecallTraces = renderRecallTraces;
 `;
   const memoryContext = vm.createContext({document: memoryDocument});
@@ -2458,7 +2466,7 @@ const state = {memory: {
   },
   memorySnapshotFetchError: '',
 }};
-` + sourceBetween(memoryJs, 'function renderMemorySnapshot', 'function postMemoryAction') + `
+` + memorySourceBetween(memoryJs, 'function renderMemorySnapshot', 'function postMemoryAction') + `
 globalThis.__refreshMemorySnapshot = refreshMemorySnapshot;
 globalThis.__state = state;
 `;
@@ -2531,8 +2539,8 @@ const state = {memory: {
   memorySnapshotFetchError: '',
   memoryActionError: '',
 }};
-` + sourceBetween(memoryJs, 'function renderMemorySnapshot', 'function renderMemoryLayers') + `
-` + sourceBetween(memoryJs, 'function postMemoryAction', 'function renderRecallTraces') + `
+` + memorySourceBetween(memoryJs, 'function renderMemorySnapshot', 'function renderMemoryLayers') + `
+` + memorySourceBetween(memoryJs, 'function postMemoryAction', 'function renderRecallTraces') + `
 globalThis.__setMemoryState = setMemoryState;
 globalThis.__promoteMemory = promoteMemory;
 globalThis.__state = state;
@@ -2589,7 +2597,7 @@ test('viewer renders source registry warning run status', () => {
   const source = `
 function esc(s) { return String(s || '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 const state = {memory: {sourceRegistryLastRun: {result: {Staged: 1, Validated: 1, Warnings: 2}}}};
-` + sourceBetween(memoryJs, 'function renderSourceRegistryRunStatus', 'function runSourceRegistryEntry') + `
+` + memorySourceBetween(memoryJs, 'function renderSourceRegistryRunStatus', 'function runSourceRegistryEntry') + `
 renderSourceRegistryRunStatus();
 globalThis.__status = document.getElementById('sourceRegistryRunStatus').innerHTML;
 `;
@@ -3076,6 +3084,7 @@ test('viewer renders debug system fetch errors with response body', async () => 
   const requested = [];
   const source = `
 function esc(s) { return String(s || ''); }
+function viewerReadOnce(url, options) { return fetch(url, options); }
 const state = {debug: {
   gpu: {available: true, note: 'stale gpu ok'},
   audio: {stt_ok: true, tts_live_ok: true, tts_ready_ok: true},
@@ -3972,6 +3981,7 @@ test('viewer keeps sandbox unavailable in panel diagnostics without console erro
   let renderSandboxStatusCount = 0;
   const consoleErrors = [];
   const source = `
+function viewerReadOnce(url, options) { return fetch(url, options); }
 ` + sourceBetween(viewerJs, 'function refreshSandboxData', 'function refreshSkillGovernanceData') + `
 globalThis.__refreshSandboxData = refreshSandboxData;
 `;
@@ -5064,50 +5074,21 @@ globalThis.__refreshIdleLogs = refreshIdleLogs;
   assert.doesNotMatch(body, /stale summary/);
 });
 
-test('viewer home tab does not start sandbox or verification diagnostics refreshes', () => {
+test('viewer home refreshes its report data without polling hidden Ops databases', () => {
   const viewerJs = fs.readFileSync('internal/adapter/viewer/assets/js/viewer.js', 'utf8');
   const requested = [];
-  const elements = new Map();
-  const bodyClasses = new Set();
-  const document = {
-    body: {classList: {
-      add(name) { bodyClasses.add(name); },
-      remove(name) { bodyClasses.delete(name); },
-      contains(name) { return bodyClasses.has(name); },
-    }},
-    getElementById(id) {
-      if (!elements.has(id)) elements.set(id, new FakeElement(id));
-      return elements.get(id);
-    },
-  };
   const source = `
-let activeViewerTab = 'home';
-function refreshOpsData() { fetch('/optional/ops'); }
-function refreshToolHarnessData() { fetch('/optional/tool-harness'); }
-function refreshDCIData() { fetch('/optional/dci'); }
-function refreshSandboxData() { fetch('/diagnostic/sandbox'); }
-function refreshSkillGovernanceData() { fetch('/optional/skill-governance'); }
-function refreshWorkstreamData() { fetch('/optional/workstream'); }
-function refreshRevenueData() { fetch('/optional/revenue'); }
-function refreshPersonaObservationData() { fetch('/optional/persona'); }
-function refreshBrowserTraceAPIData() { fetch('/optional/browser-trace'); }
-function refreshComplexityHotspotData() { fetch('/optional/complexity'); }
-function refreshAIWorkflowData() { fetch('/optional/ai-workflow'); }
-function refreshSuperAgentData() { fetch('/optional/superagent'); }
-function refreshHeavyWorkerRuntimeDiagnostics() { fetch('/optional/heavy-worker'); }
-function refreshKnowledgeMemoryData() { fetch('/optional/knowledge-memory'); }
-function refreshRuntimeBlockedRouteData() { fetch('/diagnostic/runtime-blocked-routes'); }
+globalThis.activeViewerTab = 'home';
+globalThis.document = {visibilityState: 'visible'};
+function viewerTabIsVisible(tab) { return document.visibilityState !== 'hidden' && activeViewerTab === tab; }
 function refreshEvidence() { fetch('/optional/evidence'); }
 function refreshEvidenceSummary() { fetch('/optional/evidence-summary'); }
-function refreshVerification() { fetch('/diagnostic/verification'); }
-function refreshVerificationSummary() { fetch('/diagnostic/verification-summary'); }
-function refreshMemorySnapshot() { fetch('/optional/memory-snapshot'); }
-function refreshRecallTraces() { fetch('/optional/recall-traces'); }
-` + sourceBetween(viewerJs, 'function shouldRefreshOptionalPanels', 'function initEvidenceFromQuery') + `
-globalThis.__refreshOptionalPanelData = refreshOptionalPanelData;
+function refreshOpsPanelData() { fetch('/optional/ops'); }
+function refreshGlossaryDatabase() { fetch('/db/glossary'); }
+` + sourceBetween(viewerJs, 'function refreshActiveViewerTabData', 'function scheduleViewerTabPoll') + `
+globalThis.__refreshActiveViewerTabData = refreshActiveViewerTabData;
 `;
   const context = vm.createContext({
-    document,
     fetch(url) {
       requested.push(String(url));
       return Promise.resolve({ok: true, json: () => Promise.resolve({ok: true})});
@@ -5115,14 +5096,16 @@ globalThis.__refreshOptionalPanelData = refreshOptionalPanelData;
   });
 
   vm.runInContext(source, context);
-  context.__refreshOptionalPanelData();
+  context.__refreshActiveViewerTabData('home');
+  assert.deepEqual(requested, ['/optional/evidence']);
 
-  assert.equal(requested.includes('/diagnostic/sandbox'), false);
-  assert.equal(requested.includes('/diagnostic/runtime-blocked-routes'), false);
-  assert.equal(requested.includes('/diagnostic/verification'), false);
-  assert.equal(requested.includes('/diagnostic/verification-summary'), false);
-  assert.ok(requested.includes('/optional/ops'));
-  assert.ok(requested.includes('/optional/evidence'));
+  context.activeViewerTab = 'glossary-db';
+  context.__refreshActiveViewerTabData('glossary-db');
+  assert.deepEqual(requested, ['/optional/evidence', '/db/glossary']);
+  context.document.visibilityState = 'hidden';
+  context.activeViewerTab = 'ops';
+  context.__refreshActiveViewerTabData('ops');
+  assert.deepEqual(requested, ['/optional/evidence', '/db/glossary']);
 });
 
 test('viewer chat send uses Shiro and Midori recipient contracts', () => {

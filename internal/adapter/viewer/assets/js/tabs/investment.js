@@ -105,7 +105,8 @@ function refreshInvestmentData() {
   const data = investmentStateView();
   data.loading = true;
   data.fetchError = '';
-  return fetch('/viewer/trade/status')
+  const read = typeof viewerReadOnce === 'function' ? viewerReadOnce : fetch;
+  return read('/viewer/trade/status')
     .then((response) => {
       if (!response.ok) {
         return response.text().then((text) => {

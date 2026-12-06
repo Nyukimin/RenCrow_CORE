@@ -191,7 +191,8 @@ ON CONFLICT(category,item_id) DO UPDATE SET
   source_cursor=excluded.source_cursor,
   source_record_id=excluded.source_record_id,
   canonical_url=excluded.canonical_url,
-  updated_at=CURRENT_TIMESTAMP`,
+  updated_at=CURRENT_TIMESTAMP
+WHERE source_cursor IS NOT excluded.source_cursor OR source_record_id IS NOT excluded.source_record_id OR canonical_url IS NOT excluded.canonical_url`,
 		job.Category, job.ItemID, job.SourceCursor, job.SourceRecordID, job.CanonicalURL,
 		job.NextAttemptAt.Format(time.RFC3339), job.LastReason)
 	return err
@@ -213,7 +214,8 @@ ON CONFLICT(category,item_id) DO UPDATE SET
   source_cursor=excluded.source_cursor,
   source_record_id=excluded.source_record_id,
   canonical_url=excluded.canonical_url,
-  updated_at=CURRENT_TIMESTAMP`,
+  updated_at=CURRENT_TIMESTAMP
+WHERE source_cursor IS NOT excluded.source_cursor OR source_record_id IS NOT excluded.source_record_id OR canonical_url IS NOT excluded.canonical_url`,
 		job.Category, job.ItemID, job.SourceCursor, job.SourceRecordID, job.CanonicalURL,
 		job.NextAttemptAt.Format(time.RFC3339), job.LastReason)
 	return err

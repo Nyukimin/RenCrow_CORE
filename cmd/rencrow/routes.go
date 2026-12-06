@@ -114,6 +114,7 @@ func registerViewerBaseRoutes(mux *http.ServeMux, cfg *config.Config, dependenci
 		MovieCatalogPreference:       viewer.HandleMovieCatalogPreference(viewer.MovieCatalogOptions{DBPath: databasePaths.MovieCatalog}),
 		MovieTopicCandidatesGenerate: viewer.HandleMovieTopicCandidatesGenerate(viewer.MovieCatalogOptions{DBPath: databasePaths.MovieCatalog}),
 		HobbyGraph:                   runtimeHobbyGraphViewerHandler(viewer.HobbyGraphOptions{DBPath: databasePaths.HobbyGraph}, dependencies.hobbyGraphStore),
+		MusicDB:                      runtimeMusicDBViewerHandler(viewer.HobbyGraphOptions{DBPath: databasePaths.HobbyGraph}, dependencies.hobbyGraphStore),
 		HobbyGraphBootstrap:          viewer.HandleHobbyGraphBootstrap(viewer.HobbyGraphOptions{DBPath: databasePaths.HobbyGraph}),
 		HobbyGraphInteraction:        viewer.HandleHobbyGraphInteraction(viewer.HobbyGraphOptions{DBPath: databasePaths.HobbyGraph}),
 		HobbyGraphRelation:           viewer.HandleHobbyGraphRelation(viewer.HobbyGraphOptions{DBPath: databasePaths.HobbyGraph}),

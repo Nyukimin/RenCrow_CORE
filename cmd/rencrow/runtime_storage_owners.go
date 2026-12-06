@@ -161,6 +161,7 @@ func runtimeStorageHostOwnerRequiredOperations() []storagehost.OperationSpec {
 		{Group: storagehost.GroupHobbyGraph, Op: "catalog_lookup", Mutating: false},
 		{Group: storagehost.GroupHobbyGraph, Op: "lyrics_lookup", Mutating: false},
 		{Group: storagehost.GroupHobbyGraph, Op: "viewer_overview", Mutating: false},
+		{Group: storagehost.GroupHobbyGraph, Op: "viewer_music_db", Mutating: false},
 		{Group: storagehost.GroupHobbyGraph, Op: "viewer_stats", Mutating: false},
 
 		{Group: storagehost.GroupL1, Op: "append_event", Mutating: true},

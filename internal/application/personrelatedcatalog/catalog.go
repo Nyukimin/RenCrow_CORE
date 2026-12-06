@@ -1929,22 +1929,41 @@ func schemaAvailable(ctx context.Context, db *sql.DB, tables, indexes []string) 
 }
 
 func requireObjects(ctx context.Context, db *sql.DB, tables, indexes []string) error {
-	for _, table := range tables {
-		exists, err := sqliteObjectExists(ctx, db, "table", table)
-		if err != nil {
-			return fmt.Errorf("%w: check table %s: %v", ErrUnavailable, table, err)
+	names := make([]any, 0, len(tables)+len(indexes))
+	for _, name := range tables {
+		names = append(names, name)
+	}
+	for _, name := range indexes {
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")
+	rows, err := db.QueryContext(ctx, "SELECT name,type FROM sqlite_master WHERE type IN ('table','index') AND name IN ("+placeholders+")", names...)
+	if err != nil {
+		return fmt.Errorf("%w: check schema objects: %v", ErrUnavailable, err)
+	}
+	defer rows.Close()
+	types := make(map[string]string, len(names))
+	for rows.Next() {
+		var name, kind string
+		if err := rows.Scan(&name, &kind); err != nil {
+			return fmt.Errorf("%w: scan schema object: %v", ErrUnavailable, err)
 		}
-		if !exists {
-			return fmt.Errorf("%w: table %s is missing", ErrUnavailable, table)
+		types[name] = kind
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("%w: read schema objects: %v", ErrUnavailable, err)
+	}
+	for _, name := range tables {
+		if types[name] != "table" {
+			return fmt.Errorf("%w: table %s is missing", ErrUnavailable, name)
 		}
 	}
-	for _, index := range indexes {
-		exists, err := sqliteObjectExists(ctx, db, "index", index)
-		if err != nil {
-			return fmt.Errorf("%w: check index %s: %v", ErrUnavailable, index, err)
-		}
-		if !exists {
-			return fmt.Errorf("%w: index %s is missing", ErrUnavailable, index)
+	for _, name := range indexes {
+		if types[name] != "index" {
+			return fmt.Errorf("%w: index %s is missing", ErrUnavailable, name)
 		}
 	}
 	return nil

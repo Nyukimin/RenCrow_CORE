@@ -181,7 +181,7 @@ func TestRunStorageHostServeUsesRealEventStoreAndClosesResources(t *testing.T) {
 		"movie_catalog.viewer_person": false, "movie_catalog.candidate_by_id": false,
 		"movie_catalog.candidate_by_request": false, "movie_catalog.candidate_save": true,
 		"hobby_graph.catalog_lookup": false, "hobby_graph.lyrics_lookup": false,
-		"hobby_graph.viewer_stats": false, "hobby_graph.viewer_overview": false,
+		"hobby_graph.viewer_stats": false, "hobby_graph.viewer_overview": false, "hobby_graph.viewer_music_db": false,
 		"hobby_graph.candidate_by_id": false, "hobby_graph.candidate_by_request": false,
 		"hobby_graph.candidate_save":                    true,
 		"durable_store_workflow.find_by_dedupe_key":     false,

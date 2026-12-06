@@ -218,6 +218,13 @@ func (s *StorageHostSQLiteStore) ViewerOverview(ctx context.Context, limit int) 
 	return StorageHostOverview{Stats: stats, Items: items, Relations: relations, Interactions: interactions, TopicCandidates: candidates}, nil
 }
 
+func (s *StorageHostSQLiteStore) BrowseMusicDB(ctx context.Context, request MusicDBRequest) (MusicDBResult, error) {
+	if s == nil || s.db == nil {
+		return MusicDBResult{}, errors.New("hobby graph storage-host owner is closed")
+	}
+	return BrowseMusicDB(ctx, s.db, request)
+}
+
 func (s *StorageHostSQLiteStore) FindPreferenceCandidateByID(ctx context.Context, userID, candidateID string) (StorageHostPreferenceCandidate, bool, error) {
 	return s.findPreferenceCandidate(ctx, "candidate_id", candidateID, userID)
 }

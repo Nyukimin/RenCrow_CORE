@@ -60,6 +60,7 @@ type BaseRoutes struct {
 	MovieCatalogPreference       http.HandlerFunc
 	MovieTopicCandidatesGenerate http.HandlerFunc
 	HobbyGraph                   http.HandlerFunc
+	MusicDB                      http.HandlerFunc
 	HobbyGraphBootstrap          http.HandlerFunc
 	HobbyGraphInteraction        http.HandlerFunc
 	HobbyGraphRelation           http.HandlerFunc
@@ -123,6 +124,7 @@ func RegisterBaseRoutes(mux *http.ServeMux, deps Dependencies) {
 	registerRoute(mux, "/viewer/movie-catalog/preference", base.MovieCatalogPreference)
 	registerRoute(mux, "/viewer/movie-catalog/topic-candidates/generate", base.MovieTopicCandidatesGenerate)
 	registerRoute(mux, "/viewer/hobby-graph", base.HobbyGraph)
+	registerRoute(mux, "/viewer/music-db", base.MusicDB)
 	registerRoute(mux, "/viewer/hobby-graph/bootstrap", base.HobbyGraphBootstrap)
 	registerRoute(mux, "/viewer/hobby-graph/interaction", base.HobbyGraphInteraction)
 	registerRoute(mux, "/viewer/hobby-graph/relation", base.HobbyGraphRelation)

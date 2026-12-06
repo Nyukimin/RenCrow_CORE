@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
@@ -716,7 +717,7 @@ func (h *EventHub) logPublishedEvent(ev orchestrator.OrchestratorEvent, clientDr
 		log.Printf("[EventHub] disconnect: client too slow (remaining clients=%d)", clientCount)
 		h.notifyClientCountChanged(clientCount)
 	}
-	log.Printf("[EventHub] OnEvent: eventType=%s from=%s to=%s clients=%d", ev.Type, ev.From, ev.To, clientCount)
+	slog.Debug("Viewer event published", "event_type", ev.Type, "from", ev.From, "to", ev.To, "clients", clientCount)
 }
 
 // ClientCount returns the current number of connected SSE clients.

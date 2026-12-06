@@ -76,6 +76,7 @@ path、Config、secret、validator内部errorを開示しない。
 | `POST /v1/memory/import/chatgpt/retry` | evidenceが残る同exportのfailed jobだけを再投入 |
 | `POST /v1/memory/import/chatgpt/finalize` | 検証済みbindingと永続receiptをLLMなしで再照合し、終端receiptを作成 |
 | `POST /viewer/hobby-graph/music/import` | `rencrow.music_catalog.v1`を最大100件検証・import。既定dry-run。未許諾歌詞本文と復元可能featureを拒否 |
+| `GET /viewer/music-db` | Viewerの「歌詞DB」（`/viewer?tab=music-db`）で収集済みの曲を閲覧する。任意の `q` で検索し、`limit`・`offset` でページを指定する。`total` は該当件数、`items` は曲名、アーティスト、出典、保存モード、解析値を含む。 |
 | `GET /viewer/databases/conversation-archive` | Conversation Archive（`memory_archive.db`）の読み取り専用snapshot |
 | `GET /viewer/databases/glossary` | Glossary DBの読み取り専用snapshot |
 | `GET /viewer/databases/tool-registry` | production Worker runtimeとTool Registry DBを統合した有効Toolの読み取り専用snapshot |

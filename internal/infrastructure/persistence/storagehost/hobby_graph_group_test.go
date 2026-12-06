@@ -152,7 +152,7 @@ func TestHobbyGraphGroupRegistersExactClosedContract(t *testing.T) {
 	}
 	want := map[string]bool{
 		"catalog_lookup": false, "lyrics_lookup": false,
-		"viewer_stats": false, "viewer_overview": false,
+		"viewer_stats": false, "viewer_overview": false, "viewer_music_db": false,
 		"candidate_by_id": false, "candidate_by_request": false,
 		"candidate_save": true,
 	}

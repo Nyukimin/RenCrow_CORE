@@ -996,7 +996,8 @@ async function refreshIdleEpisodeDetail(episodeID) {
   state.idleChat.episodeDetailLoading = true;
   renderIdleEpisodes();
   try {
-    const response = await fetch('/viewer/idlechat/episodes?episode_id=' + encodeURIComponent(id));
+    const read = typeof viewerReadOnce === 'function' ? viewerReadOnce : fetch;
+    const response = await read('/viewer/idlechat/episodes?episode_id=' + encodeURIComponent(id));
     if (!response.ok) {
       const text = await response.text();
       throw new Error('詳細取得 HTTP ' + String(response.status) + ': ' + (text || response.statusText || 'episode detail unavailable'));
@@ -1017,7 +1018,8 @@ async function refreshIdleEpisodeDetail(episodeID) {
 async function refreshIdleEpisodes() {
   const forceDetail = !!arguments[0];
   try {
-    const response = await fetch('/viewer/idlechat/episodes');
+    const read = typeof viewerReadOnce === 'function' ? viewerReadOnce : fetch;
+    const response = await read('/viewer/idlechat/episodes');
     if (!response.ok) {
       const text = await response.text();
       throw new Error('一覧取得 HTTP ' + String(response.status) + ': ' + (text || response.statusText || 'episode inventory unavailable'));
@@ -1147,7 +1149,8 @@ function formatIdleChatTranscript(row) {
 
 async function refreshIdleStatus() {
   try {
-    const r = await fetch('/viewer/idlechat/status');
+    const read = typeof viewerReadOnce === 'function' ? viewerReadOnce : fetch;
+    const r = await read('/viewer/idlechat/status');
     if (!r.ok) {
       const text = await r.text();
 	  state.idleChat.topicStockPlayback = null;
@@ -1198,7 +1201,8 @@ async function refreshIdleStatus() {
 
 async function refreshIdleLogs() {
   try {
-    const r = await fetch('/viewer/idlechat/logs?limit=20');
+    const read = typeof viewerReadOnce === 'function' ? viewerReadOnce : fetch;
+    const r = await read('/viewer/idlechat/logs?limit=20');
     if (!r.ok) {
       const text = await r.text();
       state.idleChat.history = [];

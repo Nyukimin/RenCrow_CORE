@@ -1,0 +1,30 @@
+#panel-music-db .music-db-controls{align-items:center}
+#panel-music-db .music-db-search-label{color:var(--t2);font-size:12px;font-weight:700}
+#panel-music-db .music-db-controls input{flex:1;min-width:min(240px,100%)}
+#panel-music-db .music-db-list-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 12px}
+#panel-music-db .music-db-pagination{display:flex;align-items:center;gap:8px}
+#panel-music-db .music-db-results{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(340px,100%),1fr));gap:12px}
+#panel-music-db .music-db-card{min-width:0;padding:16px;border:1px solid var(--border);border-radius:16px;background:var(--surface);box-shadow:0 18px 54px rgba(1,6,20,.2),inset 0 1px 0 rgba(255,255,255,.06);backdrop-filter:blur(18px) saturate(1.08)}
+#panel-music-db .music-db-card-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:12px}
+#panel-music-db .music-db-card h4{min-width:0;margin:0 0 4px;color:var(--t1);font-size:16px;line-height:1.4;overflow-wrap:anywhere}
+#panel-music-db .music-db-card-heading p{color:var(--t2);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+#panel-music-db .music-db-storage-mode{flex:none;max-width:48%;padding:5px 9px;border:1px solid var(--glow-edge);border-radius:999px;background:rgba(128,230,255,.08);color:var(--shiro);font-size:11px;font-weight:700;line-height:1.4;overflow-wrap:anywhere}
+#panel-music-db .music-db-meta{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0 0 12px}
+#panel-music-db .music-db-meta div,#panel-music-db .music-db-metrics div{min-width:0;padding:8px 10px;border:1px solid rgba(132,164,215,.14);border-radius:10px;background:rgba(255,255,255,.025)}
+#panel-music-db .music-db-meta dt,#panel-music-db .music-db-metrics dt{margin-bottom:2px;color:var(--t3);font-size:10px;font-weight:700}
+#panel-music-db .music-db-meta dd,#panel-music-db .music-db-metrics dd{color:var(--t1);font-size:12px;line-height:1.4;overflow-wrap:anywhere}
+#panel-music-db .music-db-meta code{font-size:11px;color:var(--c1)}
+#panel-music-db .music-db-metrics{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+#panel-music-db .music-db-metrics div{padding:6px 8px}
+#panel-music-db .music-db-metrics dt{font-size:10px}
+#panel-music-db .music-db-metrics dd{font-size:11px;font-variant-numeric:tabular-nums}
+#panel-music-db .music-db-card-footer{display:flex;align-items:center;justify-content:flex-end;min-height:34px;padding-top:8px;border-top:1px solid var(--border)}
+#panel-music-db .music-db-source-link{color:var(--shiro);font-size:12px;font-weight:700;text-decoration:none}
+#panel-music-db .music-db-source-link:hover{text-decoration:underline}
+#panel-music-db .music-db-no-link{color:var(--t3);font-size:11px}
+@media (max-width:640px){
+  #panel-music-db .music-db-controls input{width:100%;min-width:0}
+  #panel-music-db .music-db-list-head{align-items:flex-start;flex-direction:column}
+  #panel-music-db .music-db-pagination{width:100%;justify-content:space-between}
+  #panel-music-db .music-db-card{padding:13px}
+}

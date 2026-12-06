@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>RenCrow Live</title>
 <link rel="stylesheet" href="/viewer/assets/css/viewer.css?v=20261128-private-mio-composer-height">
+<link rel="stylesheet" href="/viewer/assets/css/tabs/music-db.css?v=20261206-paged-music-catalog">
 <link rel="stylesheet" href="/viewer/assets/css/tabs/ops.css?v=20260806-prompt-logs-panel">
 <link rel="stylesheet" href="/viewer/assets/css/tabs/llm-ops.css?v=20260915-llm-ops-tab">
 <link rel="stylesheet" href="/viewer/assets/css/tabs/prompt-logs.css?v=20260806-prompt-logs-panel">
@@ -62,6 +63,7 @@
         <option value="glossary-db">用語集</option>
         <option value="movie-db-movies">映画リスト</option>
         <option value="movie-db-people">人物リスト</option>
+        <option value="music-db">歌詞DB</option>
         <option value="person-related-catalog">人物関連情報</option>
         <option value="tool-registry">Tool Registry</option>
       </optgroup>
@@ -105,6 +107,7 @@
       <button class="tab-btn memory-db-tab" data-tab="glossary-db" data-memory-db-tab="true" type="button">用語集</button>
       <button class="tab-btn memory-db-tab" data-tab="movie-db-movies" data-movie-db-mode="movies" data-memory-db-tab="true" type="button">映画リスト</button>
       <button class="tab-btn memory-db-tab" data-tab="movie-db-people" data-movie-db-mode="people" data-memory-db-tab="true" type="button">人物リスト</button>
+      <button class="tab-btn memory-db-tab" data-tab="music-db" data-memory-db-tab="true" type="button">歌詞DB</button>
       <button class="tab-btn memory-db-tab" data-tab="person-related-catalog" data-memory-db-tab="true" type="button">人物関連情報</button>
       <button class="tab-btn memory-db-tab" data-tab="tool-registry" data-memory-db-tab="true" type="button">Tool Registry</button>
     </div>
@@ -1511,6 +1514,28 @@
     </div>
   </section>
 
+  <section id="panel-music-db" class="panel">
+    <div class="panel-head">
+      <h3>歌詞データベース</h3>
+      <div class="sub">曲・アーティスト・提供元を検索できます。歌詞本文は表示しません。</div>
+    </div>
+    <form id="musicDbSearchForm" class="filters music-db-controls" role="search">
+      <label class="music-db-search-label" for="musicDbQuery">曲・アーティスト・提供元</label>
+      <input id="musicDbQuery" type="search" maxlength="160" autocomplete="off" placeholder="曲名、アーティスト、提供元で検索">
+      <button id="musicDbSearchBtn" class="ctl-btn" type="submit">検索</button>
+      <button id="musicDbRefreshBtn" class="ctl-btn" type="button">再読み込み</button>
+    </form>
+    <div class="music-db-list-head">
+      <div id="musicDbStatus" class="daily-desk-muted" aria-live="polite">読み込み前</div>
+      <div class="music-db-pagination" aria-label="歌詞DBページ送り">
+        <button id="musicDbPrevBtn" class="ctl-btn" type="button" disabled>前へ</button>
+        <span id="musicDbPageStatus" class="daily-desk-muted" aria-live="polite">-</span>
+        <button id="musicDbNextBtn" class="ctl-btn" type="button" disabled>次へ</button>
+      </div>
+    </div>
+    <div id="musicDbResults" class="music-db-results" aria-live="polite"></div>
+  </section>
+
   <section id="panel-person-related-catalog" class="panel">
     <div class="panel-head">
       <h3>人物関連情報</h3>
@@ -1974,6 +1999,7 @@
 <script src="/viewer/assets/js/tabs/system.js?v=20260510-tabs-system" defer></script>
 <script src="/viewer/assets/js/tabs/memory.js?v=20260824-user-memory-paging" defer></script>
 <script src="/viewer/assets/js/tabs/movie-db.js?v=20260808-simple-assessment-single-row-list-person-related-v1" defer></script>
+<script src="/viewer/assets/js/tabs/music-db.js?v=20261206-paged-music-catalog" defer></script>
 <script src="/viewer/assets/js/tabs/database-viewers.js?v=20260811-db-capability-catalog" defer></script>
 <script src="/viewer/assets/js/tabs/news-pack.js?v=20260805-news-pack-snapshot" defer></script>
 <script src="/viewer/assets/js/tabs/collection.js?v=20260721-daily-collection" defer></script>

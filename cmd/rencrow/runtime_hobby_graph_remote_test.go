@@ -75,6 +75,28 @@ func TestRuntimeHobbyGraphRemoteViewerUsesTypedOwnerForStatsAndOverview(t *testi
 	}
 }
 
+func TestRuntimeMusicDBViewerUsesSelectedOwnerAndDoesNotFallBackToLocalDatabase(t *testing.T) {
+	fixture := openRuntimeHobbyGraphRPCFixture(t)
+	defer fixture.close()
+	localPath := filepath.Join(t.TempDir(), "missing-parent", "local-hobby.db")
+	handler := runtimeMusicDBViewerHandler(viewer.HobbyGraphOptions{DBPath: localPath}, fixture.remote)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/viewer/music-db?q=reference&limit=1&offset=0", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("remote music DB status=%d body=%s", response.Code, response.Body.String())
+	}
+	var result musiccatalogapp.MusicDBResult
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Total != 1 || len(result.Items) != 1 || result.Items[0].Song != "Blue Bird" || result.Items[0].Artist != "Artist One" || result.Items[0].Source != "reference" || result.Items[0].StorageMode != "hash_only" {
+		t.Fatalf("remote music DB page=%+v", result)
+	}
+	if _, err := os.Stat(localPath); err == nil {
+		t.Fatalf("remote music DB viewer opened local DB path %q", localPath)
+	}
+}
+
 func TestRuntimeHobbyGraphRemoteCandidateUsesAuthenticatedOwnerScope(t *testing.T) {
 	fixture := openRuntimeHobbyGraphRPCFixture(t)
 	defer fixture.close()

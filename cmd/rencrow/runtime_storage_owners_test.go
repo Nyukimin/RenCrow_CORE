@@ -103,6 +103,7 @@ func TestRuntimeStorageOwnersRequiredManifestIsExact(t *testing.T) {
 		{Group: storagehost.GroupHobbyGraph, Op: "catalog_lookup", Mutating: false},
 		{Group: storagehost.GroupHobbyGraph, Op: "lyrics_lookup", Mutating: false},
 		{Group: storagehost.GroupHobbyGraph, Op: "viewer_overview", Mutating: false},
+		{Group: storagehost.GroupHobbyGraph, Op: "viewer_music_db", Mutating: false},
 		{Group: storagehost.GroupHobbyGraph, Op: "viewer_stats", Mutating: false},
 		{Group: storagehost.GroupL1, Op: "append_event", Mutating: true},
 		{Group: storagehost.GroupL1, Op: "get_fresh_search_cache", Mutating: false},
@@ -192,8 +193,8 @@ func TestRuntimeStorageOwnersRequiredManifestIsExact(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("runtime owner manifest mismatch:\n got: %#v\nwant: %#v", got, want)
 	}
-	if len(got) != 105 {
-		t.Fatalf("runtime owner manifest has %d operations, want the 105-operation stable owner manifest", len(got))
+	if len(got) != 106 {
+		t.Fatalf("runtime owner manifest has %d operations, want the 106-operation stable owner manifest", len(got))
 	}
 }
 

@@ -126,7 +126,8 @@ VALUES(?,?,?,'pending',?,'','',0,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
 ON CONFLICT(movie_catalog_person_id) DO UPDATE SET
   person_name=excluded.person_name,
   person_url=excluded.person_url,
-  updated_at=CURRENT_TIMESTAMP`,
+  updated_at=CURRENT_TIMESTAMP
+WHERE person_name IS NOT excluded.person_name OR person_url IS NOT excluded.person_url`,
 		job.MovieCatalogPersonID, job.PersonName, job.PersonURL,
 		job.NextAttemptAt.Format(time.RFC3339), job.LastReason)
 	if err != nil {

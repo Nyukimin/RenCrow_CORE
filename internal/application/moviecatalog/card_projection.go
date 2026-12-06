@@ -26,6 +26,12 @@ type Card struct {
 	Sentiment       string   `json:"sentiment,omitempty"`
 }
 
+type cardProjectionAccumulator struct {
+	card           Card
+	rootIDs        map[string]struct{}
+	provenanceURLs map[string]struct{}
+}
+
 // These aliases make the item kinds explicit for handlers and downstream
 // clients while retaining one deterministic projection implementation.
 type MovieCard = Card
@@ -44,7 +50,15 @@ func Cards(db *sql.DB, limit int, offset int) (int, []Card, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	projected := map[string]*Card{}
+	hasMoviePeople := len(roots) > 0 && tableExists(db, "movie_people")
+	hasMovieRelatedCredits := false
+	for _, root := range roots {
+		if root.Kind == "movie" {
+			hasMovieRelatedCredits = tableExists(db, "movie_related_credits")
+			break
+		}
+	}
+	projected := map[string]*cardProjectionAccumulator{}
 	for _, root := range roots {
 		addProjectedCard(projected, Card{
 			Kind:            root.Kind,
@@ -59,36 +73,37 @@ func Cards(db *sql.DB, limit int, offset int) (int, []Card, error) {
 			Familiarity:     root.Familiarity,
 			Sentiment:       root.Sentiment,
 		})
-		if err := projectDirectMoviePeople(db, root, projected); err != nil {
-			return 0, nil, err
+		if hasMoviePeople {
+			if err := projectDirectMoviePeople(db, root, projected); err != nil {
+				return 0, nil, err
+			}
 		}
-		if root.Kind == "movie" && tableExists(db, "movie_related_credits") {
+		if root.Kind == "movie" && hasMovieRelatedCredits {
 			if err := projectDirectCredits(db, root, projected); err != nil {
 				return 0, nil, err
 			}
 		}
 	}
 
-	cards := make([]Card, 0, len(projected))
-	for _, card := range projected {
-		card.RootIDs = sortedUniqueStrings(card.RootIDs)
-		card.ProvenanceURLs = sortedUniqueStrings(card.ProvenanceURLs)
-		cards = append(cards, *card)
+	cards := make([]*cardProjectionAccumulator, 0, len(projected))
+	for _, accumulated := range projected {
+		cards = append(cards, accumulated)
 	}
 	sort.Slice(cards, func(i, j int) bool {
-		if cards[i].Depth != cards[j].Depth {
-			return cards[i].Depth < cards[j].Depth
+		left, right := cards[i].card, cards[j].card
+		if left.Depth != right.Depth {
+			return left.Depth < right.Depth
 		}
-		if cards[i].Kind != cards[j].Kind {
-			return cards[i].Kind < cards[j].Kind
+		if left.Kind != right.Kind {
+			return left.Kind < right.Kind
 		}
-		if cards[i].TargetLabel != cards[j].TargetLabel {
-			return cards[i].TargetLabel < cards[j].TargetLabel
+		if left.TargetLabel != right.TargetLabel {
+			return left.TargetLabel < right.TargetLabel
 		}
-		if cards[i].TargetID != cards[j].TargetID {
-			return cards[i].TargetID < cards[j].TargetID
+		if left.TargetID != right.TargetID {
+			return left.TargetID < right.TargetID
 		}
-		return cards[i].RelationType < cards[j].RelationType
+		return left.RelationType < right.RelationType
 	})
 	total := len(cards)
 	if offset < 0 {
@@ -100,7 +115,14 @@ func Cards(db *sql.DB, limit int, offset int) (int, []Card, error) {
 	if limit <= 0 || offset+limit > len(cards) {
 		limit = len(cards) - offset
 	}
-	return total, cards[offset : offset+limit], nil
+	page := make([]Card, 0, limit)
+	for _, accumulated := range cards[offset : offset+limit] {
+		card := accumulated.card
+		card.RootIDs = sortedProjectionValues(accumulated.rootIDs)
+		card.ProvenanceURLs = sortedProjectionValues(accumulated.provenanceURLs)
+		page = append(page, card)
+	}
+	return total, page, nil
 }
 
 // ProjectCards is a descriptive alias for callers that want to distinguish
@@ -109,7 +131,7 @@ func ProjectCards(db *sql.DB, limit int, offset int) (int, []Card, error) {
 	return Cards(db, limit, offset)
 }
 
-func addProjectedCard(projected map[string]*Card, incoming Card) {
+func addProjectedCard(projected map[string]*cardProjectionAccumulator, incoming Card) {
 	incoming.Kind = strings.ToLower(strings.TrimSpace(incoming.Kind))
 	incoming.TargetID = strings.TrimSpace(incoming.TargetID)
 	incoming.TargetLabel = strings.TrimSpace(incoming.TargetLabel)
@@ -118,42 +140,68 @@ func addProjectedCard(projected map[string]*Card, incoming Card) {
 	if incoming.ValidationState == "" {
 		incoming.ValidationState = "validated"
 	}
-	incoming.RootIDs = sortedUniqueStrings(incoming.RootIDs)
-	incoming.ProvenanceURLs = sortedUniqueStrings(incoming.ProvenanceURLs)
 	key := cardProjectionKey(incoming)
-	if previous, ok := projected[key]; ok {
-		if incoming.Depth < previous.Depth {
-			// Preserve the lowest depth, but do not lose roots and provenance
-			// collected through another path.
-			incoming.RootIDs = sortedUniqueStrings(append(incoming.RootIDs, previous.RootIDs...))
-			incoming.ProvenanceURLs = sortedUniqueStrings(append(incoming.ProvenanceURLs, previous.ProvenanceURLs...))
-			*previous = incoming
-			return
+	previous, ok := projected[key]
+	if !ok {
+		previous = &cardProjectionAccumulator{
+			card:           incoming,
+			rootIDs:        make(map[string]struct{}, len(incoming.RootIDs)),
+			provenanceURLs: make(map[string]struct{}, len(incoming.ProvenanceURLs)),
 		}
-		previous.RootIDs = sortedUniqueStrings(append(previous.RootIDs, incoming.RootIDs...))
-		previous.ProvenanceURLs = sortedUniqueStrings(append(previous.ProvenanceURLs, incoming.ProvenanceURLs...))
-		if previous.TargetLabel == "" {
-			previous.TargetLabel = incoming.TargetLabel
-		}
-		if previous.TargetURL == "" {
-			previous.TargetURL = incoming.TargetURL
-		}
-		if previous.RelationType == "" || incoming.RelationType < previous.RelationType {
-			previous.RelationType = incoming.RelationType
-			previous.RelationSource = incoming.RelationSource
-		}
-		if projectionStateRank(incoming.ValidationState) > projectionStateRank(previous.ValidationState) {
-			previous.ValidationState = incoming.ValidationState
-		}
-		if previous.Familiarity == "" {
-			previous.Familiarity = incoming.Familiarity
-		}
-		if previous.Sentiment == "" {
-			previous.Sentiment = incoming.Sentiment
-		}
+		addProjectionValues(previous.rootIDs, incoming.RootIDs)
+		addProjectionValues(previous.provenanceURLs, incoming.ProvenanceURLs)
+		previous.card.RootIDs = nil
+		previous.card.ProvenanceURLs = nil
+		projected[key] = previous
 		return
 	}
-	projected[key] = &incoming
+	addProjectionValues(previous.rootIDs, incoming.RootIDs)
+	addProjectionValues(previous.provenanceURLs, incoming.ProvenanceURLs)
+	if incoming.Depth < previous.card.Depth {
+		// Preserve the lowest depth while the accumulator retains every root
+		// and provenance URL collected through another path.
+		previous.card = incoming
+		previous.card.RootIDs = nil
+		previous.card.ProvenanceURLs = nil
+		return
+	}
+	if previous.card.TargetLabel == "" {
+		previous.card.TargetLabel = incoming.TargetLabel
+	}
+	if previous.card.TargetURL == "" {
+		previous.card.TargetURL = incoming.TargetURL
+	}
+	if previous.card.RelationType == "" || incoming.RelationType < previous.card.RelationType {
+		previous.card.RelationType = incoming.RelationType
+		previous.card.RelationSource = incoming.RelationSource
+	}
+	if projectionStateRank(incoming.ValidationState) > projectionStateRank(previous.card.ValidationState) {
+		previous.card.ValidationState = incoming.ValidationState
+	}
+	if previous.card.Familiarity == "" {
+		previous.card.Familiarity = incoming.Familiarity
+	}
+	if previous.card.Sentiment == "" {
+		previous.card.Sentiment = incoming.Sentiment
+	}
+}
+
+func addProjectionValues(values map[string]struct{}, incoming []string) {
+	for _, value := range incoming {
+		value = strings.TrimSpace(value)
+		if value != "" {
+			values[value] = struct{}{}
+		}
+	}
+}
+
+func sortedProjectionValues(values map[string]struct{}) []string {
+	out := make([]string, 0, len(values))
+	for value := range values {
+		out = append(out, value)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func projectionStateRank(state string) int {
@@ -176,10 +224,7 @@ func cardProjectionKey(card Card) string {
 	return card.Kind + "\x00partial\x00" + normalizeCardText(card.TargetLabel) + "\x00" + normalizeCardText(card.RelationType) + "\x00" + strings.Join(sortedUniqueStrings(card.ProvenanceURLs), "\x00")
 }
 
-func projectDirectMoviePeople(db *sql.DB, root CardRoot, projected map[string]*Card) error {
-	if !tableExists(db, "movie_people") {
-		return nil
-	}
+func projectDirectMoviePeople(db *sql.DB, root CardRoot, projected map[string]*cardProjectionAccumulator) error {
 	if root.Kind == "movie" {
 		rows, err := db.Query(`
 SELECT mp.person_id,
@@ -235,7 +280,7 @@ WHERE mp.person_id=?`, root.TargetID)
 	return rows.Err()
 }
 
-func projectDirectCredits(db *sql.DB, root CardRoot, projected map[string]*Card) error {
+func projectDirectCredits(db *sql.DB, root CardRoot, projected map[string]*cardProjectionAccumulator) error {
 	rows, err := db.Query(`
 SELECT target_kind, COALESCE(target_id,''), target_label, COALESCE(target_url,''),
        relation_type, source, validation_state, provenance_json

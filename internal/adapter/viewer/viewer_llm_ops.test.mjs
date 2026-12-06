@@ -374,7 +374,7 @@ test('LLM Ops tab is wired into viewer.html and viewer.js', () => {
   }
   assert.match(html, /Manual Refresh/);
   assert.match(viewer, /'llm-ops': document\.getElementById\('panel-llm-ops'\)/);
-  assert.match(viewer, /if \(tab === 'llm-ops' && typeof refreshLlmOpsData === 'function'\) refreshLlmOpsData\(\);/);
+  assert.match(viewer, /else if \(tab === 'llm-ops' && typeof refreshLlmOpsData === 'function'\)\s*\{\s*refreshLlmOpsData\(\);/);
 
   const panel = html.slice(html.indexOf('id="panel-llm-ops"'), html.indexOf('id="panel-overview"'));
   assert.match(panel, /<details class="llm-ops-details" id="llmOpsFitDetails">/);

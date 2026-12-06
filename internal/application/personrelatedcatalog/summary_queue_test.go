@@ -73,6 +73,10 @@ func TestSummaryQueueEnqueueIsIdempotentAndImportEnqueuesMissingSummary(t *testi
 	if err := EnqueueSummaryJob(ctx, hobbyDB, job); err != nil {
 		t.Fatal(err)
 	}
+	var changed int
+	if err := hobbyDB.QueryRow("SELECT changes()").Scan(&changed); err != nil || changed != 0 {
+		t.Fatalf("unchanged job rewrote %d rows: %v", changed, err)
+	}
 	assertCount(t, hobbyDB, "hobby_summary_jobs", 1)
 
 	artifact := validArtifact(t)

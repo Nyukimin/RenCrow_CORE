@@ -65,6 +65,13 @@ func TestIdentityJobEnqueueIsIdempotentAndDoesNotResetLease(t *testing.T) {
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("claim=%#v err=%v", claimed, err)
 	}
+	if err := EnqueueIdentityJob(ctx, db, job); err != nil {
+		t.Fatal(err)
+	}
+	var changed int
+	if err := db.QueryRow("SELECT changes()").Scan(&changed); err != nil || changed != 0 {
+		t.Fatalf("unchanged job rewrote %d rows: %v", changed, err)
+	}
 	job.PersonName = "更新後の名前"
 	job.NextAttemptAt = job.NextAttemptAt.Add(time.Hour)
 	if err := EnqueueIdentityJob(ctx, db, job); err != nil {

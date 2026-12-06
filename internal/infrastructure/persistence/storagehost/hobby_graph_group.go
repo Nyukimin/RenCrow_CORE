@@ -27,6 +27,7 @@ type HobbyGraphGroupOwner interface {
 	LookupLyrics(context.Context, musiccatalog.LyricsRequest) (musiccatalog.LyricsResult, error)
 	ViewerStats(context.Context) (map[string]int, error)
 	ViewerOverview(context.Context, int) (musiccatalog.StorageHostOverview, error)
+	BrowseMusicDB(context.Context, musiccatalog.MusicDBRequest) (musiccatalog.MusicDBResult, error)
 	FindPreferenceCandidateByID(context.Context, string, string) (musiccatalog.StorageHostPreferenceCandidate, bool, error)
 	FindPreferenceCandidateByRequestID(context.Context, string, string) (musiccatalog.StorageHostPreferenceCandidate, bool, error)
 	SavePreferenceCandidate(context.Context, musiccatalog.StorageHostOperationIdentity, musiccatalog.StorageHostPreferenceCandidate) (musiccatalog.StorageHostCandidateResult, error)
@@ -46,6 +47,12 @@ type hobbyGraphLyricsPayload struct {
 	Language    string `json:"language,omitempty"`
 	Information string `json:"information"`
 	Limit       int    `json:"limit,omitempty"`
+}
+
+type hobbyGraphMusicDBPayload struct {
+	Query  string `json:"q"`
+	Limit  int    `json:"limit"`
+	Offset int    `json:"offset"`
 }
 
 type hobbyGraphCandidateByIDPayload struct {
@@ -143,6 +150,26 @@ func RegisterHobbyGraphGroup(handler *Handler, owner HobbyGraphGroupOwner) error
 		}
 		if !validHobbyGraphStats(result.Stats) || result.Items == nil || result.Relations == nil || result.Interactions == nil || result.TopicCandidates == nil || len(result.Items) > payload.Limit || len(result.Relations) > payload.Limit || len(result.Interactions) > payload.Limit || len(result.TopicCandidates) > payload.Limit {
 			return nil, NewError(ErrorCodeStoreUnavailable, "hobby graph overview result is malformed")
+		}
+		return boundedHobbyGraphResult(result)
+	}); err != nil {
+		return err
+	}
+	if err := handler.Register(GroupHobbyGraph, "viewer_music_db", false, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var payload hobbyGraphMusicDBPayload
+		if decodeHobbyGraphPayload(raw, &payload) != nil {
+			return nil, NewError(ErrorCodeSchemaRejected, "hobby graph music database query rejected")
+		}
+		request := musiccatalog.MusicDBRequest{Query: payload.Query, Limit: payload.Limit, Offset: payload.Offset}
+		if musiccatalog.ValidateMusicDBRequest(request) != nil {
+			return nil, NewError(ErrorCodeSchemaRejected, "hobby graph music database query rejected")
+		}
+		result, err := owner.BrowseMusicDB(ctx, request)
+		if err != nil {
+			return nil, NewError(ErrorCodeStoreUnavailable, "hobby graph music database query failed")
+		}
+		if !validHobbyGraphMusicDBResult(result, request) {
+			return nil, NewError(ErrorCodeStoreUnavailable, "hobby graph music database result is malformed")
 		}
 		return boundedHobbyGraphResult(result)
 	}); err != nil {
@@ -257,6 +284,10 @@ func validHobbyGraphLyricsPayload(p hobbyGraphLyricsPayload) bool {
 	default:
 		return false
 	}
+}
+
+func validHobbyGraphMusicDBResult(result musiccatalog.MusicDBResult, request musiccatalog.MusicDBRequest) bool {
+	return musiccatalog.ValidateMusicDBResult(result, request) == nil
 }
 
 func validHobbyGraphLyricsResult(result musiccatalog.LyricsResult, p hobbyGraphLyricsPayload) bool {
@@ -449,6 +480,23 @@ func (c *HobbyGraphClient) ViewerOverview(ctx context.Context, limit int) (music
 	}
 	if !validHobbyGraphStats(result.Stats) || result.Items == nil || result.Relations == nil || result.Interactions == nil || result.TopicCandidates == nil || len(result.Items) > limit || len(result.Relations) > limit || len(result.Interactions) > limit || len(result.TopicCandidates) > limit {
 		return musiccatalog.StorageHostOverview{}, NewError(ErrorCodeOutcomeUnknown, "hobby graph overview result is malformed")
+	}
+	return result, nil
+}
+
+func (c *HobbyGraphClient) BrowseMusicDB(ctx context.Context, request musiccatalog.MusicDBRequest) (musiccatalog.MusicDBResult, error) {
+	if c == nil || c.client == nil {
+		return musiccatalog.MusicDBResult{}, NewError(ErrorCodeStoreUnavailable, "hobby graph client is unavailable")
+	}
+	if musiccatalog.ValidateMusicDBRequest(request) != nil {
+		return musiccatalog.MusicDBResult{}, NewError(ErrorCodeSchemaRejected, "hobby graph music database query rejected")
+	}
+	var result musiccatalog.MusicDBResult
+	if err := c.client.Call(ctx, GroupHobbyGraph, "viewer_music_db", hobbyGraphMusicDBPayload{Query: request.Query, Limit: request.Limit, Offset: request.Offset}, &result); err != nil {
+		return musiccatalog.MusicDBResult{}, err
+	}
+	if !validHobbyGraphMusicDBResult(result, request) {
+		return musiccatalog.MusicDBResult{}, NewError(ErrorCodeOutcomeUnknown, "hobby graph music database result is malformed")
 	}
 	return result, nil
 }

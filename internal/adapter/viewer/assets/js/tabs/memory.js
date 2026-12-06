@@ -1,6 +1,10 @@
 // Memory tab module: memory snapshots, layers, source registry, and recall traces.
 let userMemoryOffset = 0;
 const userMemoryPageSize = 50;
+function memoryViewerRead(url, options) {
+  const read = typeof viewerReadOnce === 'function' ? viewerReadOnce : fetch;
+  return read(url, options);
+}
 function renderMemorySnapshot() {
   const snap = state.memory.snapshot || {};
   const fetchError = String(state.memory.memorySnapshotFetchError || '');
@@ -142,7 +146,7 @@ function refreshMemoryLayers() {
   if (memorySession && memorySession.value.trim()) params.set('session_id', memorySession.value.trim());
   if (memoryNamespace && memoryNamespace.value.trim()) params.set('namespace', memoryNamespace.value.trim());
   if (memoryDomain && memoryDomain.value.trim()) params.set('domain', memoryDomain.value.trim());
-  fetch('/viewer/memory/layers?' + params.toString())
+  memoryViewerRead('/viewer/memory/layers?' + params.toString())
     .then((r) => {
       if (!r.ok) {
         return r.text().then((body) => {
@@ -200,7 +204,7 @@ function refreshMemoryRecallPack() {
   params.set('user_id', 'ren');
   if (memorySession && memorySession.value.trim()) params.set('session_id', memorySession.value.trim());
   if (memoryDomain && memoryDomain.value.trim()) params.set('domain', memoryDomain.value.trim());
-  fetch('/viewer/memory/recall-pack?' + params.toString())
+  memoryViewerRead('/viewer/memory/recall-pack?' + params.toString())
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -274,7 +278,7 @@ function refreshUserMemory() {
   params.set('offset', String(userMemoryOffset));
   if (userMemoryStateFilter && userMemoryStateFilter.value) params.set('state', userMemoryStateFilter.value);
   if (userMemoryQuery && userMemoryQuery.value.trim()) params.set('q', userMemoryQuery.value.trim());
-  fetch('/viewer/memory/user?' + params.toString())
+  memoryViewerRead('/viewer/memory/user?' + params.toString())
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -981,7 +985,7 @@ function refreshKnowledgeMemoryLedger() {
   const requestToken = knowledgeMemoryOwnerToken();
   const headers = knowledgeMemoryOwnerRequestHeaders('GET');
   knowledgeMemoryOwnerStatus(requestToken ? '本人の知識を読み込み中…' : '公開の知識を読み込み中…');
-  fetch('/viewer/knowledge-memory?limit=20', {cache: 'no-store', headers})
+  memoryViewerRead('/viewer/knowledge-memory?limit=20', {cache: 'no-store', headers})
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -1042,7 +1046,7 @@ function fetchMemoryKnowledgeDetail(detailType, id) {
   if (!type || !detailID) return;
   const requestGeneration = knowledgeMemoryOwnerGeneration();
   const requestToken = knowledgeMemoryOwnerToken();
-  fetch('/viewer/knowledge-memory?detail_type=' + encodeURIComponent(type) + '&id=' + encodeURIComponent(detailID) + '&limit=100', {cache: 'no-store', headers: knowledgeMemoryOwnerRequestHeaders('GET')})
+  memoryViewerRead('/viewer/knowledge-memory?detail_type=' + encodeURIComponent(type) + '&id=' + encodeURIComponent(detailID) + '&limit=100', {cache: 'no-store', headers: knowledgeMemoryOwnerRequestHeaders('GET')})
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -1074,7 +1078,7 @@ function refreshMemoryEvents() {
   const params = new URLSearchParams();
   params.set('limit', '20');
   params.set('namespace', memoryEventNamespaceValue());
-  fetch('/viewer/memory/events?' + params.toString())
+  memoryViewerRead('/viewer/memory/events?' + params.toString())
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -1209,7 +1213,7 @@ function refreshDomainGraphAssertions() {
   if (entityType && String(entityType.value || '').trim()) params.set('entity_type', String(entityType.value || '').trim());
   if (sourceID && String(sourceID.value || '').trim()) params.set('source_id', String(sourceID.value || '').trim());
   if (status && status.value) params.set('validation_status', status.value);
-  fetch('/viewer/domain-graph/assertions?' + params.toString())
+  memoryViewerRead('/viewer/domain-graph/assertions?' + params.toString())
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -1347,7 +1351,7 @@ function sourceRegistryInputValue(id) {
 function refreshSourceRegistryStaging() {
   const statusEl = document.getElementById('sourceRegistryStagingStatus');
   const status = statusEl && statusEl.value ? statusEl.value : 'pending';
-  fetch('/viewer/source-registry?action=staging&status=' + encodeURIComponent(status) + '&limit=20')
+  memoryViewerRead('/viewer/source-registry?action=staging&status=' + encodeURIComponent(status) + '&limit=20')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -1475,7 +1479,7 @@ function runSourceRegistryEntry(sourceID) {
 }
 
 function refreshSourceRegistry() {
-  fetch('/viewer/source-registry')
+  memoryViewerRead('/viewer/source-registry')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -1532,7 +1536,7 @@ function saveSourceRegistryEntry() {
 }
 
 function exportSourceRegistryYAML() {
-  fetch('/viewer/source-registry?format=yaml')
+  memoryViewerRead('/viewer/source-registry?format=yaml')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -1579,7 +1583,7 @@ function refreshMemorySnapshot() {
   if (memoryNamespace && memoryNamespace.value.trim()) params.set('namespace', memoryNamespace.value.trim());
   if (memoryCategory && memoryCategory.value.trim()) params.set('category', memoryCategory.value.trim());
   if (memoryDomain && memoryDomain.value.trim()) params.set('domain', memoryDomain.value.trim());
-  fetch('/viewer/memory/snapshot?' + params.toString())
+  memoryViewerRead('/viewer/memory/snapshot?' + params.toString())
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -1739,7 +1743,7 @@ function recallTraceWarning(item, status) {
 function refreshRecallTraces() {
   const params = new URLSearchParams();
   params.set('limit', '20');
-  fetch('/viewer/recall/traces?' + params.toString())
+  memoryViewerRead('/viewer/recall/traces?' + params.toString())
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {

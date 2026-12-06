@@ -5,10 +5,17 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
+	"unicode/utf8"
 )
 
-const defaultLimit = 10
+const (
+	defaultLimit         = 10
+	musicDBMaxPage       = 100
+	musicDBMaxOffset     = 1000000
+	musicDBMaxQueryRunes = 256
+)
 
 type CatalogRequest struct {
 	Kind   string
@@ -91,6 +98,34 @@ type LyricsResult struct {
 	Lyrics      []LyricsEntry   `json:"lyrics,omitempty"`
 	Syntax      []SyntaxFeature `json:"syntax,omitempty"`
 	Candidates  []CatalogItem   `json:"candidates,omitempty"`
+}
+
+type MusicDBRequest struct {
+	Query  string
+	Limit  int
+	Offset int
+}
+
+type MusicDBItem struct {
+	Song                 string   `json:"song"`
+	Artist               string   `json:"artist"`
+	CanonicalURL         string   `json:"canonical_url"`
+	Source               string   `json:"source"`
+	Language             string   `json:"language"`
+	StorageMode          string   `json:"storage_mode"`
+	RightsStatus         string   `json:"rights_status"`
+	TokenCount           *int     `json:"token_count,omitempty"`
+	LineCount            *int     `json:"line_count,omitempty"`
+	VocabularySize       *int     `json:"vocabulary_size,omitempty"`
+	UniqueRatio          *float64 `json:"unique_ratio,omitempty"`
+	RepeatedLineCount    *int     `json:"repeated_line_count,omitempty"`
+	QuestionLineCount    *int     `json:"question_line_count,omitempty"`
+	ExclamationLineCount *int     `json:"exclamation_line_count,omitempty"`
+}
+
+type MusicDBResult struct {
+	Total int           `json:"total"`
+	Items []MusicDBItem `json:"items"`
 }
 
 func ValidateIndexedSchema(ctx context.Context, db *sql.DB) error {
@@ -274,6 +309,170 @@ FROM hobby_music_syntax_features WHERE song_item_id=? AND non_reconstructable=1`
 		return LyricsResult{}, fmt.Errorf("information must be rights, syntax, or full_text")
 	}
 	return result, nil
+}
+
+func ValidateMusicDBRequest(req MusicDBRequest) error {
+	if !utf8.ValidString(req.Query) || strings.ContainsRune(req.Query, 0) || utf8.RuneCountInString(req.Query) > musicDBMaxQueryRunes {
+		return fmt.Errorf("music database query is invalid")
+	}
+	if req.Limit < 1 || req.Limit > musicDBMaxPage {
+		return fmt.Errorf("music database limit is invalid")
+	}
+	if req.Offset < 0 || req.Offset > musicDBMaxOffset {
+		return fmt.Errorf("music database offset is invalid")
+	}
+	return nil
+}
+
+func ValidateMusicDBResult(result MusicDBResult, request MusicDBRequest) error {
+	if err := ValidateMusicDBRequest(request); err != nil {
+		return err
+	}
+	if result.Total < 0 || result.Items == nil || len(result.Items) > request.Limit || (len(result.Items) > 0 && request.Offset+len(result.Items) > result.Total) {
+		return fmt.Errorf("music database result is invalid")
+	}
+	for _, item := range result.Items {
+		if !validMusicDBText(item.Song, 2000, true) || !validMusicDBText(item.Artist, 2000, false) || !validMusicDBText(item.CanonicalURL, 4096, false) || !validMusicDBText(item.Source, 256, true) || !validMusicDBText(item.Language, 32, false) {
+			return fmt.Errorf("music database item text is invalid")
+		}
+		if item.StorageMode != "reference_only" && item.StorageMode != "hash_only" && item.StorageMode != "full_text" {
+			return fmt.Errorf("music database storage mode is invalid")
+		}
+		if item.RightsStatus != "licensed" && item.RightsStatus != "public_domain" && item.RightsStatus != "user_owned" && item.RightsStatus != "unknown" && item.RightsStatus != "restricted" {
+			return fmt.Errorf("music database rights status is invalid")
+		}
+		for _, count := range []*int{item.TokenCount, item.LineCount, item.VocabularySize, item.RepeatedLineCount, item.QuestionLineCount, item.ExclamationLineCount} {
+			if count != nil && *count < 0 {
+				return fmt.Errorf("music database analysis count is invalid")
+			}
+		}
+		if item.UniqueRatio != nil && (math.IsNaN(*item.UniqueRatio) || math.IsInf(*item.UniqueRatio, 0) || *item.UniqueRatio < 0 || *item.UniqueRatio > 1) {
+			return fmt.Errorf("music database analysis ratio is invalid")
+		}
+	}
+	return nil
+}
+
+func validMusicDBText(value string, maxRunes int, required bool) bool {
+	return utf8.ValidString(value) && !strings.ContainsRune(value, 0) && !strings.ContainsRune(value, utf8.RuneError) && utf8.RuneCountInString(value) <= maxRunes && (!required || strings.TrimSpace(value) != "")
+}
+
+func BrowseMusicDB(ctx context.Context, db *sql.DB, req MusicDBRequest) (MusicDBResult, error) {
+	if db == nil {
+		return MusicDBResult{}, fmt.Errorf("music database is nil")
+	}
+	if err := ValidateMusicDBRequest(req); err != nil {
+		return MusicDBResult{}, err
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return MusicDBResult{}, err
+	}
+	defer tx.Rollback()
+	query := strings.TrimSpace(req.Query)
+	where := `(? = '' OR instr(lower(s.title), lower(?)) > 0 OR instr(lower(l.source), lower(?)) > 0 OR instr(lower(l.language), lower(?)) > 0 OR instr(lower(l.canonical_url), lower(?)) > 0 OR EXISTS (
+  SELECT 1 FROM hobby_relations r
+  JOIN hobby_items a ON a.item_id = r.from_item_id
+  WHERE r.to_item_id = s.item_id AND r.relation_type = 'performed'
+    AND a.category = 'music' AND a.item_type = 'artist'
+    AND instr(lower(a.title), lower(?)) > 0
+))`
+	searchArgs := []any{query, query, query, query, query, query}
+	var result MusicDBResult
+	if err := tx.QueryRowContext(ctx, `
+SELECT COUNT(*)
+FROM hobby_music_lyrics l
+JOIN hobby_items s ON s.item_id = l.song_item_id AND s.category = 'music' AND s.item_type = 'song'
+WHERE `+where, searchArgs...).Scan(&result.Total); err != nil {
+		return MusicDBResult{}, err
+	}
+	rows, err := tx.QueryContext(ctx, `
+SELECT s.title,
+  COALESCE((SELECT group_concat(artist_title, ', ') FROM (
+    SELECT DISTINCT a.title AS artist_title
+    FROM hobby_relations r
+    JOIN hobby_items a ON a.item_id = r.from_item_id AND a.category = 'music' AND a.item_type = 'artist'
+    WHERE r.to_item_id = s.item_id AND r.relation_type = 'performed'
+    ORDER BY a.title
+  )), ''),
+  COALESCE(NULLIF(l.canonical_url, ''), s.canonical_url, ''), l.source, l.language, l.storage_mode, l.rights_status,
+  f.token_count, f.line_count, f.vocabulary_size, COALESCE(f.features_json, '')
+FROM hobby_music_lyrics l
+JOIN hobby_items s ON s.item_id = l.song_item_id AND s.category = 'music' AND s.item_type = 'song'
+LEFT JOIN hobby_music_syntax_features f ON f.feature_id = (
+  SELECT sf.feature_id
+  FROM hobby_music_syntax_features sf
+  WHERE sf.song_item_id = l.song_item_id AND sf.lyrics_source = l.source
+    AND sf.language = l.language AND sf.source_content_sha256 = l.content_sha256
+    AND sf.non_reconstructable = 1
+  ORDER BY sf.generated_at DESC, sf.feature_id
+  LIMIT 1
+)
+WHERE `+where+`
+ORDER BY l.updated_at DESC, s.title, l.language, l.source, l.lyrics_id
+LIMIT ? OFFSET ?`, append(searchArgs, req.Limit, req.Offset)...)
+	if err != nil {
+		return MusicDBResult{}, err
+	}
+	defer rows.Close()
+	result.Items = make([]MusicDBItem, 0, req.Limit)
+	for rows.Next() {
+		var item MusicDBItem
+		var tokenCount, lineCount, vocabularySize sql.NullInt64
+		var rawFeatures string
+		if err := rows.Scan(&item.Song, &item.Artist, &item.CanonicalURL, &item.Source, &item.Language, &item.StorageMode, &item.RightsStatus, &tokenCount, &lineCount, &vocabularySize, &rawFeatures); err != nil {
+			return MusicDBResult{}, err
+		}
+		item.TokenCount = nullableMusicDBInt(tokenCount)
+		item.LineCount = nullableMusicDBInt(lineCount)
+		item.VocabularySize = nullableMusicDBInt(vocabularySize)
+		if rawFeatures != "" && len(rawFeatures) <= 16<<10 {
+			var summary struct {
+				UniqueRatio          *float64 `json:"unique_ratio"`
+				RepeatedLineCount    *int     `json:"repeated_line_count"`
+				QuestionLineCount    *int     `json:"question_line_count"`
+				ExclamationLineCount *int     `json:"exclamation_line_count"`
+				NonReconstructable   bool     `json:"non_reconstructable"`
+			}
+			if json.Unmarshal([]byte(rawFeatures), &summary) == nil && summary.NonReconstructable {
+				if summary.UniqueRatio != nil && *summary.UniqueRatio >= 0 && *summary.UniqueRatio <= 1 {
+					item.UniqueRatio = summary.UniqueRatio
+				}
+				item.RepeatedLineCount = nonnegativeMusicDBInt(summary.RepeatedLineCount)
+				item.QuestionLineCount = nonnegativeMusicDBInt(summary.QuestionLineCount)
+				item.ExclamationLineCount = nonnegativeMusicDBInt(summary.ExclamationLineCount)
+			}
+		}
+		result.Items = append(result.Items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return MusicDBResult{}, err
+	}
+	if err := rows.Close(); err != nil {
+		return MusicDBResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return MusicDBResult{}, err
+	}
+	if err := ValidateMusicDBResult(result, req); err != nil {
+		return MusicDBResult{}, err
+	}
+	return result, nil
+}
+
+func nullableMusicDBInt(value sql.NullInt64) *int {
+	if !value.Valid || value.Int64 < 0 {
+		return nil
+	}
+	converted := int(value.Int64)
+	return &converted
+}
+
+func nonnegativeMusicDBInt(value *int) *int {
+	if value == nil || *value < 0 {
+		return nil
+	}
+	return value
 }
 
 type rowScanner interface{ Scan(...any) error }

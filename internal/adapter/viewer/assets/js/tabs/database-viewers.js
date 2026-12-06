@@ -13,7 +13,10 @@ function databaseViewerEscape(value) {
 }
 
 function databaseViewerRequest(path) {
-  return fetch(path, {cache: 'no-store'}).then((response) => {
+  const request = typeof viewerReadOnce === 'function'
+    ? viewerReadOnce(path, {cache: 'no-store'})
+    : fetch(path, {cache: 'no-store'});
+  return request.then((response) => {
     if (!response.ok) {
       return response.text().then((body) => {
         throw new Error(body || ('HTTP ' + String(response.status)));

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -32,6 +33,67 @@ func TestHobbyMusicImportDryRunAndApply(t *testing.T) {
 	db.QueryRow(`SELECT COUNT(*) FROM hobby_music_syntax_features`).Scan(&features)
 	if items != 2 || lyrics != 1 || features != 1 {
 		t.Fatalf("items=%d lyrics=%d features=%d", items, lyrics, features)
+	}
+}
+
+func TestHobbyMusicImportReplayWritesNoWALFrames(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "replay.sqlite")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	ctx := t.Context()
+	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureHobbyGraphTables(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	a := hobbyMusicArtifact{Provider: "lyricfind", SourceRecordID: "1", Artist: "artist", Song: "song", Language: "ja", StorageMode: "reference_only", RightsStatus: "unknown", ContentSHA256: "abc"}
+	a.Syntax.NonReconstructable = true
+	apply := func() {
+		t.Helper()
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if err := importHobbyMusicArtifact(ctx, tx, a); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply()
+	if _, err := db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 100; i++ {
+		apply()
+	}
+	info, err := os.Stat(path + "-wal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != 0 {
+		t.Fatalf("identical imports appended %d WAL bytes", info.Size())
+	}
+	a.RightsStatus = "restricted"
+	a.Syntax.TokenCount = 3
+	apply()
+	var rights string
+	var tokens int
+	if err := db.QueryRow("SELECT rights_status FROM hobby_music_lyrics").Scan(&rights); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow("SELECT token_count FROM hobby_music_syntax_features").Scan(&tokens); err != nil {
+		t.Fatal(err)
+	}
+	if rights != a.RightsStatus || tokens != a.Syntax.TokenCount {
+		t.Fatalf("changed metadata lost: %s, %d", rights, tokens)
 	}
 }
 

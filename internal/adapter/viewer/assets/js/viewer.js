@@ -525,6 +525,55 @@ function viewerPageIsVisible() {
   return typeof document === 'undefined' || document.visibilityState !== 'hidden';
 }
 
+let viewerPageWasVisible = viewerPageIsVisible();
+
+function refreshVisibleViewerTabOnResume() {
+  if (!viewerPageIsVisible() || viewerPageWasVisible) return;
+  viewerPageWasVisible = true;
+  refreshActiveViewerTabData(activeViewerTab, {resumed: true});
+}
+
+const viewerReadRequestsInFlight = new Map();
+
+function viewerReadOnce(url, options) {
+  const requestOptions = options || {};
+  const method = String(requestOptions.method || 'GET').toUpperCase();
+  if (method !== 'GET' || requestOptions.body || requestOptions.signal || requestOptions.headers) {
+    return fetch(url, options);
+  }
+  const requestKey = [
+    String(url),
+    String(requestOptions.cache || ''),
+    String(requestOptions.credentials || ''),
+    String(requestOptions.mode || ''),
+    String(requestOptions.redirect || ''),
+    String(requestOptions.referrerPolicy || ''),
+    String(requestOptions.referrer || ''),
+    String(requestOptions.integrity || ''),
+  ].join('\u0000');
+  const currentRequest = viewerReadRequestsInFlight.get(requestKey);
+  if (currentRequest) return currentRequest.then(cloneViewerReadResponse);
+  const request = Promise.resolve().then(() => fetch(url, options));
+  viewerReadRequestsInFlight.set(requestKey, request);
+  const clearRequest = () => {
+    if (viewerReadRequestsInFlight.get(requestKey) === request) viewerReadRequestsInFlight.delete(requestKey);
+  };
+  request.then(clearRequest, clearRequest);
+  return request.then(cloneViewerReadResponse);
+}
+
+function cloneViewerReadResponse(response) {
+  return response && typeof response.clone === 'function' ? response.clone() : response;
+}
+
+function viewerTabIsVisible(tab) {
+  return viewerPageIsVisible() && activeViewerTab === tab;
+}
+
+function viewerTabsAreVisible(tabsToCheck) {
+  return viewerPageIsVisible() && tabsToCheck.includes(activeViewerTab);
+}
+
 async function postViewerPresence(payload, keepalive = false) {
   const response = await fetch('/viewer/surface-presence', {
     method: 'POST',
@@ -694,13 +743,24 @@ function releaseViewerForegroundPresence() {
 function bindViewerForegroundPresenceLifecycle() {
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
     document.addEventListener('visibilitychange', () => {
-      if (viewerPageIsVisible()) maintainViewerForegroundPresence();
-      else releaseViewerForegroundPresence();
+      if (viewerPageIsVisible()) {
+        maintainViewerForegroundPresence();
+        refreshVisibleViewerTabOnResume();
+      } else {
+        viewerPageWasVisible = false;
+        releaseViewerForegroundPresence();
+      }
     });
   }
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('pagehide', releaseViewerForegroundPresence);
-    window.addEventListener('pageshow', maintainViewerForegroundPresence);
+    window.addEventListener('pagehide', () => {
+      viewerPageWasVisible = false;
+      releaseViewerForegroundPresence();
+    });
+    window.addEventListener('pageshow', () => {
+      maintainViewerForegroundPresence();
+      refreshVisibleViewerTabOnResume();
+    });
   }
   if (!viewerForegroundPresence.heartbeatTimer && typeof setInterval === 'function') {
     viewerForegroundPresence.heartbeatTimer = setInterval(maintainViewerForegroundPresence, 10000);
@@ -1546,7 +1606,7 @@ const mobilePanelPrev = document.getElementById('mobilePanelPrev');
 const mobilePanelNext = document.getElementById('mobilePanelNext');
 const memoryNavToggle = document.getElementById('memoryNavToggle');
 const memoryDbNav = document.getElementById('memoryDbNav');
-const memoryDbTabs = new Set(['memory', 'memory-archive', 'knowledge-memory', 'db-catalog', 'glossary-db', 'movie-db-movies', 'movie-db-people', 'person-related-catalog', 'tool-registry']);
+const memoryDbTabs = new Set(['memory', 'memory-archive', 'knowledge-memory', 'db-catalog', 'glossary-db', 'movie-db-movies', 'movie-db-people', 'music-db', 'person-related-catalog', 'tool-registry']);
 const panels = {
   home: document.getElementById('panel-home'),
   image: document.getElementById('panel-image'),
@@ -1573,6 +1633,7 @@ const panels = {
   'glossary-db': document.getElementById('panel-glossary-db'),
   'movie-db-movies': document.getElementById('panel-movie-db'),
   'movie-db-people': document.getElementById('panel-movie-db'),
+  'music-db': document.getElementById('panel-music-db'),
   'person-related-catalog': document.getElementById('panel-person-related-catalog'),
   'tool-registry': document.getElementById('panel-tool-registry'),
   'news-pack': document.getElementById('panel-news-pack'),
@@ -1677,36 +1738,7 @@ function switchTab(tab) {
   }
   if (tab === 'timeline' && timelineAutoFollow) scrollToBottom(true);
   if (tab === 'charimage' && typeof window.refreshCharImageTab === 'function') window.refreshCharImageTab();
-  if (tab === 'investment' && typeof refreshInvestmentData === 'function') refreshInvestmentData();
-  if (tab === 'collection' && typeof refreshCollectionData === 'function') refreshCollectionData();
-  if (tab === 'news-pack' && typeof refreshNewsPack === 'function') refreshNewsPack();
-  if (tab === 'memory-archive' && typeof refreshMemoryArchiveDatabase === 'function') refreshMemoryArchiveDatabase();
-  if (tab === 'knowledge-memory' && typeof refreshKnowledgeMemoryLedger === 'function') refreshKnowledgeMemoryLedger();
-  if (tab === 'db-catalog' && typeof refreshDataCapabilityCatalog === 'function') refreshDataCapabilityCatalog();
-  if (tab === 'glossary-db' && typeof refreshGlossaryDatabase === 'function') refreshGlossaryDatabase();
-  if ((tab === 'movie-db-movies' || tab === 'movie-db-people') && typeof movieDbSetMode === 'function') {
-    movieDbSetMode(tab === 'movie-db-people' ? 'people' : 'movies');
-  }
-  if (tab === 'person-related-catalog' && typeof movieDbInitPersonRelatedPanel === 'function') movieDbInitPersonRelatedPanel();
-  if (tab === 'tool-registry' && typeof refreshToolRegistryDatabase === 'function') refreshToolRegistryDatabase();
-  if (tab === 'backlog' && typeof refreshBacklog === 'function') refreshBacklog();
-  if (tab === 'atlas' && typeof refreshAtlas === 'function') refreshAtlas();
-  if (tab === 'prompt-logs') {
-    refreshPromptDebugData();
-  }
-  if (tab === 'ops') {
-    refreshSandboxData();
-    refreshRuntimeBlockedRouteData();
-    if (typeof refreshToBeOpsData === 'function') refreshToBeOpsData();
-  }
-  if (tab === 'llm-ops' && typeof refreshLlmOpsData === 'function') refreshLlmOpsData();
-  if (tab === 'games' && typeof refreshGameBridgeData === 'function') {
-    refreshGameBridgeData();
-  }
-  if (tab === 'tasks') {
-    refreshVerification();
-    refreshVerificationSummary();
-  }
+  refreshActiveViewerTabData(tab);
   renderDeskViews();
 }
 tabs.forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
@@ -2080,7 +2112,7 @@ function renderDebugPanels() {
 }
 
 function refreshDebugSystem() {
-  fetch('/viewer/debug/system')
+  viewerReadOnce('/viewer/debug/system')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -2724,7 +2756,7 @@ function renderDeskViews() {
 }
 
 function refreshOpsData() {
-  fetch('/viewer/logs?scope=persisted&limit=40')
+  viewerReadOnce('/viewer/logs?scope=persisted&limit=40')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -2761,7 +2793,7 @@ function refreshOpsData() {
 }
 
 function refreshPromptDebugData() {
-  return fetch('/viewer/prompt-debug?limit=40', {cache: 'no-store'})
+  return viewerReadOnce('/viewer/prompt-debug?limit=40', {cache: 'no-store'})
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -2792,7 +2824,7 @@ function refreshPromptDebugData() {
 }
 
 function refreshToolHarnessData() {
-  fetch('/viewer/tool-harness/recent?limit=30')
+  viewerReadOnce('/viewer/tool-harness/recent?limit=30')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -2817,7 +2849,7 @@ function refreshToolHarnessData() {
 }
 
 function refreshDCIData() {
-  fetch('/viewer/dci/recent?limit=20')
+  viewerReadOnce('/viewer/dci/recent?limit=20')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -2842,7 +2874,7 @@ function refreshDCIData() {
 }
 
 function fetchGameBridgeJSON(path) {
-  return fetch(path, {cache: 'no-store'})
+  return viewerReadOnce(path, {cache: 'no-store'})
     .then((r) => r.text().then((body) => {
       let data = null;
       if (body) {
@@ -2914,7 +2946,7 @@ function refreshGameBridgeData() {
 }
 
 function refreshSandboxData() {
-  fetch('/viewer/sandbox?limit=20&viewer_optional=1')
+  viewerReadOnce('/viewer/sandbox?limit=20&viewer_optional=1')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((body) => {
@@ -2949,7 +2981,7 @@ function refreshSandboxData() {
 }
 
 function refreshSkillGovernanceData() {
-  fetch('/viewer/skill-governance/recent?limit=20')
+  viewerReadOnce('/viewer/skill-governance/recent?limit=20')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((body) => {
@@ -2984,7 +3016,7 @@ function refreshSkillGovernanceData() {
 }
 
 function refreshWorkstreamData() {
-  fetch('/viewer/workstreams?limit=20')
+  viewerReadOnce('/viewer/workstreams?limit=20')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((body) => {
@@ -3019,7 +3051,7 @@ function refreshWorkstreamData() {
 }
 
 function refreshRevenueData() {
-  fetch('/viewer/revenue?limit=20')
+  viewerReadOnce('/viewer/revenue?limit=20')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((body) => {
@@ -3062,7 +3094,7 @@ function refreshRevenueData() {
 }
 
 function refreshPersonaObservationData() {
-  fetch('/viewer/persona-observation?limit=20')
+  viewerReadOnce('/viewer/persona-observation?limit=20')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -3095,7 +3127,7 @@ function refreshPersonaObservationData() {
 }
 
 function refreshBrowserTraceAPIData() {
-  fetch('/viewer/browser-trace-api?limit=20')
+  viewerReadOnce('/viewer/browser-trace-api?limit=20')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((body) => {
@@ -3126,7 +3158,7 @@ function refreshBrowserTraceAPIData() {
 }
 
 function refreshComplexityHotspotData() {
-  fetch('/viewer/complexity-hotspots?limit=20')
+  viewerReadOnce('/viewer/complexity-hotspots?limit=20')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((body) => {
@@ -3155,7 +3187,7 @@ function refreshComplexityHotspotData() {
 }
 
 function refreshSuperAgentData() {
-  fetch('/viewer/superagent?limit=20')
+  viewerReadOnce('/viewer/superagent?limit=20')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((body) => {
@@ -3190,7 +3222,7 @@ function refreshSuperAgentData() {
 }
 
 function refreshAIWorkflowData() {
-  fetch('/viewer/ai-workflow?limit=20')
+  viewerReadOnce('/viewer/ai-workflow?limit=20')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((body) => {
@@ -3223,7 +3255,7 @@ function refreshAIWorkflowData() {
 }
 
 function refreshHeavyWorkerRuntimeDiagnostics() {
-  fetch('/viewer/ai-workflow/heavy-worker/runtime-diagnostics', { cache: 'no-store' })
+  viewerReadOnce('/viewer/ai-workflow/heavy-worker/runtime-diagnostics', { cache: 'no-store' })
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -3246,7 +3278,7 @@ function refreshHeavyWorkerRuntimeDiagnostics() {
 }
 
 function refreshKnowledgeMemoryData() {
-  fetch('/viewer/knowledge-memory?limit=20')
+  viewerReadOnce('/viewer/knowledge-memory?limit=20')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((body) => {
@@ -3280,7 +3312,7 @@ function refreshKnowledgeMemoryData() {
 }
 
 function refreshHobbyGraphOverviewData() {
-  fetch('/viewer/hobby-graph?action=overview&limit=5', {cache: 'no-store'})
+  viewerReadOnce('/viewer/hobby-graph?action=overview&limit=5', {cache: 'no-store'})
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -3309,7 +3341,7 @@ function refreshRuntimeBlockedRouteData() {
     {label: 'Sandbox status', path: '/viewer/sandbox?limit=1&viewer_optional=1'},
   ];
   Promise.all(routes.map((route) => {
-    return fetch(route.path, {cache: 'no-store'})
+    return viewerReadOnce(route.path, {cache: 'no-store'})
       .then((r) => r.text().then((body) => {
         let optional = null;
         try { optional = body ? JSON.parse(body) : null; } catch (_) {}
@@ -3350,7 +3382,7 @@ function httpStatusServiceUnavailable() {
 }
 
 function refreshEvidence() {
-  fetch('/viewer/evidence/recent?limit=20')
+  viewerReadOnce('/viewer/evidence/recent?limit=20')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -3393,7 +3425,7 @@ function refreshEvidence() {
 }
 
 function refreshEvidenceSummary() {
-  fetch('/viewer/evidence/summary')
+  viewerReadOnce('/viewer/evidence/summary')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -3418,7 +3450,7 @@ function refreshEvidenceSummary() {
 }
 
 function refreshVerification() {
-  fetch('/viewer/verification/recent?limit=20&viewer_optional=1')
+  viewerReadOnce('/viewer/verification/recent?limit=20&viewer_optional=1')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -3445,7 +3477,7 @@ function refreshVerification() {
 }
 
 function refreshVerificationSummary() {
-  fetch('/viewer/verification/summary?viewer_optional=1')
+  viewerReadOnce('/viewer/verification/summary?viewer_optional=1')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -3724,8 +3756,10 @@ function initTabFromQuery() {
     const tab = (u.searchParams.get('tab') || '').trim().toLowerCase();
     if (tab && panels[tab]) {
       switchTab(tab);
+      return true;
     }
   } catch (_) {}
+  return false;
 }
 
 function shouldRefreshOptionalPanels() {
@@ -3733,24 +3767,22 @@ function shouldRefreshOptionalPanels() {
 }
 
 function shouldRefreshOpsPanelDiagnostics() {
-  return shouldRefreshOptionalPanels() && activeViewerTab === 'ops';
+  return shouldRefreshOptionalPanels() && viewerTabIsVisible('ops');
 }
 
 function shouldRefreshPromptLogsPanel() {
-  return shouldRefreshOptionalPanels() && activeViewerTab === 'prompt-logs';
+  return shouldRefreshOptionalPanels() && viewerTabIsVisible('prompt-logs');
 }
 
 function shouldRefreshEvidencePanelDiagnostics() {
-  return shouldRefreshOptionalPanels() && activeViewerTab === 'tasks';
+  return shouldRefreshOptionalPanels() && viewerTabIsVisible('tasks');
 }
 
-function refreshOptionalPanelData() {
-  if (!shouldRefreshOptionalPanels()) return;
-  if (typeof refreshInvestmentData === 'function') refreshInvestmentData();
+function refreshOpsPanelData() {
+  if (!viewerTabIsVisible('ops')) return;
   refreshOpsData();
   refreshToolHarnessData();
   refreshDCIData();
-  if (typeof refreshGameBridgeData === 'function') refreshGameBridgeData();
   refreshSkillGovernanceData();
   refreshWorkstreamData();
   refreshRevenueData();
@@ -3762,55 +3794,111 @@ function refreshOptionalPanelData() {
   refreshHeavyWorkerRuntimeDiagnostics();
   refreshKnowledgeMemoryData();
   if (typeof refreshHobbyGraphOverviewData === 'function') refreshHobbyGraphOverviewData();
-  refreshEvidence();
-  refreshEvidenceSummary();
-  refreshMemorySnapshot();
-  refreshRecallTraces();
-  if (shouldRefreshPromptLogsPanel()) {
+  refreshSandboxData();
+  refreshRuntimeBlockedRouteData();
+  if (typeof refreshToBeOpsData === 'function') refreshToBeOpsData();
+}
+
+function refreshActiveViewerTabData(tab, options) {
+  if (!viewerTabIsVisible(tab)) return;
+  const resumed = Boolean(options && options.resumed);
+  if (tab === 'home') {
+    refreshEvidence();
+  } else if (tab === 'ops') {
+    refreshOpsPanelData();
+  } else if (tab === 'investment' && typeof refreshInvestmentData === 'function') {
+    refreshInvestmentData();
+  } else if (tab === 'collection' && typeof refreshCollectionData === 'function') {
+    refreshCollectionData();
+  } else if (tab === 'news-pack' && typeof refreshNewsPack === 'function') {
+    refreshNewsPack();
+  } else if (tab === 'memory') {
+    refreshMemorySnapshot();
+    refreshRecallTraces();
+  } else if (tab === 'memory-archive' && typeof refreshMemoryArchiveDatabase === 'function') {
+    refreshMemoryArchiveDatabase();
+  } else if (tab === 'knowledge-memory' && typeof refreshKnowledgeMemoryLedger === 'function') {
+    refreshKnowledgeMemoryLedger();
+  } else if (tab === 'db-catalog' && typeof refreshDataCapabilityCatalog === 'function') {
+    refreshDataCapabilityCatalog();
+  } else if (tab === 'glossary-db' && typeof refreshGlossaryDatabase === 'function') {
+    refreshGlossaryDatabase();
+  } else if (tab === 'movie-db-movies' || tab === 'movie-db-people') {
+    if (resumed && typeof movieDbRefreshList === 'function') movieDbRefreshList();
+    else if (typeof movieDbSetMode === 'function') movieDbSetMode(tab === 'movie-db-people' ? 'people' : 'movies');
+  } else if (tab === 'music-db' && typeof refreshMusicDatabase === 'function') {
+    refreshMusicDatabase();
+  } else if (tab === 'person-related-catalog' && typeof movieDbInitPersonRelatedPanel === 'function') {
+    movieDbInitPersonRelatedPanel();
+  } else if (tab === 'tool-registry' && typeof refreshToolRegistryDatabase === 'function') {
+    refreshToolRegistryDatabase();
+  } else if (tab === 'backlog' && typeof refreshBacklog === 'function') {
+    refreshBacklog();
+  } else if (tab === 'atlas' && typeof refreshAtlas === 'function') {
+    refreshAtlas();
+  } else if (tab === 'prompt-logs') {
     refreshPromptDebugData();
-  }
-  if (shouldRefreshOpsPanelDiagnostics()) {
-    refreshSandboxData();
-    refreshRuntimeBlockedRouteData();
-    if (typeof refreshToBeOpsData === 'function') refreshToBeOpsData();
-  }
-  if (shouldRefreshEvidencePanelDiagnostics()) {
+  } else if (tab === 'reports') {
+    refreshEvidence();
+    refreshEvidenceSummary();
+  } else if (tab === 'llm-ops' && typeof refreshLlmOpsData === 'function') {
+    refreshLlmOpsData();
+  } else if (tab === 'games' && typeof refreshGameBridgeData === 'function') {
+    refreshGameBridgeData();
+  } else if (tab === 'tasks') {
+    refreshEvidence();
+    refreshEvidenceSummary();
     refreshVerification();
     refreshVerificationSummary();
+  } else if (tab === 'idlechat') {
+    refreshIdleStatus();
+    refreshIdleLogs();
+    refreshIdleEpisodes();
+  } else if (tab === 'system') {
+    refreshDebugSystem();
   }
+}
+
+function scheduleViewerTabPoll(tabsToCheck, refresh, intervalMS) {
+  const selectedTabs = Array.isArray(tabsToCheck) ? tabsToCheck : [tabsToCheck];
+  return setInterval(() => {
+    if (shouldRefreshOptionalPanels() && viewerTabsAreVisible(selectedTabs)) refresh();
+  }, intervalMS);
 }
 
 function setOptionalPanelRefreshIntervals() {
   if (!shouldRefreshOptionalPanels()) return;
-  if (typeof refreshInvestmentData === 'function') setInterval(refreshInvestmentData, 30000);
-  setInterval(refreshOpsData, 5000);
-  setInterval(refreshToolHarnessData, 5000);
-  setInterval(refreshDCIData, 5000);
-  setInterval(() => { if (typeof refreshGameBridgeData === 'function') refreshGameBridgeData(); }, 5000);
-  setInterval(() => { if (shouldRefreshPromptLogsPanel()) refreshPromptDebugData(); }, 5000);
-  setInterval(() => { if (shouldRefreshOpsPanelDiagnostics()) refreshSandboxData(); }, 5000);
-  setInterval(refreshSkillGovernanceData, 5000);
-  setInterval(refreshWorkstreamData, 5000);
-  setInterval(refreshRevenueData, 5000);
-  setInterval(refreshPersonaObservationData, 5000);
-  setInterval(refreshBrowserTraceAPIData, 5000);
-  setInterval(refreshComplexityHotspotData, 5000);
-  setInterval(refreshAIWorkflowData, 5000);
-  setInterval(refreshSuperAgentData, 5000);
-  setInterval(refreshHeavyWorkerRuntimeDiagnostics, 5000);
-  setInterval(refreshKnowledgeMemoryData, 5000);
-  setInterval(() => {
-    if (activeViewerTab === 'knowledge-memory' && typeof refreshKnowledgeMemoryLedger === 'function') refreshKnowledgeMemoryLedger();
-  }, 15000);
-  setInterval(() => { if (typeof refreshHobbyGraphOverviewData === 'function') refreshHobbyGraphOverviewData(); }, 5000);
-  setInterval(() => { if (shouldRefreshOpsPanelDiagnostics()) refreshRuntimeBlockedRouteData(); }, 5000);
-  setInterval(() => { if (shouldRefreshOpsPanelDiagnostics() && typeof refreshToBeOpsData === 'function') refreshToBeOpsData(); }, 15000);
-  setInterval(refreshEvidence, 5000);
-  setInterval(refreshEvidenceSummary, 5000);
-  setInterval(() => { if (shouldRefreshEvidencePanelDiagnostics()) refreshVerification(); }, 5000);
-  setInterval(() => { if (shouldRefreshEvidencePanelDiagnostics()) refreshVerificationSummary(); }, 5000);
-  setInterval(refreshMemorySnapshot, 15000);
-  setInterval(refreshRecallTraces, 15000);
+  if (typeof refreshInvestmentData === 'function') scheduleViewerTabPoll('investment', refreshInvestmentData, 30000);
+  scheduleViewerTabPoll('ops', refreshOpsData, 5000);
+  scheduleViewerTabPoll('ops', refreshToolHarnessData, 5000);
+  scheduleViewerTabPoll('ops', refreshDCIData, 5000);
+  if (typeof refreshGameBridgeData === 'function') scheduleViewerTabPoll('games', refreshGameBridgeData, 5000);
+  scheduleViewerTabPoll('prompt-logs', refreshPromptDebugData, 5000);
+  scheduleViewerTabPoll('ops', refreshSandboxData, 5000);
+  scheduleViewerTabPoll('ops', refreshSkillGovernanceData, 5000);
+  scheduleViewerTabPoll('ops', refreshWorkstreamData, 5000);
+  scheduleViewerTabPoll('ops', refreshRevenueData, 5000);
+  scheduleViewerTabPoll('ops', refreshPersonaObservationData, 5000);
+  scheduleViewerTabPoll('ops', refreshBrowserTraceAPIData, 5000);
+  scheduleViewerTabPoll('ops', refreshComplexityHotspotData, 5000);
+  scheduleViewerTabPoll('ops', refreshAIWorkflowData, 5000);
+  scheduleViewerTabPoll('ops', refreshSuperAgentData, 5000);
+  scheduleViewerTabPoll('ops', refreshHeavyWorkerRuntimeDiagnostics, 5000);
+  scheduleViewerTabPoll('ops', refreshKnowledgeMemoryData, 5000);
+  if (typeof refreshHobbyGraphOverviewData === 'function') scheduleViewerTabPoll('ops', refreshHobbyGraphOverviewData, 5000);
+  if (typeof refreshKnowledgeMemoryLedger === 'function') scheduleViewerTabPoll('knowledge-memory', refreshKnowledgeMemoryLedger, 15000);
+  scheduleViewerTabPoll('ops', refreshRuntimeBlockedRouteData, 5000);
+  if (typeof refreshToBeOpsData === 'function') scheduleViewerTabPoll('ops', refreshToBeOpsData, 15000);
+  scheduleViewerTabPoll(['home', 'reports', 'tasks'], refreshEvidence, 5000);
+  scheduleViewerTabPoll(['reports', 'tasks'], refreshEvidenceSummary, 5000);
+  scheduleViewerTabPoll('tasks', refreshVerification, 5000);
+  scheduleViewerTabPoll('tasks', refreshVerificationSummary, 5000);
+  scheduleViewerTabPoll('memory', refreshMemorySnapshot, 15000);
+  scheduleViewerTabPoll(['memory', 'news-pack'], refreshRecallTraces, 15000);
+  scheduleViewerTabPoll('idlechat', refreshIdleStatus, 3000);
+  scheduleViewerTabPoll('idlechat', refreshIdleLogs, 5000);
+  scheduleViewerTabPoll('idlechat', refreshIdleEpisodes, 10000);
+  scheduleViewerTabPoll('system', refreshDebugSystem, 5000);
 }
 
 function initEvidenceFromQuery() {
@@ -3906,7 +3994,7 @@ function degradeOfflineStates() {
 setInterval(degradeOfflineStates, 5000);
 
 function refreshViewerStatus() {
-  fetch('/viewer/status')
+  viewerReadOnce('/viewer/status')
     .then((r) => {
       if (!r.ok) {
         return r.text().then((text) => {
@@ -7067,12 +7155,9 @@ if (typeof bindReportsDeskControls === 'function') bindReportsDeskControls();
 if (typeof bindInvestmentDeskControls === 'function') bindInvestmentDeskControls();
 renderIdleChat();
 setIdleSelectedView(state.idleChat.selectedView);
-refreshIdleStatus();
-refreshIdleLogs();
-refreshIdleEpisodes();
-initTabFromQuery();
+const initialTabWasSelected = initTabFromQuery();
 initEvidenceFromQuery();
-refreshOptionalPanelData();
+if (!initialTabWasSelected && activeViewerTab === 'home') switchTab('home');
 refreshTaskNotifications();
 refreshViewerStatus();
 setInterval(() => {
@@ -7082,12 +7167,7 @@ setInterval(() => {
 }, 500);
 setInterval(refreshViewerStatus, 5000);
 setInterval(refreshTaskNotifications, 3000);
-setInterval(refreshIdleStatus, 3000);
-setInterval(refreshIdleLogs, 5000);
-setInterval(refreshIdleEpisodes, 10000);
 setOptionalPanelRefreshIntervals();
-setInterval(refreshDebugSystem, 5000);
-refreshDebugSystem();
 registerWebMCPTools();
 bindViewerForegroundPresenceLifecycle();
 bindViewerComposerHeight();

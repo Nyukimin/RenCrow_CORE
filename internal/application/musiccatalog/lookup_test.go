@@ -3,6 +3,8 @@ package musiccatalog
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"strings"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -83,5 +85,44 @@ func TestLookupLyricsSeparatesRightsSyntaxAndLicensedText(t *testing.T) {
 	syntax, err := LookupLyrics(context.Background(), db, LyricsRequest{Song: "青い鳥", Artist: "歌手A", Information: "syntax"})
 	if err != nil || len(syntax.Syntax) != 1 || syntax.Syntax[0].TokenCount != 10 {
 		t.Fatalf("syntax=%#v err=%v", syntax, err)
+	}
+}
+
+func TestBrowseMusicDBFiltersPaginatesAndProjectsMetadataWithoutLyricsText(t *testing.T) {
+	db := seedMusicCatalog(t)
+	if _, err := db.Exec(`UPDATE hobby_music_syntax_features SET features_json=? WHERE feature_id='f1'`, `{"unique_ratio":0.8,"repeated_line_count":2,"question_line_count":1,"exclamation_line_count":0,"non_reconstructable":true}`); err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := BrowseMusicDB(context.Background(), db, MusicDBRequest{Query: "歌手A", Limit: 1, Offset: 0})
+	if err != nil || first.Total != 2 || len(first.Items) != 1 {
+		t.Fatalf("first page=%#v err=%v", first, err)
+	}
+	second, err := BrowseMusicDB(context.Background(), db, MusicDBRequest{Query: "歌手A", Limit: 1, Offset: 1})
+	if err != nil || second.Total != 2 || len(second.Items) != 1 || second.Items[0].Source == first.Items[0].Source {
+		t.Fatalf("second page=%#v first=%#v err=%v", second, first, err)
+	}
+	beyond, err := BrowseMusicDB(context.Background(), db, MusicDBRequest{Query: "歌手A", Limit: 1, Offset: 100})
+	if err != nil || beyond.Total != 2 || beyond.Items == nil || len(beyond.Items) != 0 {
+		t.Fatalf("page beyond end=%#v err=%v", beyond, err)
+	}
+
+	result, err := BrowseMusicDB(context.Background(), db, MusicDBRequest{Query: "licensed", Limit: 5})
+	if err != nil || result.Total != 1 || len(result.Items) != 1 {
+		t.Fatalf("provider search=%#v err=%v", result, err)
+	}
+	item := result.Items[0]
+	if item.Song != "青い鳥" || item.Artist != "歌手A" || item.Source != "licensed" || item.CanonicalURL != "https://example.test/l1" || item.Language != "ja" || item.StorageMode != "full_text" || item.RightsStatus != "licensed" {
+		t.Fatalf("music DB item metadata=%+v", item)
+	}
+	if item.TokenCount == nil || *item.TokenCount != 10 || item.LineCount == nil || *item.LineCount != 3 || item.VocabularySize == nil || *item.VocabularySize != 8 || item.UniqueRatio == nil || *item.UniqueRatio != 0.8 || item.RepeatedLineCount == nil || *item.RepeatedLineCount != 2 || item.QuestionLineCount == nil || *item.QuestionLineCount != 1 || item.ExclamationLineCount == nil || *item.ExclamationLineCount != 0 {
+		t.Fatalf("music DB safe analysis fields=%+v", item)
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "許諾済み本文") || strings.Contains(string(encoded), "features_json") {
+		t.Fatalf("music DB response exposed lyrics or raw feature JSON: %s", encoded)
 	}
 }

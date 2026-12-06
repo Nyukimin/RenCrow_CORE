@@ -133,12 +133,25 @@ func importHobbyMusicArtifact(ctx context.Context, tx *sql.Tx, a hobbyMusicArtif
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO hobby_music_lyrics(lyrics_id,song_item_id,source,source_record_id,canonical_url,language,rights_status,license_reference,storage_mode,lyrics_text,content_sha256,fetched_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, "music:lyrics:"+musicID(a.Provider, a.SourceRecordID, a.Language), songID, a.Provider, a.SourceRecordID, a.CanonicalURL, a.Language, a.RightsStatus, a.LicenseReference, a.StorageMode, nullIfEmpty(a.LyricsText), a.ContentSHA256, a.ParsedAt, now)
+	_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO hobby_music_lyrics(lyrics_id,song_item_id,source,source_record_id,canonical_url,language,rights_status,license_reference,storage_mode,lyrics_text,content_sha256,fetched_at,updated_at)
+SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13
+WHERE NOT EXISTS (
+    SELECT 1 FROM hobby_music_lyrics WHERE lyrics_id=?1 AND song_item_id IS ?2 AND source IS ?3 AND source_record_id IS ?4
+      AND canonical_url IS ?5 AND language IS ?6 AND rights_status IS ?7 AND license_reference IS ?8
+      AND storage_mode IS ?9 AND lyrics_text IS ?10 AND content_sha256 IS ?11 AND fetched_at IS ?12
+)`, "music:lyrics:"+musicID(a.Provider, a.SourceRecordID, a.Language), songID, a.Provider, a.SourceRecordID, a.CanonicalURL, a.Language, a.RightsStatus, a.LicenseReference, a.StorageMode, nullIfEmpty(a.LyricsText), a.ContentSHA256, a.ParsedAt, now)
 	if err != nil {
 		return err
 	}
 	featureJSON, _ := json.Marshal(a.Syntax)
-	_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO hobby_music_syntax_features(feature_id,song_item_id,lyrics_source,language,analyzer,analyzer_version,feature_schema,token_count,line_count,vocabulary_size,features_json,source_content_sha256,non_reconstructable,generated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?)`, "music:syntax:"+musicID(songID, a.Provider, a.ContentSHA256), songID, a.Provider, a.Language, "lyrics_catalog", "1", "rencrow.music.syntax.v1", a.Syntax.TokenCount, a.Syntax.LineCount, a.Syntax.VocabularySize, string(featureJSON), a.ContentSHA256, now)
+	_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO hobby_music_syntax_features(feature_id,song_item_id,lyrics_source,language,analyzer,analyzer_version,feature_schema,token_count,line_count,vocabulary_size,features_json,source_content_sha256,non_reconstructable,generated_at)
+SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,1,?13
+WHERE NOT EXISTS (
+    SELECT 1 FROM hobby_music_syntax_features WHERE feature_id=?1 AND song_item_id IS ?2 AND lyrics_source IS ?3 AND language IS ?4
+      AND analyzer IS ?5 AND analyzer_version IS ?6 AND feature_schema IS ?7 AND token_count IS ?8
+      AND line_count IS ?9 AND vocabulary_size IS ?10 AND features_json IS ?11 AND source_content_sha256 IS ?12
+      AND non_reconstructable=1
+)`, "music:syntax:"+musicID(songID, a.Provider, a.ContentSHA256), songID, a.Provider, a.Language, "lyrics_catalog", "1", "rencrow.music.syntax.v1", a.Syntax.TokenCount, a.Syntax.LineCount, a.Syntax.VocabularySize, string(featureJSON), a.ContentSHA256, now)
 	return err
 }
 func nullIfEmpty(s string) any {
