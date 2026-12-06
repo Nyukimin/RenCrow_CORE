@@ -26,6 +26,7 @@ type runtimeRoutineHouseViewResponse struct {
 }
 
 type runtimeRoutineHouseViewActorDTO struct {
+	VisitUntil            string                                 `json:"visit_until,omitempty"`
 	ID                    string                                 `json:"id"`
 	RoomID                string                                 `json:"room_id"`
 	SeatID                string                                 `json:"seat_id,omitempty"`
@@ -231,6 +232,11 @@ func runtimeRoutineHouseViewProject(ctx context.Context, runtime *agentRoutineRu
 	observedAt := read.readAt
 	if observedAt.IsZero() {
 		return runtimeRoutineHouseViewResponse{}, errRoutineHouseViewSnapshotUnavailable
+	}
+	if visit := read.snapshot.HomeVisit; visit != nil && observedAt.Before(visit.Until) {
+		actors = append(actors, runtimeRoutineHouseViewActorDTO{
+			ID: "lumina", RoomID: visit.RoomID, Position: visit.Position, VisitUntil: visit.Until.UTC().Format(time.RFC3339Nano),
+		})
 	}
 	return runtimeRoutineHouseViewResponse{
 		SceneSHA256: read.snapshot.HomeSceneSHA256,

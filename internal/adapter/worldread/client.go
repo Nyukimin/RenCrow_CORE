@@ -66,6 +66,7 @@ type Config struct {
 	TimelineID    string
 	TimelineEpoch string
 	ActorIDs      []string
+	HomeVisitorID string
 	Timeout       time.Duration
 	MaxEvents     int
 }
@@ -93,6 +94,13 @@ type Actor struct {
 	HomeSceneSHA256       string
 }
 
+// HomeVisit is display-only presence, independent of the routine actor scope.
+type HomeVisit struct {
+	RoomID   string
+	Position [3]float64
+	Until    time.Time
+}
+
 // Snapshot is the CORE-visible part of a WORLD Snapshot.
 type Snapshot struct {
 	SchemaVersion   int
@@ -102,6 +110,7 @@ type Snapshot struct {
 	StateSeq        uint64
 	StateHash       string
 	Actors          []Actor
+	HomeVisit       *HomeVisit
 	MovePoints      map[string][][3]float64
 	HomeSceneSHA256 string
 }
@@ -186,6 +195,7 @@ type Client struct {
 	epoch             string
 	actors            map[string]struct{}
 	actorOrder        []string
+	homeVisitorID     string
 	maxEvents         int
 	timeout           time.Duration
 	httpClient        *http.Client
@@ -231,6 +241,11 @@ func New(cfg Config) (*Client, error) {
 		actorOrder = append(actorOrder, actorID)
 	}
 	sort.Strings(actorOrder)
+	if cfg.HomeVisitorID != "" {
+		if _, resident := actors[cfg.HomeVisitorID]; resident || !validID(cfg.HomeVisitorID) {
+			return nil, fmt.Errorf("%w: invalid home visitor binding", ErrInvalidConfig)
+		}
+	}
 
 	timeout := cfg.Timeout
 	if timeout == 0 {
@@ -266,6 +281,7 @@ func New(cfg Config) (*Client, error) {
 		epoch:             cfg.TimelineEpoch,
 		actors:            actors,
 		actorOrder:        actorOrder,
+		homeVisitorID:     cfg.HomeVisitorID,
 		maxEvents:         maxEvents,
 		timeout:           timeout,
 		httpClient: &http.Client{
@@ -332,9 +348,29 @@ func (c *Client) Snapshot(ctx context.Context) (Snapshot, error) {
 		StateSeq:        dto.StateSeq,
 		StateHash:       dto.StateHash,
 		Actors:          actors,
+		HomeVisit:       c.homeVisit(dto),
 		MovePoints:      movePoints,
 		HomeSceneSHA256: dto.HomeSceneSHA256,
 	}, nil
+}
+
+func (c *Client) homeVisit(dto snapshotDTO) *HomeVisit {
+	if c.homeVisitorID == "" {
+		return nil
+	}
+	state, ok := dto.State.Actors[c.homeVisitorID]
+	if !ok || !validID(state.VisitID) || dto.HomeSceneSHA256 == "" || state.HomeSceneSHA256 != dto.HomeSceneSHA256 {
+		return nil
+	}
+	until, err := time.Parse(time.RFC3339Nano, state.VisitUntil)
+	if err != nil {
+		return nil
+	}
+	actor, err := projectActor(c.homeVisitorID, state)
+	if err != nil || !actor.HasPosition || actor.RoomID == "" {
+		return nil
+	}
+	return &HomeVisit{RoomID: actor.RoomID, Position: actor.Position, Until: until}
 }
 
 // Events reads one whole-transaction page after a transaction boundary.
@@ -438,6 +474,8 @@ type snapshotDTO struct {
 }
 
 type actorDTO struct {
+	VisitID               string    `json:"visit_id"`
+	VisitUntil            string    `json:"visit_until"`
 	RoomID                string    `json:"room_id"`
 	ActivityID            string    `json:"activity_id"`
 	ActivityKind          string    `json:"activity_kind"`

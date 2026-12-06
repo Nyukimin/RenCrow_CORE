@@ -165,7 +165,7 @@ func newAgentRoutineRuntime(cfg *config.Config, deps *Dependencies, workers map[
 			worldActorIDs := make([]string, 0, len(cfg.Heartbeat.Routine.WorldActors))
 			for coreActorID, worldActorID := range cfg.Heartbeat.Routine.WorldActors {
 				if coreActorID == "lumina" {
-					// Retain the legacy WORLD binding without granting Lumina heartbeat actor scope.
+					// The visitor is read separately from routine and life actors.
 					continue
 				}
 				runtime.worldActorIDs[worldActorID] = coreActorID
@@ -173,7 +173,8 @@ func newAgentRoutineRuntime(cfg *config.Config, deps *Dependencies, workers map[
 			}
 			sort.Strings(worldActorIDs)
 			worldClient, clientErr := worldread.New(worldread.Config{
-				BaseURL: cfg.Heartbeat.Routine.WorldURL, Credential: string(credential),
+				HomeVisitorID: cfg.Heartbeat.Routine.WorldActors["lumina"],
+				BaseURL:       cfg.Heartbeat.Routine.WorldURL, Credential: string(credential),
 				WorldID: cfg.Heartbeat.Routine.WorldID, TimelineID: cfg.Heartbeat.Routine.TimelineID,
 				TimelineEpoch: cfg.Heartbeat.Routine.TimelineEpoch, ActorIDs: worldActorIDs,
 				Timeout: 750 * time.Millisecond,

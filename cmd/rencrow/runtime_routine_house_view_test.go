@@ -383,6 +383,40 @@ func TestRoutineHouseViewDistinguishesDisabledAndUnavailableWorld(t *testing.T) 
 
 func newRoutineHouseViewTestRuntime(t *testing.T, includeAllActors bool) (*config.Config, *Dependencies, *httptest.Server) {
 	t.Helper()
+	return newRoutineHouseViewWithVisit(t, includeAllActors, "")
+}
+
+func TestRoutineHouseViewShowsOnlyAdmittedUnexpiredVisitor(t *testing.T) {
+	for _, tc := range []struct {
+		until   string
+		visible bool
+	}{
+		{"", false}, {"2026-11-13T17:03:04.123456789Z", false}, {"2026-11-13T17:04:00Z", true},
+	} {
+		cfg, deps, server := newRoutineHouseViewWithVisit(t, true, tc.until)
+		rec := serveRoutineHouseViewRequest(runtimeRoutineHouseViewHandler(cfg, deps), http.MethodGet, runtimeRoutineHouseViewPath, true)
+		server.Close()
+		var body runtimeRoutineHouseViewResponse
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+			t.Fatalf("house view: %d %s", rec.Code, rec.Body.String())
+		}
+		seen := false
+		for _, actor := range body.Actors {
+			if actor.ID == "lumina" {
+				seen = true
+				if actor.RoomID != "dining" || actor.VisitUntil != tc.until || actor.CurrentActivity != nil || actor.Position != [3]float64{10, .21, 3} {
+					t.Fatalf("visitor: %+v", actor)
+				}
+			}
+		}
+		if seen != tc.visible {
+			t.Fatalf("until %q: visible=%v", tc.until, seen)
+		}
+	}
+}
+
+func newRoutineHouseViewWithVisit(t *testing.T, includeAllActors bool, until string) (*config.Config, *Dependencies, *httptest.Server) {
+	t.Helper()
 	worldActors := make(map[string]string, len(routineHouseViewTestActors))
 	worldToCore := make(map[string]string, len(routineHouseViewTestActors))
 	actors := make(map[string]any, len(routineHouseViewTestActors))
@@ -418,6 +452,9 @@ func newRoutineHouseViewTestRuntime(t *testing.T, includeAllActors bool) (*confi
 		}
 		actors[worldID] = actor
 	}
+	if until != "" {
+		actors["home-lumina"] = map[string]any{"room_id": "dining", "position": []float64{10, .21, 3}, "visit_id": "visit-1", "visit_until": until, "home_scene_sha256": routineHouseViewTestSceneSHA256}
+	}
 	if !includeAllActors {
 		delete(movePoints, "home-shiro")
 	}
@@ -441,7 +478,7 @@ func newRoutineHouseViewTestRuntime(t *testing.T, includeAllActors bool) (*confi
 	}))
 	client, err := worldread.New(worldread.Config{
 		BaseURL: server.URL, Credential: "read-token", WorldID: "home-world", TimelineID: "home-timeline",
-		TimelineEpoch: "home-epoch", ActorIDs: mapKeys(worldToCore), Timeout: time.Second,
+		TimelineEpoch: "home-epoch", ActorIDs: mapKeys(worldToCore), HomeVisitorID: "home-lumina", Timeout: time.Second,
 	})
 	if err != nil {
 		server.Close()
