@@ -325,7 +325,7 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode bool) {
 		}
 	}
 	if result, err := executor.ExecuteScheduledOccurrence(ctx, schedule, due); err != nil || result != taskMeetingSchedulerSafeSummary {
-		t.Fatalf("execute native eight-actor occurrence: result=%q err=%v provider_calls=%d report_calls=%d", result, err, provider.calls, provider.reportCalls)
+		t.Fatalf("execute native %d-actor occurrence: result=%q err=%v provider_calls=%d report_calls=%d", actorCount, result, err, provider.calls, provider.reportCalls)
 	}
 	ownerCtx, err := executor.withOwnerScope(ctx, resolved.meetingCoordinatorActorID(), resolved.Key.String()+"|verify")
 	if err != nil {
@@ -376,7 +376,7 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode bool) {
 		}
 		if bookMode {
 			if meeting.CoordinatorActorID != bookFacilitatorID || !strings.Contains(published.String(), "司会の閉会") || !strings.Contains(published.String(), provider.bookClosing) {
-				t.Fatalf("book thread omitted facilitator Mio's closing synthesis: facilitator=%s", meeting.CoordinatorActorID)
+				t.Fatalf("book thread omitted facilitator %s's closing synthesis: facilitator=%s", bookFacilitatorID, meeting.CoordinatorActorID)
 			}
 		} else if !strings.Contains(published.String(), domainmeeting.TopicProposer) {
 			t.Fatalf("manual topic minutes lost proposer attribution: %q", meeting.Topic)
@@ -407,7 +407,7 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode bool) {
 	if bookMode {
 		finalReport := meeting.Reports[len(meeting.Reports)-1]
 		if finalReport.Utterance.ActorID != "midori" || len(finalReport.Concerns) != 1 || finalReport.Concerns[0].Description != "Need review timeline before release." || meeting.Answers[0].Utterance.ActorID != bookFacilitatorID {
-			t.Fatalf("four-person close turn did not route the final participant's concern to Mio: final=%+v answer=%+v", finalReport, meeting.Answers[0])
+			t.Fatalf("four-person close turn did not route the final participant's concern to %s: final=%+v answer=%+v", bookFacilitatorID, finalReport, meeting.Answers[0])
 		}
 	} else if !strings.Contains(selfReport.Utterance.Body, "Need review timeline before release.") {
 		t.Fatal("canonical report omitted the fixture concern")
@@ -520,11 +520,18 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode bool) {
 	executor.worldSnapshotReader = runtimeTaskMeetingFakeWorld{declaration: resolved.Declaration}
 	setRuntimeTaskMeetingFakeGather(executor, resolved.Declaration)
 	executor.minutesPublisher = runtimeTaskMeetingBoardPublisher{client: boardClient}
+	bookBoardSendsBeforeReplay := 0
+	if bookMode {
+		bookBoardSendsBeforeReplay = bookBoard.sendCount()
+	}
 	if result, err := executor.ExecuteScheduledOccurrence(ctx, schedule, due); err != nil || result != taskMeetingSchedulerSafeSummary {
 		t.Fatalf("replay completed occurrence after owner restart: result=%q err=%v", result, err)
 	}
 	if provider.calls != actorCount+1 || len(provider.lineage) != actorCount+1 {
 		t.Fatalf("completed receipt replay repeated provider work: calls=%d lineage=%d", provider.calls, len(provider.lineage))
+	}
+	if bookMode && bookBoard.sendCount() != bookBoardSendsBeforeReplay {
+		t.Fatalf("completed book occurrence replay added BOARD messages: before=%d after=%d", bookBoardSendsBeforeReplay, bookBoard.sendCount())
 	}
 	replayCtx, err := executor.withOwnerScope(ctx, resolved.meetingCoordinatorActorID(), resolved.Key.String()+"|restart-replay-verify")
 	if err != nil {
