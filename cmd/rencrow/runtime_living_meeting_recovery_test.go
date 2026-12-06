@@ -19,12 +19,17 @@ func TestRuntimeLivingMeetingRetryUnknownReportRequestIsOwnerBoundAndFresh(t *te
 	if !validRuntimeLivingMeetingRetryUnknownReportRequest(request) {
 		t.Fatalf("valid explicit Kuro retry request rejected: %+v", request)
 	}
+	nonKuro := request
+	nonKuro.ActorID = "midori"
+	if !validRuntimeLivingMeetingRetryUnknownReportRequest(nonKuro) {
+		t.Fatalf("book club actor should be eligible when matched to the current failed report: %+v", nonKuro)
+	}
 
 	cases := []struct {
 		name   string
 		mutate func(*runtimeLivingMeetingManualRequest)
 	}{
-		{name: "wrong actor", mutate: func(r *runtimeLivingMeetingManualRequest) { r.ActorID = "mio" }},
+		{name: "unsupported actor", mutate: func(r *runtimeLivingMeetingManualRequest) { r.ActorID = "other" }},
 		{name: "same request ID", mutate: func(r *runtimeLivingMeetingManualRequest) { r.ExpectedRequestID = r.RequestID }},
 		{name: "missing manual request identity", mutate: func(r *runtimeLivingMeetingManualRequest) { r.OccurrenceKey = "" }},
 		{name: "not an owner action", mutate: func(r *runtimeLivingMeetingManualRequest) { r.Action = "" }},

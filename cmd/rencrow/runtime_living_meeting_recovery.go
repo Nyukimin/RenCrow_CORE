@@ -120,6 +120,10 @@ func runtimeLivingMeetingRetryUnknownReport(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "no matching terminal unknown report receipt is available", http.StatusConflict)
 		return
 	}
+	if err := deps.taskManager.RecoverTaskMeetingUnknownGenerationFence(ownerCtx, task.TaskID, run.RunID, receipt, authorizeState); err != nil {
+		http.Error(w, "failed report execution fence is still active", http.StatusConflict)
+		return
+	}
 	store, ok := deps.workstreamStore.(interface {
 		LoadOrCreateMeetingOccurrence(context.Context, domainmeeting.StoreAccess, domainmeeting.OccurrenceKey, domainmeeting.Meeting) (domainmeeting.OccurrenceRecord, error)
 		SaveMeetingOccurrence(context.Context, domainmeeting.StoreAccess, domainmeeting.OccurrenceKey, domainmeeting.Guard, string, domainmeeting.Meeting) (domainmeeting.OccurrenceRecord, error)
@@ -144,7 +148,7 @@ func runtimeLivingMeetingRetryUnknownReport(w http.ResponseWriter, r *http.Reque
 }
 
 func validRuntimeLivingMeetingRetryUnknownReportRequest(request runtimeLivingMeetingManualRequest) bool {
-	if request.Action != runtimeLivingMeetingRetryUnknownReportAction || request.ActorID != "kuro" || request.OccurrenceKey == "" ||
+	if request.Action != runtimeLivingMeetingRetryUnknownReportAction || !domainscheduler.ValidManualTaskMeetingBookClubActorID(request.ActorID) || request.OccurrenceKey == "" ||
 		request.Topic != "" || request.RosterID != "" || request.BookTitle != "" || request.BoardThreadID != "" || request.BoardChannelID != "" || request.FacilitatorID != "" {
 		return false
 	}
