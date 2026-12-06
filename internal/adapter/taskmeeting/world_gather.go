@@ -324,18 +324,18 @@ func (owner *WorldPresenceOwner) SettlePendingGather(ctx context.Context, reques
 	for index, binding := range request.ActorBindings {
 		member := worldGatherActor{coreID: binding.CoreActorID, worldID: binding.WorldActorID, target: declaration.Rooms.Living}
 		starts := make([]domainmeeting.WorldGatherCommandIntent, 0, 3)
-		if hasMeetingRestAssignmentForActor(request.SeatAssignments, binding.CoreActorID) {
+		assigned, err := gatherIntent(request, member, domainmeeting.WorldGatherPhaseStart, domainmeeting.WorldGatherCommandReceipt{})
+		if err != nil {
+			return err
+		}
+		starts = append(starts, assigned)
+		if len(request.SeatAssignments) > 0 {
 			staging, stagingErr := gatherIntentWithSlot(request, member, domainmeeting.WorldGatherPhaseStart, domainmeeting.WorldGatherCommandReceipt{}, "")
 			if stagingErr != nil {
 				return stagingErr
 			}
 			starts = append(starts, staging)
 		}
-		assigned, err := gatherIntent(request, member, domainmeeting.WorldGatherPhaseStart, domainmeeting.WorldGatherCommandReceipt{})
-		if err != nil {
-			return err
-		}
-		starts = append(starts, assigned)
 		legacyRequest := request
 		legacyRequest.SeatAssignments = nil
 		legacy, legacyErr := gatherIntentWithSlot(legacyRequest, worldGatherActor{coreID: binding.CoreActorID, worldID: binding.WorldActorID,
@@ -507,20 +507,6 @@ func meetingPhysicalSeatID(slotID string) string {
 
 func isRegularMeetingDepartureSlot(slotID string) bool {
 	return strings.HasPrefix(slotID, "desk-") || strings.HasPrefix(slotID, "sofa") || strings.HasPrefix(slotID, "dining")
-}
-
-func hasMeetingRestAssignmentForActor(assignments []domainmeeting.WorldSeatAssignment, actorID string) bool {
-	for _, assignment := range assignments {
-		if assignment.ActorID == actorID {
-			switch assignment.SlotID {
-			case "meeting-sofa-left", "meeting-sofa-center", "meeting-sofa-right", "meeting-chaise", "meeting-stool":
-				return true
-			default:
-				return false
-			}
-		}
-	}
-	return false
 }
 
 func meetingSlotForActor(request domainmeeting.WorldObservationRequest, actorID string) string {

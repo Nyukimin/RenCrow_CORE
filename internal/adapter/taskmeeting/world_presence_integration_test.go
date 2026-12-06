@@ -174,19 +174,21 @@ func exerciseGatherRecoveryRoster(t *testing.T, rejectedStart, bookClub, swapped
 	fakeGather := newTaskMeetingGatherWorldFixture(declaration, declaredBindings, meeting.WorldSeatAssignments, func() time.Time { return now })
 	fakeGather.loseStartActor = bindings[1].WorldActorID
 	if swappedSeats {
-		firstSlot, secondSlot := "", ""
-		for _, assignment := range meeting.WorldSeatAssignments {
-			if assignment.ActorID == bindings[0].CoreActorID {
-				firstSlot = assignment.SlotID
+		// Swap a pair in both the resident and coder formations.
+		for _, pair := range [][2]int{{0, 1}, {4, 5}} {
+			first, second := bindings[pair[0]], bindings[pair[1]]
+			firstActor, secondActor := fakeGather.actors[first.WorldActorID], fakeGather.actors[second.WorldActorID]
+			for _, assignment := range meeting.WorldSeatAssignments {
+				switch assignment.ActorID {
+				case first.CoreActorID:
+					secondActor.SlotID = assignment.SlotID
+				case second.CoreActorID:
+					firstActor.SlotID = assignment.SlotID
+				}
 			}
-			if assignment.ActorID == bindings[1].CoreActorID {
-				secondSlot = assignment.SlotID
-			}
+			firstActor.RoomID, secondActor.RoomID = declaration.Rooms.Living, declaration.Rooms.Living
+			fakeGather.actors[first.WorldActorID], fakeGather.actors[second.WorldActorID] = firstActor, secondActor
 		}
-		firstActor, secondActor := fakeGather.actors[bindings[0].WorldActorID], fakeGather.actors[bindings[1].WorldActorID]
-		firstActor.SlotID, secondActor.SlotID = secondSlot, firstSlot
-		firstActor.RoomID, secondActor.RoomID = declaration.Rooms.Living, declaration.Rooms.Living
-		fakeGather.actors[bindings[0].WorldActorID], fakeGather.actors[bindings[1].WorldActorID] = firstActor, secondActor
 	}
 	owner := WorldPresenceOwner{SnapshotReader: client, GatherRequired: true,
 		GatherClientFactory: func() (TaskMeetingWorldGatherClient, error) { return fakeGather, nil },
@@ -287,10 +289,10 @@ func exerciseGatherRecoveryRoster(t *testing.T, rejectedStart, bookClub, swapped
 		t.Fatalf("reconcile move start and prepare %d actors: %v, want not-ready pending due", len(audience), err)
 	}
 	if swappedSeats {
-		if fakeGather.actionCount(worldread.HomeActionMove) != 2 {
+		if fakeGather.actionCount(worldread.HomeActionMove) != 4 {
 			t.Fatalf("swapped seat recovery started meeting moves before unseating: starts=%d", fakeGather.actionCount(worldread.HomeActionMove))
 		}
-		for _, payload := range fakeGather.movePayloads[:2] {
+		for _, payload := range fakeGather.movePayloads[:4] {
 			if payload.SlotID != "" {
 				t.Fatalf("swap staging retained occupied seat %q", payload.SlotID)
 			}
@@ -299,10 +301,10 @@ func exerciseGatherRecoveryRoster(t *testing.T, rejectedStart, bookClub, swapped
 		if _, _, err := owner.GatherAndRead(ctx, meeting, requestID, session.ThreadID); !errors.Is(err, domainmeeting.ErrNotReady) {
 			t.Fatalf("finish swap staging and start assigned seats: %v", err)
 		}
-		if fakeGather.actionCount(worldread.HomeActionMove) <= 2 {
+		if fakeGather.actionCount(worldread.HomeActionMove) <= 4 {
 			t.Fatalf("assigned moves did not start after swap staging: starts=%d", fakeGather.actionCount(worldread.HomeActionMove))
 		}
-		for _, payload := range fakeGather.movePayloads[2:] {
+		for _, payload := range fakeGather.movePayloads[4:] {
 			if payload.SlotID == "" || !domainmeeting.IsWorldMeetingSeatID(payload.SlotID) {
 				t.Fatalf("post-staging move did not use an assigned meeting slot: %+v", payload)
 			}

@@ -118,7 +118,7 @@ func (intent WorldGatherCommandIntent) Validate() error {
 		legacyStart := payload.SlotID == ""
 		if intent.ActivityID != "" || intent.RouteID != "" || intent.SceneSHA256 != "" || !intent.DueAt.IsZero() || intent.StartStableKey != "" || payload.RoomID != intent.TargetRoomID ||
 			(!legacyStart && (intent.TargetRoomID != intent.Scope.Rooms.Living || !validMeetingGatherSlot(intent))) ||
-			(legacyStart && len(intent.Scope.SeatAssignments) > 0 && (intent.TargetRoomID != intent.Scope.Rooms.Living || !hasMeetingRestAssignment(intent.Scope.SeatAssignments, intent.ActorID))) ||
+			(legacyStart && len(intent.Scope.SeatAssignments) > 0 && intent.TargetRoomID != intent.Scope.Rooms.Living) ||
 			payload.ActivityID != "" || payload.PoseID != "" {
 			return errors.New("TaskMeeting World gather start intent must not claim started lifecycle evidence")
 		}
@@ -135,21 +135,6 @@ func (intent WorldGatherCommandIntent) Validate() error {
 		return ErrWorldGatherCommandConflict
 	}
 	return nil
-}
-
-func hasMeetingRestAssignment(assignments []WorldSeatAssignment, actorID string) bool {
-	for _, assignment := range assignments {
-		if assignment.ActorID != actorID {
-			continue
-		}
-		switch assignment.SlotID {
-		case "meeting-sofa-left", "meeting-sofa-center", "meeting-sofa-right", "meeting-chaise", "meeting-stool":
-			return true
-		default:
-			return false
-		}
-	}
-	return false
 }
 
 func validMeetingGatherSlot(intent WorldGatherCommandIntent) bool {
