@@ -369,6 +369,79 @@ func TestNewOccurrencePinsBookClubRosterAndFacilitatorFirstOrder(t *testing.T) {
 	}
 }
 
+func TestBookClubRequiresLivingSeatedAcknowledgementBeforeReporting(t *testing.T) {
+	config := testConfig(1)
+	config.RosterID = domaintask.TaskMeetingRosterBookClub4
+	config.Topic = "注文の多い料理店"
+	config.CoordinatorActorID = "shiro"
+	config.WorldID, config.TimelineID, config.TimelineEpoch = "world-home", "timeline-main", "epoch-1"
+	config.WorldBaseURL, config.WorldCredentialEnv = "https://world.example.test", "WORLD_TOKEN"
+	config.ConfiguredActors = domaintask.TaskMeetingBookClubAudienceFor(config.CoordinatorActorID)
+	config.WorldActorBindings = []WorldActorBinding{{CoreActorID: "shiro", WorldActorID: "world-shiro"}, {CoreActorID: "mio", WorldActorID: "world-mio"},
+		{CoreActorID: "kuro", WorldActorID: "world-kuro"}, {CoreActorID: "midori", WorldActorID: "world-midori"}}
+	config.BookDiscussion = &domaintask.TaskMeetingBookDiscussion{BookTitle: config.Topic, BoardThreadID: "t_09b0a0b54a10ac8d70f88a04",
+		BoardChannelID: "slack_c0c6j86evsr", FacilitatorID: config.CoordinatorActorID}
+	key := testKey(config)
+	key.RequestID = "123e4567-e89b-42d3-a456-426614174000"
+	meeting, err := NewOccurrence(config, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := meeting.ScheduledAt.Add(time.Second)
+	meeting, err = meeting.BeginGathering(meeting.Guard(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	threadID := modulecore.NewThreadID()
+	snapshot := WorldSnapshotEvidence{WorldID: "world-home", TimelineID: "timeline-main", TimelineEpoch: "epoch-1", StateSeq: 42,
+		StateHash: strings.Repeat("a", 64), OwnerProofID: modulecore.NewEvidenceID()}
+	scope := WorldScopeEvidence{EvidenceID: modulecore.NewEvidenceID(), Key: key, Generation: meeting.Generation, Epoch: meeting.Epoch,
+		Snapshot: snapshot, ThreadID: threadID, LivingRoomRef: meeting.Rooms.Living, DiningRoomRef: meeting.Rooms.Dining,
+		Audience: append([]string(nil), meeting.Participants...), ObservedAt: now, ValidUntil: meeting.DeadlineAt.Add(-time.Second)}
+	meeting, err = meeting.ConfirmWorldScope(meeting.Guard(), scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, binding := range meeting.WorldActorBindings {
+		meeting, err = meeting.RecordPresence(meeting.Guard(), PresenceEvidence{EvidenceID: modulecore.NewEvidenceID(), Key: key,
+			Generation: meeting.Generation, Epoch: meeting.Epoch, ScopeEvidenceID: scope.EvidenceID, Snapshot: snapshot,
+			ActorID: binding.CoreActorID, WorldActorID: binding.WorldActorID, Present: true, RoomRef: meeting.Rooms.Living,
+			ObservedAt: now.Add(time.Second), ValidUntil: scope.ValidUntil})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := meeting.BeginReporting(meeting.Guard(), now.Add(2*time.Second)); err == nil {
+		t.Fatal("book-club meeting began reporting before living-seat acknowledgement")
+	}
+	acknowledgement := LivingSeatedAcknowledgement{OccurrenceKey: key, Snapshot: LivingSeatedSnapshotEvidence{WorldID: snapshot.WorldID, TimelineID: snapshot.TimelineID,
+		TimelineEpoch: snapshot.TimelineEpoch, StateSeq: snapshot.StateSeq, StateHash: snapshot.StateHash}, ObservedAt: now.Add(2 * time.Second),
+		Assignments: append([]WorldSeatAssignment(nil), meeting.WorldSeatAssignments...)}
+	meeting, err = meeting.ConfirmLivingSeated(meeting.Guard(), acknowledgement)
+	if err != nil {
+		t.Fatalf("persist living-seat acknowledgement: %v", err)
+	}
+	duplicate, err := meeting.ConfirmLivingSeated(meeting.Guard(), acknowledgement)
+	if err != nil || !SamePersistedSnapshot(meeting, duplicate) {
+		t.Fatalf("same acknowledgement was not idempotent: err=%v", err)
+	}
+	changed := acknowledgement
+	changed.Assignments = append([]WorldSeatAssignment(nil), acknowledgement.Assignments...)
+	changed.Assignments[0].SlotID = "sofa"
+	if _, err := meeting.ConfirmLivingSeated(meeting.Guard(), changed); err == nil {
+		t.Fatal("conflicting living-seat acknowledgement was accepted")
+	}
+	reporting, err := meeting.BeginReporting(meeting.Guard(), now.Add(3*time.Second))
+	if err != nil {
+		t.Fatalf("book-club meeting did not continue after acknowledgement: %v", err)
+	}
+	legacyReporting := reporting.clone()
+	legacyReporting.LivingSeatedAcknowledgement = nil
+	if err := legacyReporting.Validate(); err != nil {
+		t.Fatalf("legacy reporting occurrence without the new optional acknowledgement no longer validates: %v", err)
+	}
+}
+
 func TestNewOccurrenceRejectsUnregisteredOrInventedRoster(t *testing.T) {
 	config := testConfig(1)
 	config.ConfiguredActors = config.ConfiguredActors[:7]

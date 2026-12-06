@@ -217,6 +217,9 @@ func (e *runtimeTaskMeetingOccurrenceExecutor) executePinnedOccurrence(ctx conte
 	for checkpoint := 0; checkpoint < taskMeetingDrainLimit; checkpoint++ {
 		opened, advanceErr := coordinator.Advance(ctx, input)
 		if advanceErr != nil {
+			if errors.Is(advanceErr, meetingapp.ErrLivingSeatedAcknowledgementPending) {
+				return "", errTaskMeetingCheckpointPending
+			}
 			return "", fmt.Errorf("TaskMeeting checkpoint %d: %w", checkpoint+1, advanceErr)
 		}
 		switch opened.Meeting.Status {

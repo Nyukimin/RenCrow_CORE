@@ -24,14 +24,16 @@ type runtimeLivingMeetingResponse struct {
 }
 
 type runtimeLivingMeetingOccurrenceDTO struct {
-	Topic          string    `json:"topic,omitempty"`
-	BookTitle      string    `json:"book_title,omitempty"`
-	Proposer       string    `json:"proposer,omitempty"`
-	OccurrenceID   string    `json:"occurrence_id"`
-	Status         string    `json:"status"`
-	FacilitatorID  string    `json:"facilitator_id"`
-	ParticipantIDs []string  `json:"participant_ids"`
-	ScheduledAt    time.Time `json:"scheduled_at"`
+	Topic                    string                            `json:"topic,omitempty"`
+	BookTitle                string                            `json:"book_title,omitempty"`
+	Proposer                 string                            `json:"proposer,omitempty"`
+	OccurrenceID             string                            `json:"occurrence_id"`
+	Status                   string                            `json:"status"`
+	FacilitatorID            string                            `json:"facilitator_id"`
+	ParticipantIDs           []string                          `json:"participant_ids"`
+	ScheduledAt              time.Time                         `json:"scheduled_at"`
+	WorldSeatAssignments     []taskmeeting.WorldSeatAssignment `json:"world_seat_assignments,omitempty"`
+	LivingSeatedAcknowledged *bool                             `json:"living_seated_acknowledged,omitempty"`
 }
 
 type runtimeLivingMeetingParticipantDTO struct {
@@ -147,6 +149,11 @@ func runtimeLivingMeetingProject(ctx context.Context, executor *runtimeTaskMeeti
 		}
 		response.LatestOccurrence = &runtimeLivingMeetingOccurrenceDTO{BookTitle: bookTitle, OccurrenceID: latest.Key.String(), Status: meeting.Status,
 			FacilitatorID: facilitatorID, ParticipantIDs: append([]string(nil), meeting.Participants...), ScheduledAt: meeting.ScheduledAt}
+		if meeting.BookDiscussion != nil {
+			response.LatestOccurrence.WorldSeatAssignments = append([]taskmeeting.WorldSeatAssignment(nil), meeting.WorldSeatAssignments...)
+			acknowledged := meeting.LivingSeatedAcknowledgement != nil
+			response.LatestOccurrence.LivingSeatedAcknowledged = &acknowledged
+		}
 		if meeting.Topic != "" {
 			response.LatestOccurrence.Topic = meeting.Topic
 			response.LatestOccurrence.Proposer = proposer

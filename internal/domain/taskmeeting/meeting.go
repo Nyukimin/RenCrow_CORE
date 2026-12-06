@@ -483,6 +483,18 @@ func (meeting Meeting) Validate() error {
 	} else if meeting.BookDiscussion != nil {
 		return errors.New("book discussion metadata requires the book-club roster")
 	}
+	if acknowledgement := meeting.LivingSeatedAcknowledgement; acknowledgement != nil {
+		if meeting.BookDiscussion == nil || acknowledgement.OccurrenceKey != meeting.Key || acknowledgement.ObservedAt.IsZero() ||
+			!acknowledgement.ObservedAt.Before(meeting.DeadlineAt) || acknowledgement.ObservedAt.Before(meeting.ScheduledAt) ||
+			acknowledgement.Snapshot.WorldID != meeting.WorldID || acknowledgement.Snapshot.TimelineID != meeting.TimelineID ||
+			acknowledgement.Snapshot.TimelineEpoch != meeting.TimelineEpoch ||
+			!reflect.DeepEqual(acknowledgement.Assignments, meeting.WorldSeatAssignments) {
+			return errors.New("living seating acknowledgement does not match the frozen book-club occurrence")
+		}
+		if err := validateLivingSeatedSnapshotEvidence(acknowledgement.Snapshot); err != nil {
+			return fmt.Errorf("living seating acknowledgement snapshot: %w", err)
+		}
+	}
 	if meeting.CoordinatorActorID != "" && (validateActorID(meeting.CoordinatorActorID) != nil || !contains(meeting.Participants, meeting.CoordinatorActorID)) {
 		return errors.New("meeting coordinator must be a member of the frozen roster")
 	}
@@ -1069,6 +1081,17 @@ func validateWorldSnapshotEvidence(snapshot WorldSnapshotEvidence) error {
 	return nil
 }
 
+func validateLivingSeatedSnapshotEvidence(snapshot LivingSeatedSnapshotEvidence) error {
+	if !canonicalOwnerValue(snapshot.WorldID) || !canonicalOwnerValue(snapshot.TimelineID) || !canonicalOwnerValue(snapshot.TimelineEpoch) || snapshot.StateSeq == 0 ||
+		len(snapshot.StateHash) != 64 || strings.ToLower(snapshot.StateHash) != snapshot.StateHash {
+		return errors.New("living seating WORLD snapshot identity is incomplete or non-canonical")
+	}
+	if _, err := hex.DecodeString(snapshot.StateHash); err != nil {
+		return errors.New("living seating WORLD snapshot hash must be hexadecimal")
+	}
+	return nil
+}
+
 func (meeting Meeting) commit(next Meeting) (Meeting, error) {
 	next.ProgressionRevision++
 	next.CheckpointSequence++
@@ -1249,10 +1272,45 @@ func (meeting Meeting) BeginReporting(guard Guard, now time.Time) (Meeting, erro
 	if now.IsZero() || !now.Before(meeting.DeadlineAt) || !meeting.worldReadyAt(now) {
 		return Meeting{}, ErrNotReady
 	}
+	if meeting.BookDiscussion != nil && meeting.LivingSeatedAcknowledgement == nil {
+		return Meeting{}, ErrNotReady
+	}
 	next := meeting.clone()
 	next.Status = StatusReporting
 	next.CurrentReportIndex = 0
 	next.CurrentTurn = &Turn{Kind: TurnReport, ActorID: next.Participants[0]}
+	return meeting.commit(next)
+}
+
+// ConfirmLivingSeated durably records the browser's actual LIVING render
+// acknowledgement after CORE verifies the same frozen assignments in a fresh
+// authenticated WORLD snapshot.
+func (meeting Meeting) ConfirmLivingSeated(guard Guard, acknowledgement LivingSeatedAcknowledgement) (Meeting, error) {
+	if meeting.LivingSeatedAcknowledgement != nil {
+		if reflect.DeepEqual(*meeting.LivingSeatedAcknowledgement, acknowledgement) {
+			return meeting.clone(), nil
+		}
+		return Meeting{}, ErrConflict
+	}
+	if err := meeting.checkGuard(guard); err != nil {
+		return Meeting{}, err
+	}
+	if meeting.BookDiscussion == nil || meeting.Status != StatusGathering || meeting.ScopeEvidence == nil ||
+		acknowledgement.OccurrenceKey != meeting.Key || acknowledgement.ObservedAt.IsZero() ||
+		!acknowledgement.ObservedAt.Before(meeting.DeadlineAt) || acknowledgement.ObservedAt.Before(meeting.ScheduledAt) ||
+		acknowledgement.Snapshot.WorldID != meeting.WorldID || acknowledgement.Snapshot.TimelineID != meeting.TimelineID ||
+		acknowledgement.Snapshot.TimelineEpoch != meeting.TimelineEpoch ||
+		len(meeting.WorldSeatAssignments) != len(meeting.Participants) ||
+		!reflect.DeepEqual(acknowledgement.Assignments, meeting.WorldSeatAssignments) {
+		return Meeting{}, ErrInvalidState
+	}
+	if err := validateLivingSeatedSnapshotEvidence(acknowledgement.Snapshot); err != nil {
+		return Meeting{}, err
+	}
+	next := meeting.clone()
+	copy := acknowledgement
+	copy.Assignments = append([]WorldSeatAssignment(nil), acknowledgement.Assignments...)
+	next.LivingSeatedAcknowledgement = &copy
 	return meeting.commit(next)
 }
 

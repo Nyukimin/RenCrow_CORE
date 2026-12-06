@@ -19,6 +19,7 @@ import (
 )
 
 var ErrUnavailable = errors.New("scheduled meeting is unavailable")
+var ErrLivingSeatedAcknowledgementPending = errors.New("book-club living seating acknowledgement is pending")
 
 type Coordinator struct {
 	config       ConfigurationPort
@@ -403,6 +404,9 @@ func (c *Coordinator) advanceGathering(ctx context.Context, input ScheduledInput
 	}
 	if meeting.Status != domainmeeting.StatusGathering {
 		return opened, nil
+	}
+	if meeting.BookDiscussion != nil && meeting.LivingSeatedAcknowledgement == nil {
+		return opened, ErrLivingSeatedAcknowledgementPending
 	}
 	return c.commit(ctx, input, opened, func(current domainmeeting.Meeting) (domainmeeting.Meeting, error) {
 		return current.BeginReporting(current.Guard(), c.now())

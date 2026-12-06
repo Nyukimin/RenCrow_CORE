@@ -210,6 +210,25 @@ type WorldSeatAssignment struct {
 	SlotID  string `json:"slot_id"`
 }
 
+// LivingSeatedAcknowledgement binds the browser's visible seating confirmation
+// to one occurrence and the fresh authenticated WORLD snapshot CORE checked.
+type LivingSeatedAcknowledgement struct {
+	OccurrenceKey OccurrenceKey                `json:"occurrence_key"`
+	Snapshot      LivingSeatedSnapshotEvidence `json:"snapshot"`
+	ObservedAt    time.Time                    `json:"observed_at"`
+	Assignments   []WorldSeatAssignment        `json:"assignments"`
+}
+
+// LivingSeatedSnapshotEvidence is the public state identity CORE read while
+// validating the browser acknowledgement; it is not a WORLD owner proof.
+type LivingSeatedSnapshotEvidence struct {
+	WorldID       string `json:"world_id"`
+	TimelineID    string `json:"timeline_id"`
+	TimelineEpoch string `json:"timeline_epoch"`
+	StateSeq      uint64 `json:"state_seq"`
+	StateHash     string `json:"state_hash"`
+}
+
 type Guard struct {
 	Generation          uint64 `json:"generation"`
 	Epoch               uint64 `json:"epoch"`
@@ -233,51 +252,52 @@ type OccurrenceRecord struct {
 }
 
 type Meeting struct {
-	Key                      OccurrenceKey                         `json:"occurrence_key"`
-	ScheduleRevision         uint64                                `json:"schedule_revision"`
-	Timing                   modulecore.TaskTiming                 `json:"timing"`
-	Topic                    string                                `json:"topic,omitempty"`
-	RosterID                 domaintask.TaskMeetingRosterID        `json:"roster_id,omitempty"`
-	BookDiscussion           *domaintask.TaskMeetingBookDiscussion `json:"book_discussion,omitempty"`
-	CoordinatorActorID       string                                `json:"coordinator_actor_id,omitempty"`
-	WorldBaseURL             string                                `json:"world_base_url,omitempty"`
-	WorldCredentialEnv       string                                `json:"world_credential_env,omitempty"`
-	WorldID                  string                                `json:"world_id,omitempty"`
-	TimelineID               string                                `json:"timeline_id,omitempty"`
-	TimelineEpoch            string                                `json:"timeline_epoch,omitempty"`
-	Participants             []string                              `json:"participants"`
-	WorldActorBindings       []WorldActorBinding                   `json:"world_actor_bindings"`
-	WorldSeatAssignments     []WorldSeatAssignment                 `json:"world_seat_assignments,omitempty"`
-	RegistrationEvidenceID   modulecore.EvidenceID                 `json:"registration_evidence_id"`
-	Rooms                    RoomRefs                              `json:"rooms"`
-	MeetingDeadlineAfterSecs int64                                 `json:"meeting_deadline_after_seconds"`
-	ScheduledAt              time.Time                             `json:"scheduled_at"`
-	DeadlineAt               time.Time                             `json:"deadline_at"`
-	Status                   string                                `json:"status"`
-	Generation               uint64                                `json:"generation"`
-	Epoch                    uint64                                `json:"epoch"`
-	ProgressionRevision      uint64                                `json:"progression_revision"`
-	CheckpointSequence       uint64                                `json:"checkpoint_sequence"`
-	EvidenceClaims           []EvidenceClaim                       `json:"evidence_claims"`
-	TaskRef                  *modulecore.TaskID                    `json:"task_ref,omitempty"`
-	RunRef                   *modulecore.RunID                     `json:"run_ref,omitempty"`
-	TaskManagerEvidenceID    modulecore.EvidenceID                 `json:"task_manager_evidence_id,omitempty"`
-	ScopeEvidence            *WorldScopeEvidence                   `json:"scope_evidence,omitempty"`
-	ScopeEvidenceHistory     []WorldScopeEvidence                  `json:"scope_evidence_history,omitempty"`
-	SharedThreadID           modulecore.ThreadID                   `json:"shared_thread_id,omitempty"`
-	ThreadRequestID          string                                `json:"thread_request_id,omitempty"`
-	GatherRequestID          string                                `json:"gather_request_id,omitempty"`
-	TranscriptRequestID      string                                `json:"transcript_request_id,omitempty"`
-	Attendance               []Attendance                          `json:"attendance"`
-	AttendanceHistory        []Attendance                          `json:"attendance_history,omitempty"`
-	CurrentReportIndex       int                                   `json:"current_report_index"`
-	Reports                  []Report                              `json:"reports"`
-	Answers                  []Answer                              `json:"answers"`
-	AnswerAttempts           []AnswerAttempt                       `json:"answer_attempts,omitempty"`
-	CurrentTurn              *Turn                                 `json:"current_turn,omitempty"`
-	FinishEvidence           *FinalizationEvidence                 `json:"finish_evidence,omitempty"`
-	PartialEvidence          *PartialEvidence                      `json:"partial_evidence,omitempty"`
-	PartialMinutes           *PartialMinutesEvidence               `json:"partial_minutes,omitempty"`
+	Key                         OccurrenceKey                         `json:"occurrence_key"`
+	ScheduleRevision            uint64                                `json:"schedule_revision"`
+	Timing                      modulecore.TaskTiming                 `json:"timing"`
+	Topic                       string                                `json:"topic,omitempty"`
+	RosterID                    domaintask.TaskMeetingRosterID        `json:"roster_id,omitempty"`
+	BookDiscussion              *domaintask.TaskMeetingBookDiscussion `json:"book_discussion,omitempty"`
+	CoordinatorActorID          string                                `json:"coordinator_actor_id,omitempty"`
+	WorldBaseURL                string                                `json:"world_base_url,omitempty"`
+	WorldCredentialEnv          string                                `json:"world_credential_env,omitempty"`
+	WorldID                     string                                `json:"world_id,omitempty"`
+	TimelineID                  string                                `json:"timeline_id,omitempty"`
+	TimelineEpoch               string                                `json:"timeline_epoch,omitempty"`
+	Participants                []string                              `json:"participants"`
+	WorldActorBindings          []WorldActorBinding                   `json:"world_actor_bindings"`
+	WorldSeatAssignments        []WorldSeatAssignment                 `json:"world_seat_assignments,omitempty"`
+	LivingSeatedAcknowledgement *LivingSeatedAcknowledgement          `json:"living_seated_acknowledgement,omitempty"`
+	RegistrationEvidenceID      modulecore.EvidenceID                 `json:"registration_evidence_id"`
+	Rooms                       RoomRefs                              `json:"rooms"`
+	MeetingDeadlineAfterSecs    int64                                 `json:"meeting_deadline_after_seconds"`
+	ScheduledAt                 time.Time                             `json:"scheduled_at"`
+	DeadlineAt                  time.Time                             `json:"deadline_at"`
+	Status                      string                                `json:"status"`
+	Generation                  uint64                                `json:"generation"`
+	Epoch                       uint64                                `json:"epoch"`
+	ProgressionRevision         uint64                                `json:"progression_revision"`
+	CheckpointSequence          uint64                                `json:"checkpoint_sequence"`
+	EvidenceClaims              []EvidenceClaim                       `json:"evidence_claims"`
+	TaskRef                     *modulecore.TaskID                    `json:"task_ref,omitempty"`
+	RunRef                      *modulecore.RunID                     `json:"run_ref,omitempty"`
+	TaskManagerEvidenceID       modulecore.EvidenceID                 `json:"task_manager_evidence_id,omitempty"`
+	ScopeEvidence               *WorldScopeEvidence                   `json:"scope_evidence,omitempty"`
+	ScopeEvidenceHistory        []WorldScopeEvidence                  `json:"scope_evidence_history,omitempty"`
+	SharedThreadID              modulecore.ThreadID                   `json:"shared_thread_id,omitempty"`
+	ThreadRequestID             string                                `json:"thread_request_id,omitempty"`
+	GatherRequestID             string                                `json:"gather_request_id,omitempty"`
+	TranscriptRequestID         string                                `json:"transcript_request_id,omitempty"`
+	Attendance                  []Attendance                          `json:"attendance"`
+	AttendanceHistory           []Attendance                          `json:"attendance_history,omitempty"`
+	CurrentReportIndex          int                                   `json:"current_report_index"`
+	Reports                     []Report                              `json:"reports"`
+	Answers                     []Answer                              `json:"answers"`
+	AnswerAttempts              []AnswerAttempt                       `json:"answer_attempts,omitempty"`
+	CurrentTurn                 *Turn                                 `json:"current_turn,omitempty"`
+	FinishEvidence              *FinalizationEvidence                 `json:"finish_evidence,omitempty"`
+	PartialEvidence             *PartialEvidence                      `json:"partial_evidence,omitempty"`
+	PartialMinutes              *PartialMinutesEvidence               `json:"partial_minutes,omitempty"`
 }
 
 type WorldScopeEvidence struct {

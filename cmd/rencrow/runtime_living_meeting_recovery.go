@@ -149,6 +149,7 @@ func runtimeLivingMeetingRetryUnknownReport(w http.ResponseWriter, r *http.Reque
 
 func validRuntimeLivingMeetingRetryUnknownReportRequest(request runtimeLivingMeetingManualRequest) bool {
 	if request.Action != runtimeLivingMeetingRetryUnknownReportAction || !domainscheduler.ValidManualTaskMeetingBookClubActorID(request.ActorID) || request.OccurrenceKey == "" ||
+		request.OccurrenceID != "" || len(request.Seats) != 0 ||
 		request.Topic != "" || request.RosterID != "" || request.BookTitle != "" || request.BoardThreadID != "" || request.BoardChannelID != "" || request.FacilitatorID != "" {
 		return false
 	}

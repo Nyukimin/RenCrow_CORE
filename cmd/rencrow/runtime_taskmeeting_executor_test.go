@@ -320,6 +320,9 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode, recoverKu
 	fakeWorld := runtimeTaskMeetingFakeWorld{declaration: resolved.Declaration, seats: bookOccurrence.WorldSeatAssignments}
 	executor.worldSnapshotReader = fakeWorld
 	setRuntimeTaskMeetingFakeGather(executor, fakeWorld)
+	if bookMode {
+		deps.taskMeetingOccurrenceExecutor = executor
+	}
 	executor.minutesPublisher = runtimeTaskMeetingBoardPublisher{client: boardClient}
 	statuses, err := executor.taskMeetingShareableStatuses(ctx, statusActor)
 	if err != nil || len(statuses) != 1 || statuses[0].ActorID != statusActor || statuses[0].TaskRef != publicTask.TaskID || statuses[0].Status != domaintask.StatusRunning {
@@ -334,6 +337,36 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode, recoverKu
 		t.Fatalf("authorize result read: %v", err)
 	}
 	var deliveredBeforeRetry []domainmeeting.Report
+	if bookMode {
+		if _, err := executor.ExecuteScheduledOccurrence(ctx, schedule, due); !errors.Is(err, errTaskMeetingCheckpointPending) {
+			t.Fatalf("book-club occurrence without actual LIVING acknowledgement was not left pending: %v", err)
+		}
+		pendingView, err := runtimeLivingMeetingProject(ctx, executor, now)
+		if err != nil || pendingView.LatestOccurrence == nil || len(pendingView.LatestOccurrence.WorldSeatAssignments) != 4 ||
+			pendingView.LatestOccurrence.LivingSeatedAcknowledged == nil || *pendingView.LatestOccurrence.LivingSeatedAcknowledged {
+			t.Fatalf("pending book-club view did not expose seats and false acknowledgement: latest=%+v err=%v", pendingView.LatestOccurrence, err)
+		}
+		seats := make(map[string]string, len(bookOccurrence.WorldSeatAssignments))
+		for _, assignment := range bookOccurrence.WorldSeatAssignments {
+			seats[assignment.ActorID] = assignment.SlotID
+		}
+		ackRequest := runtimeLivingMeetingManualRequest{Action: runtimeLivingMeetingConfirmLivingSeatedAction, OccurrenceID: key.String(), Seats: seats}
+		body, err := json.Marshal(ackRequest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		handler := withInteractionProfileGuard(runtimeLivingMeetingViewHandler(cfg, deps))
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1"+runtimeLivingMeetingViewPath, strings.NewReader(string(body)))
+		req.RemoteAddr = "127.0.0.1:1234"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-RenCrow-Client", "RenCrow_PORTAL")
+		req.Header.Set(interactionProfileHeader, "portal-living")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		if response.Code != http.StatusAccepted || !strings.Contains(response.Body.String(), `"acknowledged":true`) {
+			t.Fatalf("living seating acknowledgement returned %d: %s", response.Code, response.Body.String())
+		}
+	}
 	if recoverKuro {
 		if _, err := executor.ExecuteScheduledOccurrence(ctx, schedule, due); err == nil || provider.failedBookRun == "" {
 			t.Fatalf("Kuro invalid report did not stop execution: %v", err)
@@ -364,6 +397,25 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode, recoverKu
 			if response.Code != want {
 				t.Fatalf("retry %d returned %d: %s", n, response.Code, response.Body.String())
 			}
+		}
+		ackRequest := runtimeLivingMeetingManualRequest{Action: runtimeLivingMeetingConfirmLivingSeatedAction, OccurrenceID: key.String(),
+			Seats: make(map[string]string, len(bookOccurrence.WorldSeatAssignments))}
+		for _, assignment := range bookOccurrence.WorldSeatAssignments {
+			ackRequest.Seats[assignment.ActorID] = assignment.SlotID
+		}
+		ackBody, err := json.Marshal(ackRequest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ackReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1"+runtimeLivingMeetingViewPath, strings.NewReader(string(ackBody)))
+		ackReq.RemoteAddr = "127.0.0.1:1234"
+		ackReq.Header.Set("Content-Type", "application/json")
+		ackReq.Header.Set("X-RenCrow-Client", "RenCrow_PORTAL")
+		ackReq.Header.Set(interactionProfileHeader, "portal-living")
+		ackResponse := httptest.NewRecorder()
+		handler.ServeHTTP(ackResponse, ackReq)
+		if ackResponse.Code != http.StatusAccepted {
+			t.Fatalf("duplicate living seating acknowledgement after reporting returned %d: %s", ackResponse.Code, ackResponse.Body.String())
 		}
 	}
 	if !bookMode {
@@ -635,8 +687,14 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode, recoverKu
 		if bookMode && view.LatestOccurrence.BookTitle != topic {
 			t.Fatalf("reopened book meeting view book_title=%q want %q", view.LatestOccurrence.BookTitle, topic)
 		}
+		if bookMode && (len(view.LatestOccurrence.WorldSeatAssignments) != 4 || view.LatestOccurrence.LivingSeatedAcknowledged == nil || !*view.LatestOccurrence.LivingSeatedAcknowledged) {
+			t.Fatalf("reopened book meeting view did not expose canonical seat assignments and persisted acknowledgement: %+v", view.LatestOccurrence)
+		}
 		if !bookMode && view.LatestOccurrence.BookTitle != "" {
 			t.Fatalf("ordinary meeting exposed book_title=%q", view.LatestOccurrence.BookTitle)
+		}
+		if !bookMode && (len(view.LatestOccurrence.WorldSeatAssignments) != 0 || view.LatestOccurrence.LivingSeatedAcknowledged != nil) {
+			t.Fatalf("ordinary meeting exposed book-club seating state: %+v", view.LatestOccurrence)
 		}
 		return
 	}

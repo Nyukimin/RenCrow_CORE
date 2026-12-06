@@ -24,17 +24,19 @@ const runtimeLivingMeetingManualIdentityScanLimit = 1000
 var runtimeLivingMeetingManualAdmissionMu sync.Mutex
 
 type runtimeLivingMeetingManualRequest struct {
-	Action            string `json:"action,omitempty"`
-	RequestID         string `json:"request_id"`
-	OccurrenceKey     string `json:"occurrence_key,omitempty"`
-	ActorID           string `json:"actor_id,omitempty"`
-	ExpectedRequestID string `json:"expected_request_id,omitempty"`
-	Topic             string `json:"topic,omitempty"`
-	RosterID          string `json:"roster_id,omitempty"`
-	BookTitle         string `json:"book_title,omitempty"`
-	BoardThreadID     string `json:"board_thread_id,omitempty"`
-	BoardChannelID    string `json:"board_channel_id,omitempty"`
-	FacilitatorID     string `json:"facilitator_id,omitempty"`
+	Action            string            `json:"action,omitempty"`
+	RequestID         string            `json:"request_id"`
+	OccurrenceID      string            `json:"occurrence_id,omitempty"`
+	OccurrenceKey     string            `json:"occurrence_key,omitempty"`
+	Seats             map[string]string `json:"seats,omitempty"`
+	ActorID           string            `json:"actor_id,omitempty"`
+	ExpectedRequestID string            `json:"expected_request_id,omitempty"`
+	Topic             string            `json:"topic,omitempty"`
+	RosterID          string            `json:"roster_id,omitempty"`
+	BookTitle         string            `json:"book_title,omitempty"`
+	BoardThreadID     string            `json:"board_thread_id,omitempty"`
+	BoardChannelID    string            `json:"board_channel_id,omitempty"`
+	FacilitatorID     string            `json:"facilitator_id,omitempty"`
 }
 
 func runtimeLivingMeetingManualScheduleIDs(ctx context.Context, store interface {
@@ -119,7 +121,11 @@ func runtimeLivingMeetingManualAdmissionHandler(cfg *config.Config, deps *Depend
 			runtimeLivingMeetingRetryUnknownReport(w, r, cfg, deps, executor, request)
 			return
 		}
-		if request.Action != "" || request.OccurrenceKey != "" || request.ActorID != "" || request.ExpectedRequestID != "" {
+		if request.Action == runtimeLivingMeetingConfirmLivingSeatedAction {
+			runtimeLivingMeetingConfirmLivingSeated(w, r, cfg, deps, executor, request)
+			return
+		}
+		if request.Action != "" || request.OccurrenceID != "" || len(request.Seats) != 0 || request.OccurrenceKey != "" || request.ActorID != "" || request.ExpectedRequestID != "" {
 			http.Error(w, "invalid meeting request", http.StatusBadRequest)
 			return
 		}
