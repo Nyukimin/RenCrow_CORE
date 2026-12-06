@@ -152,7 +152,7 @@ func (m *MioAgent) decideAction(ctx context.Context, t conversation.TurnInput, a
 	route, confidence, matched, sourceVerification := matchMioRouteRule(m.ruleDictionary, t)
 	if matched {
 		query := strings.TrimSpace(t.MessageText())
-		preparedResearch := sourceVerification && len(query) <= MioRetrievalMaxQueryBytes && allowCombined && m.canUseCombinedChatDraft(ctx, t)
+		preparedResearch := sourceVerification && len(query) <= MioRetrievalMaxQueryBytes && allowCombined && m.canUseCombinedChatDraft(ctx, t, sourceVerification)
 		reason := "rule dictionary matched"
 		if preparedResearch {
 			route = routing.RouteCHAT
@@ -173,7 +173,7 @@ func (m *MioAgent) decideAction(ctx context.Context, t conversation.TurnInput, a
 			}
 			return m.classifyChatWithDraft(ctx, t, evidence, &decision, &request)
 		}
-		if allowCombined && route == routing.RouteCHAT && m.canUseCombinedChatDraft(ctx, t) {
+		if allowCombined && route == routing.RouteCHAT && m.canUseCombinedChatDraft(ctx, t, false) {
 			if _, ok := m.classifier.(MioTurnClassifier); ok {
 				return m.classifyChatWithDraft(ctx, t, evidence, &decision, nil)
 			}
@@ -186,7 +186,7 @@ func (m *MioAgent) decideAction(ctx context.Context, t conversation.TurnInput, a
 		Reason:  "no rule dictionary match",
 	})
 
-	if allowCombined && m.canUseCombinedChatDraft(ctx, t) {
+	if allowCombined && m.canUseCombinedChatDraft(ctx, t, false) {
 		if _, ok := m.classifier.(MioTurnClassifier); ok {
 			return m.classifyChatWithDraft(ctx, t, evidence, nil, nil)
 		}

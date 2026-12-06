@@ -22,12 +22,12 @@ func TestMioAgent_CanUseCombinedChatDraftIsBoundedToOrdinaryMioText(t *testing.T
 	engine := &mockConversationEngine{}
 	mio := NewMioAgent(&mockLLMProvider{}, &mockClassifier{}, &mockRuleDictionary{}, nil, nil, engine)
 	base := newAgentTurnInput(t, "こんにちは。少し話そう", "viewer", "user")
-	if !mio.canUseCombinedChatDraft(context.Background(), base) {
+	if !mio.canUseCombinedChatDraft(context.Background(), base, false) {
 		t.Fatal("ordinary Mio text with typed conversation commit should be eligible")
 	}
 	unsupportedPreparation := &preparationCapabilityConversationEngine{mockConversationEngine: &mockConversationEngine{}, supported: false}
 	unsupportedMio := NewMioAgent(&mockLLMProvider{}, &mockClassifier{}, &mockRuleDictionary{}, nil, nil, unsupportedPreparation)
-	if unsupportedMio.canUseCombinedChatDraft(context.Background(), base) {
+	if unsupportedMio.canUseCombinedChatDraft(context.Background(), base, false) {
 		t.Fatal("engine whose manager cannot prepare a conversation head must stay on the existing route/chat flow")
 	}
 
@@ -66,7 +66,7 @@ func TestMioAgent_CanUseCombinedChatDraftIsBoundedToOrdinaryMioText(t *testing.T
 			if tt.setup != nil {
 				ctx = tt.setup(agent)
 			}
-			if agent.canUseCombinedChatDraft(ctx, tt.input) {
+			if agent.canUseCombinedChatDraft(ctx, tt.input, false) {
 				t.Fatal("special-path input must stay on the existing route/chat flow")
 			}
 		})
@@ -74,7 +74,7 @@ func TestMioAgent_CanUseCombinedChatDraftIsBoundedToOrdinaryMioText(t *testing.T
 
 	legacyEngine := &legacyOnlyConversationEngine{delegate: &mockConversationEngine{}}
 	legacyMio := NewMioAgent(&mockLLMProvider{}, &mockClassifier{}, &mockRuleDictionary{}, nil, nil, legacyEngine)
-	if legacyMio.canUseCombinedChatDraft(context.Background(), base) {
+	if legacyMio.canUseCombinedChatDraft(context.Background(), base, false) {
 		t.Fatal("conversation engine without typed commit must stay on the existing path")
 	}
 }

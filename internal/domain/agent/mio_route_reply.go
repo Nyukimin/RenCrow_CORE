@@ -997,7 +997,7 @@ func routeDecisionFallback(evidence []routing.DecisionEvidence, classified routi
 	return routing.NewDecisionWithEvidence(routing.RouteCHAT, 0.7, "No rule match, default to CHAT", evidence...)
 }
 
-func (m *MioAgent) canUseCombinedChatDraft(ctx context.Context, t conversation.TurnInput) bool {
+func (m *MioAgent) canUseCombinedChatDraft(ctx context.Context, t conversation.TurnInput, sourceVerification bool) bool {
 	if m.conversationEngine == nil || m.llmProvider == nil || SpeechPlanCallbackFromContext(ctx) != nil {
 		return false
 	}
@@ -1027,7 +1027,7 @@ func (m *MioAgent) canUseCombinedChatDraft(ctx context.Context, t conversation.T
 	if _, ok := parseMioDataToolLookup(message); ok {
 		return false
 	}
-	if needsWebSearch(message) || (m.personaEditor != nil && detectPersonaEditIntent(message)) {
+	if (needsWebSearch(message) && !sourceVerification) || (m.personaEditor != nil && detectPersonaEditIntent(message)) {
 		return false
 	}
 	return true

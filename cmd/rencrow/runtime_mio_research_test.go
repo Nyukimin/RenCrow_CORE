@@ -99,6 +99,10 @@ func TestAuthenticatedCMDMioResearchRecordsAndPublishesFailedTerminal(t *testing
 	t.Run("source verification rule", func(t *testing.T) {
 		assertAuthenticatedCMDResearchTerminal(t, question, question, infrarouting.NewRuleDictionary(), 0)
 	})
+	t.Run("ordinary film release research rule", func(t *testing.T) {
+		const film = "映画『架空映画』の日本公開年を調べて。出典も教えて。"
+		assertAuthenticatedCMDResearchTerminal(t, film, film, infrarouting.NewRuleDictionary(), 0)
+	})
 	t.Run("model selected research", func(t *testing.T) {
 		assertAuthenticatedCMDResearchTerminal(t, question, "架空著者 北の海 第2版 ISBN 出版社", &runtimeClassifierTestRules{}, 1)
 	})
