@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	modulewebgather "github.com/Nyukimin/RenCrow_CORE/modules/webgather"
 	_ "modernc.org/sqlite"
 )
 
@@ -20,6 +21,9 @@ func (s *L1SQLiteStore) ValidateStagingItem(ctx context.Context, id string, poli
 	item, err := s.stagingItemByID(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if stringMeta(item.Meta, "content_scope") == modulewebgather.VerifiedExcerptScope {
+		return nil, errors.New("research citation excerpts are isolated evidence")
 	}
 	result, err := s.validateStagingItemContent(ctx, *item, policy)
 	if err != nil {

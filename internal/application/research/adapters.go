@@ -626,6 +626,9 @@ func researchStagingItemMatches(item l1sqlite.L1StagingItem, namespace, eventID,
 	storedSourceKind := metaString(item.Meta, "source_kind")
 	storedProviderID := metaString(item.Meta, "provider_id")
 	storedExtractedHash := metaString(item.Meta, "extracted_hash")
+	if doc.ContentScope == modulewebgather.VerifiedExcerptScope && metaString(item.Meta, "original_hash") != doc.OriginalHash {
+		return false
+	}
 	if len(doc.PDFPages) > 0 &&
 		(metaString(item.Meta, "original_hash") != doc.OriginalHash || metaString(item.Meta, "content_kind") != doc.ContentKind ||
 			metaString(item.Meta, "pdf_pages_v1") != persistedPDFPages(doc) || c.ValidatePDFTextRanges(doc) != nil) {
@@ -653,6 +656,8 @@ func validResearchDocumentIdentity(doc c.Document) bool {
 		return false
 	}
 	switch {
+	case doc.ContentScope == modulewebgather.VerifiedExcerptScope && doc.ProviderID == modulewebgather.PublicWebSearchProvider && doc.SourceKind == "web":
+		return validPublicEvidenceDocument(doc)
 	case doc.ContentScope == "extracted_text" && (doc.SourceKind == "web" || doc.SourceKind == "rss"):
 		switch doc.ProviderID {
 		case "direct", "google_browser_manual", modulewebgather.GoogleBrowserSearchProvider, "bing_rss", "bing_news_rss", "rss_atom", "sitemap", "searxng", "yacy", "local_cache":
@@ -704,7 +709,7 @@ func policyBoundResearchSource(kind, providerID string) bool {
 	case "mediawiki", "pypi", "github", "huggingface", "arxiv":
 		return true
 	default:
-		return kind == "web" && (providerID == "mediawiki" || providerID == modulewebgather.RegisteredPrimaryProvider)
+		return kind == "web" && (providerID == "mediawiki" || providerID == modulewebgather.RegisteredPrimaryProvider || providerID == modulewebgather.PublicWebSearchProvider)
 	}
 }
 
@@ -725,6 +730,10 @@ func researchDocumentFromStagingMeta(item l1sqlite.L1StagingItem) c.Document {
 		SourceRef: sourceRef, Revision: metaString(item.Meta, "revision"),
 		ContentScope: metaString(item.Meta, "content_scope"), PublishedAt: published,
 		OriginalURL: metaString(item.Meta, "original_url"), FinalURL: metaString(item.Meta, "final_url"),
+	}
+	if doc.ContentScope == modulewebgather.VerifiedExcerptScope {
+		doc.Text = item.RawText
+		doc.OriginalHash = metaString(item.Meta, "original_hash")
 	}
 	if strings.EqualFold(metaString(item.Meta, "content_kind"), "application/pdf") || strings.HasPrefix(item.EventID, "research:pdf:") {
 		doc.ContentKind = "application/pdf"
@@ -795,6 +804,9 @@ func matchesResearchEventID(event, sourceID, finalURL, contentHash string, doc c
 }
 
 func researchEventID(sourceID, finalURL, contentHash string, doc c.Document) string {
+	if doc.ContentScope == modulewebgather.VerifiedExcerptScope {
+		return "research:excerpt:" + digestBytes([]byte(doc.OriginalURL+"\x00"+finalURL+"\x00"+contentHash+"\x00"+doc.Revision))
+	}
 	if strings.EqualFold(doc.ContentKind, "application/pdf") {
 		return "research:pdf:" + digestBytes([]byte(sourceID+"\x00"+finalURL+"\x00"+contentHash+"\x00"+doc.OriginalHash+"\x00"+persistedPDFPages(doc)))
 	}

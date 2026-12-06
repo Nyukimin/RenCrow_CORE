@@ -116,17 +116,18 @@ type FetchResponse struct {
 }
 
 type FetchArtifact struct {
-	OriginalURL  string
-	FinalURL     string
-	StatusCode   int
-	ContentType  string
-	Body         []byte
-	RawBytes     int64
-	Elapsed      time.Duration
-	Redirects    []string
-	FetchedAt    time.Time
-	ProviderName string
-	Meta         map[string]any
+	OriginalURL      string
+	FinalURL         string
+	StatusCode       int
+	ContentType      string
+	Body             []byte
+	RawBytes         int64
+	Elapsed          time.Duration
+	Redirects        []string
+	RedirectLocation string
+	FetchedAt        time.Time
+	ProviderName     string
+	Meta             map[string]any
 }
 
 type ExtractedDocument struct {

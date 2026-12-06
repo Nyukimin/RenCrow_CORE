@@ -464,14 +464,7 @@ func mediaWikiAnalysisPassages(text, objective string) []paragraphSegment {
 	textRunes := []rune(text)
 	leadEnd := min(len(textRunes), analysisWikiLeadRunes)
 	passages := splitAnalysisParagraphs(string(textRunes[:leadEnd]))
-	objectiveRunes := []rune(strings.ToLower(objective))
-	terms := make(map[string]bool)
-	for start := 0; start+3 <= len(objectiveRunes); start++ {
-		term := string(objectiveRunes[start : start+3])
-		if !strings.ContainsFunc(term, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) }) {
-			terms[term] = true
-		}
-	}
+	terms := analysisObjectiveTrigrams(objective)
 	type rankedPassage struct {
 		paragraphSegment
 		score int
@@ -497,6 +490,18 @@ func mediaWikiAnalysisPassages(text, objective string) []paragraphSegment {
 	}
 	slices.SortFunc(passages, func(a, b paragraphSegment) int { return a.start - b.start })
 	return passages
+}
+
+func analysisObjectiveTrigrams(objective string) map[string]bool {
+	objectiveRunes := []rune(strings.ToLower(objective))
+	terms := make(map[string]bool)
+	for start := 0; start+3 <= len(objectiveRunes); start++ {
+		term := string(objectiveRunes[start : start+3])
+		if !strings.ContainsFunc(term, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) }) {
+			terms[term] = true
+		}
+	}
+	return terms
 }
 
 func splitAnalysisParagraphs(text string) []paragraphSegment {

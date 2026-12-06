@@ -38,6 +38,9 @@ func configuredResearchSourcePolicy(cfg config.ResearchConfig) coreresearch.Sour
 		return false
 	}
 	return func(_ context.Context, candidate c.Candidate) (bool, bool) {
+		if candidate.ProviderID == modulewebgather.PublicWebSearchProvider {
+			return slices.Contains(cfg.PermittedProviders, candidate.ProviderID) && candidate.SourceKind == "web" && modulewebgather.PublicExcerptURL(candidate.URL) == candidate.URL, false
+		}
 		if candidate.ProviderID == modulewebgather.MediaWikiPublisherLinksProvider {
 			authorized := slices.Contains(cfg.PermittedProviders, candidate.ProviderID) &&
 				modulewebgather.IsPublisherWorkURL(candidate.URL) &&
@@ -75,9 +78,13 @@ type researchSources struct {
 	publisherPrefixes   map[string]bool
 	movieCreditCatalogs map[string]string
 	registeredPrimary   *registeredPrimaryDiscovery
+	publicWeb           *publicWebDiscovery
 }
 
 func (s *researchSources) discoveryEligible(input engine.DiscoveryRequest) bool {
+	if input.Provider.ProviderID == modulewebgather.PublicWebSearchProvider {
+		return s.publicWeb != nil && publicWebResearchEligible(input.Request)
+	}
 	if input.Provider.ProviderID == modulewebgather.RegisteredPrimaryProvider {
 		return s.registeredPrimary != nil && s.registeredPrimary.eligible(input.Request)
 	}
@@ -95,6 +102,12 @@ func (s *researchSources) discoveryEligible(input engine.DiscoveryRequest) bool 
 }
 
 func (s *researchSources) Discover(ctx context.Context, req engine.DiscoveryRequest) (engine.DiscoveryResult, error) {
+	if req.Provider.ProviderID == modulewebgather.PublicWebSearchProvider {
+		if s.publicWeb == nil {
+			return engine.DiscoveryResult{Code: "unavailable"}, nil
+		}
+		return s.publicWeb.discover(ctx, req.Request)
+	}
 	if req.Provider.ProviderID == modulewebgather.MediaWikiPublisherLinksProvider {
 		return s.discoverPublisherWorks(ctx, req)
 	}
@@ -178,7 +191,17 @@ func researchMediaWikiQuery(objective, query string) string {
 	return titleQuery
 }
 
+func (s *researchSources) AcquireForRequest(ctx context.Context, request c.Request, candidate c.Candidate) (engine.AcquireResult, error) {
+	if candidate.ProviderID == modulewebgather.PublicWebSearchProvider && s.publicWeb != nil {
+		return s.publicWeb.acquire(ctx, request, candidate)
+	}
+	return s.Acquire(ctx, candidate)
+}
+
 func (s *researchSources) Acquire(ctx context.Context, candidate c.Candidate) (engine.AcquireResult, error) {
+	if candidate.ProviderID == modulewebgather.PublicWebSearchProvider {
+		return engine.AcquireResult{Code: "blocked_by_policy"}, nil
+	}
 	publisherWork := candidate.ProviderID == modulewebgather.MediaWikiPublisherLinksProvider
 	if publisherWork && (s.publisherLinks == nil || !modulewebgather.IsPublisherWorkURL(candidate.URL)) {
 		return engine.AcquireResult{Code: "blocked_by_policy"}, nil
@@ -289,6 +312,8 @@ func configureResearchSources(cfg config.ResearchConfig, web *coreresearch.Adapt
 		fetchText := true
 		switch id {
 		case modulewebgather.GoogleBrowserSearchProvider:
+			fetchText = directFetchReady
+		case modulewebgather.PublicWebSearchProvider:
 			fetchText = directFetchReady
 		case modulewebgather.RegisteredPrimaryProvider:
 			fetchText = directFetchReady

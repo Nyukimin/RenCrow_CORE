@@ -227,6 +227,9 @@ func validResearchStagingEvidence(item l1sqlite.L1StagingItem, envelope c.Envelo
 		return false
 	}
 	doc := researchDocumentFromStagingMeta(item)
+	if doc.ContentScope == modulewebgather.VerifiedExcerptScope {
+		return false
+	}
 	metaScope, _ := item.Meta["research_scope"].(string)
 	if policyBoundResearchSource(doc.SourceKind, doc.ProviderID) && metaString(item.Meta, "research_policy_revision") != envelope.PolicyRevision {
 		return false

@@ -17,7 +17,8 @@ import (
 )
 
 type HTTPFetcher struct {
-	client *http.Client
+	client        *http.Client
+	anonymousOnly bool
 }
 
 func NewHTTPFetcher() *HTTPFetcher {
@@ -42,7 +43,7 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, rawURL string, policy moduleweb
 		copied.Transport = transport
 	}
 	requestURL := rawURL
-	if isNHKNewsArticleURL(rawURL) {
+	if !f.anonymousOnly && isNHKNewsArticleURL(rawURL) {
 		jar, err := cookiejar.New(nil)
 		if err != nil {
 			return modulewebgather.FetchArtifact{}, modulewebgather.WrapError(modulewebgather.ErrFetchFailed, "failed to initialize NHK article session", err)
@@ -54,6 +55,9 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, rawURL string, policy moduleweb
 		return modulewebgather.FetchArtifact{}, err
 	}
 	copied.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if f.anonymousOnly {
+			return http.ErrUseLastResponse
+		}
 		if len(via) >= policy.MaxRedirects {
 			return fmt.Errorf("stopped after %d redirects", policy.MaxRedirects)
 		}
@@ -67,7 +71,7 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, rawURL string, policy moduleweb
 	if err != nil {
 		return modulewebgather.FetchArtifact{}, modulewebgather.WrapError(modulewebgather.ErrInvalidURL, "failed to build request", err)
 	}
-	req.Header.Set("User-Agent", "RenCrow-WebGather/0.1 (+https://local.rencrow.invalid)")
+	req.Header.Set("User-Agent", publicResearchRobot+"/0.1 (+https://local.rencrow.invalid)")
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,text/plain,text/markdown,application/json,application/ld+json;q=0.9,*/*;q=0.1")
 	resp, err := copied.Do(req)
 	elapsed := time.Since(start)
@@ -97,6 +101,9 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, rawURL string, policy moduleweb
 		Redirects:    redirects,
 		FetchedAt:    time.Now().UTC(),
 		ProviderName: "http",
+	}
+	if f.anonymousOnly {
+		artifact.RedirectLocation = resp.Header.Get("Location")
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return artifact, modulewebgather.NewError(modulewebgather.ErrRateLimited, "remote server returned 429")

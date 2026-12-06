@@ -168,7 +168,7 @@ func (u *UseCase) FetchURL(ctx context.Context, req modulewebgather.FetchRequest
 		_ = u.saveFetchCache(ctx, req, resp)
 		return resp, err
 	}
-	if containsCredentialLikeText(doc.Text) {
+	if ContainsCredentialLikeText(doc.Text) {
 		err := modulewebgather.NewError(modulewebgather.ErrBlockedByPolicy, "extracted content appears to contain credential material")
 		log.Printf("web_gather.fetch_failed url=%s final_url=%s error_code=%s elapsed_ms=%d", modulewebgather.SafeURLForLog(req.URL), modulewebgather.SafeURLForLog(artifact.FinalURL), modulewebgather.ErrBlockedByPolicy, artifact.Elapsed.Milliseconds())
 		resp := failure(req.URL, err, diagnosticsFromArtifact(req, artifact, nil))
@@ -387,7 +387,8 @@ func firstNonEmpty(values ...string) string {
 
 var credentialLikeTextRE = regexp.MustCompile(`(?i)(authorization|set-cookie|cookie|api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)\s*[:=]|\bbearer\s+[A-Za-z0-9._~+/=-]{8,}`)
 
-func containsCredentialLikeText(text string) bool {
+// ContainsCredentialLikeText protects both outgoing search terms and fetched body text.
+func ContainsCredentialLikeText(text string) bool {
 	return credentialLikeTextRE.MatchString(text)
 }
 

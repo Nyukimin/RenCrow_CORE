@@ -16,6 +16,8 @@ github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine v0.0.0-20261206
 github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine v0.0.0-20261206025143-d0533f1d92dc/go.mod h1:cUIJrzjMElvadkI/LIrPD/CLzOJkBCnUj8R/QXob4+c=
 github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine v0.0.0-20261206062929-b9032b2ac875 h1:ozIiqvgj1PvZTnbUZ3tL+MlVLoMRm0SPAA7hwpGDn3M=
 github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine v0.0.0-20261206062929-b9032b2ac875/go.mod h1:cUIJrzjMElvadkI/LIrPD/CLzOJkBCnUj8R/QXob4+c=
+github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine v0.0.0-20261206090808-25b6ffb50a43 h1:wAc0nSC3rJ1ZAgrFdPgZLP0bkScSaxldEU+hcf41qu0=
+github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine v0.0.0-20261206090808-25b6ffb50a43/go.mod h1:cUIJrzjMElvadkI/LIrPD/CLzOJkBCnUj8R/QXob4+c=
 github.com/PuerkitoBio/goquery v1.12.0 h1:pAcL4g3WRXekcB9AU/y1mbKez2dbY2AajVhtkO8RIBo=
 github.com/PuerkitoBio/goquery v1.12.0/go.mod h1:802ej+gV2y7bbIhOIoPY5sT183ZW0YFofScC4q/hIpQ=
 github.com/alecthomas/assert/v2 v2.10.0 h1:jjRCHsj6hBJhkmhznrCzoNpbA3zqy0fYiUcYZP/GkPY=
@@ -105,6 +107,8 @@ github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+
 github.com/stretchr/testify v1.3.0/go.mod h1:M5WIy9Dh21IEIfnGCwXGc5bZfKNJtfHm1UVUgZn+9EI=
 github.com/stretchr/testify v1.11.1 h1:7s2iGBzp5EwR7/aIZr8ao5+dra3wiQyKjjFuvgVKu7U=
 github.com/stretchr/testify v1.11.1/go.mod h1:wZwfW3scLgRK+23gO65QZefKpKQRnfz6sD981Nm4B6U=
+github.com/temoto/robotstxt v1.1.2 h1:W2pOjSJ6SWvldyEuiFXNxz3xZ8aiWX5LbfDiOFd7Fxg=
+github.com/temoto/robotstxt v1.1.2/go.mod h1:+1AmkuG3IYkh1kv0d2qEB9Le88ehNO0zwOr3ujewlOo=
 github.com/twpayne/go-geom v1.6.1 h1:iLE+Opv0Ihm/ABIcvQFGIiFBXd76oBIar9drAwHFhR4=
 github.com/twpayne/go-geom v1.6.1/go.mod h1:Kr+Nly6BswFsKM5sd31YaoWS5PeDDH2NftJTK7Gd028=
 github.com/xyproto/randomstring v1.0.5 h1:YtlWPoRdgMu3NZtP45drfy1GKoojuR7hmRcnhZqKjWU=

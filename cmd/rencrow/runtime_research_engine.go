@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,7 +18,10 @@ import (
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/datacapability"
 	appkm "github.com/Nyukimin/RenCrow_CORE/internal/application/knowledgememory"
 	coreresearch "github.com/Nyukimin/RenCrow_CORE/internal/application/research"
+	webgatherapp "github.com/Nyukimin/RenCrow_CORE/internal/application/webgather"
 	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/tools"
+	webgatherinfra "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/webgather"
+	modulewebgather "github.com/Nyukimin/RenCrow_CORE/modules/webgather"
 	c "github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/contract"
 	"github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/engine"
 )
@@ -49,6 +53,13 @@ func buildResearchEngine(cfg *config.Config, searcher coreresearch.Searcher, fet
 	}
 	policyHash := sha256.Sum256(policyJSON)
 	ports := engine.Ports{Store: store, Discovery: routes, DiscoveryEligible: routes.discoveryEligible, Acquisition: routes, Owner: adapter, Capabilities: caps}
+	if fetcher != nil && slices.Contains(cfg.Research.PermittedProviders, modulewebgather.PublicWebSearchProvider) {
+		routes.publicWeb = &publicWebDiscovery{
+			index:   webgatherinfra.NewMwmblSearch(cfg.Research.ArtifactRoot),
+			fetcher: webgatherapp.NewUseCase(webgatherinfra.NewPublicExcerptFetcher(), webgatherinfra.NewBasicExtractor(), nil),
+		}
+		ports.MaxWebAlternates = 2
+	}
 	if documentStore, ok := staging.(coreresearch.ResearchDocumentStore); ok {
 		ports.LocalDocuments = coreresearch.NewLocalDocumentRetriever(documentStore, sourcePolicy)
 	}

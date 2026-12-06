@@ -87,6 +87,7 @@ type MioResearchTerminal struct {
 	Report                   string               `json:"report,omitempty"`
 	SearchTermination        string               `json:"search_termination,omitempty"`
 	SecondarySearchAttempted bool                 `json:"secondary_search_attempted,omitempty"`
+	PublicWebSearchAttempted bool                 `json:"public_web_search_attempted,omitempty"`
 	Evidence                 *MioResearchEvidence `json:"verified_evidence,omitempty"`
 }
 
@@ -299,7 +300,10 @@ func mioResearchTerminalResponse(result MioResearchTerminal) string {
 		receiptText = " Verified receipt digests: " + strings.Join(result.Receipts, ", ") + "."
 	}
 	if result.SecondarySearchAttempted {
-		receiptText += "\n\n補完検索先はMediaWikiです。Wikipediaの記事は二次資料です。"
+		receiptText += "\n\n補完検索でMediaWikiを照会しました。Wikipediaの記事は二次資料です。"
+	}
+	if result.PublicWebSearchAttempted {
+		receiptText += "\n\n公開ウェブの補完検索でMwmblを照会しました。"
 	}
 	if result.Status == "succeeded" && strings.TrimSpace(result.Report) != "" {
 		return strings.TrimSpace(result.Report) + "\n\nResearch receipt: run " + result.RunID + ", status " + result.Status + "." + receiptText

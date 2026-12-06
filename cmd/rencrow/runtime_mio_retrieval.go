@@ -18,6 +18,7 @@ import (
 	conversationpersistence "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation"
 	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation/l1sqlite"
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
+	modulewebgather "github.com/Nyukimin/RenCrow_CORE/modules/webgather"
 	researchcontract "github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/contract"
 )
 
@@ -145,8 +146,14 @@ func (r *runtimeMioRetrieval) retrieveResearch(ctx context.Context, input domain
 		Report: result.Report, SearchTermination: result.SearchTermination,
 	}
 	for _, attempt := range result.SearchPath {
-		if attempt.SourceKind == "web" && attempt.ProviderID == "mediawiki" && attempt.Trigger != "" {
+		if attempt.SourceKind != "web" || attempt.Trigger == "" {
+			continue
+		}
+		switch attempt.ProviderID {
+		case "mediawiki":
 			terminal.SecondarySearchAttempted = true
+		case modulewebgather.PublicWebSearchProvider:
+			terminal.PublicWebSearchAttempted = true
 		}
 	}
 	if result.VerifiedEvidence != nil {
