@@ -370,7 +370,7 @@ func buildConversationRuntime(
 				researchSearchUseCase := webgatherapp.NewSearchUseCase(researchSearchCache, researchProviders)
 				researchFetchUseCase := webgatherapp.NewUseCase(
 					webgatherinfra.NewHTTPFetcher(),
-					webgatherinfra.NewBasicExtractor(),
+					webgatherinfra.NewResearchExtractor(os.Getenv("RENCROW_RESEARCH_PDF_PYTHON")),
 					nil,
 				)
 				if l1Store != nil {

@@ -54,6 +54,7 @@ type paragraphSource struct {
 	hash       string
 	start      int
 	end        int
+	page       int
 }
 
 type documentUnderstandingInput struct {
@@ -363,14 +364,17 @@ func buildAnalysisParagraphs(ctx context.Context, collection contract.Collection
 		if document.ExtractedHash != hex.EncodeToString(digest[:]) {
 			return nil, nil, fmt.Errorf("document %q text does not match its extracted hash", document.ID)
 		}
-		segments := splitAnalysisParagraphs(document.Text)
+		segments, err := analysisDocumentParagraphs(document)
+		if err != nil {
+			return nil, nil, err
+		}
 		if len(segments) == 0 {
 			return nil, nil, fmt.Errorf("document %q contains no nonempty paragraph", document.ID)
 		}
 		for _, segment := range segments {
 			id := fmt.Sprintf("p%06d", len(paragraphs)+1)
 			paragraphs = append(paragraphs, analysisParagraph{ID: id, DocumentID: document.ID, Text: segment.text})
-			sources[id] = paragraphSource{documentID: document.ID, hash: document.ExtractedHash, start: segment.start, end: segment.end}
+			sources[id] = paragraphSource{documentID: document.ID, hash: document.ExtractedHash, start: segment.start, end: segment.end, page: segment.page}
 		}
 	}
 	return paragraphs, sources, nil
@@ -379,6 +383,27 @@ func buildAnalysisParagraphs(ctx context.Context, collection contract.Collection
 type paragraphSegment struct {
 	text       string
 	start, end int
+	page       int
+}
+
+func analysisDocumentParagraphs(document contract.Document) ([]paragraphSegment, error) {
+	if len(document.PDFPages) == 0 {
+		return splitAnalysisParagraphs(document.Text), nil
+	}
+	if err := contract.ValidatePDFTextRanges(document); err != nil {
+		return nil, err
+	}
+	text := []rune(document.Text)
+	var segments []paragraphSegment
+	for _, page := range document.PDFPages {
+		for _, segment := range splitAnalysisParagraphs(string(text[page.Start:page.End])) {
+			segment.start += page.Start
+			segment.end += page.Start
+			segment.page = page.Page
+			segments = append(segments, segment)
+		}
+	}
+	return segments, nil
 }
 
 func splitAnalysisParagraphs(text string) []paragraphSegment {
@@ -516,9 +541,13 @@ func verifyClaimChecks(claims []modelClaim, checks []modelClaimCheck, sources ma
 		evidence := make([]contract.EvidenceRef, 0, len(check.ParagraphIDs))
 		for _, id := range check.ParagraphIDs {
 			source := sources[id]
+			locator := fmt.Sprintf("characters:%d-%d", source.start, source.end)
+			if source.page > 0 {
+				locator = contract.PDFPageLocator(source.page, source.start, source.end)
+			}
 			evidence = append(evidence, contract.EvidenceRef{
 				DocumentID: source.documentID, ArtifactHash: source.hash,
-				Start: source.start, End: source.end, Locator: fmt.Sprintf("characters:%d-%d", source.start, source.end),
+				Start: source.start, End: source.end, Locator: locator,
 			})
 		}
 		verified = append(verified, contract.Claim{Text: strings.TrimSpace(claim.Text), Evidence: evidence, Verified: true})

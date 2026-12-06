@@ -106,6 +106,7 @@ type FetchResponse struct {
 	RawHash          string         `json:"raw_hash,omitempty"`
 	RawBytes         int64          `json:"raw_bytes,omitempty"`
 	ExtractedChars   int            `json:"extracted_chars,omitempty"`
+	PDF              *PDFExtraction `json:"pdf,omitempty"`
 	StagingID        string         `json:"staging_id,omitempty"`
 	ValidationStatus string         `json:"validation_status,omitempty"`
 	SecurityWarnings []string       `json:"security_warnings,omitempty"`
@@ -139,6 +140,18 @@ type ExtractedDocument struct {
 	Keywords     []string
 	Meta         map[string]any
 	Extractor    string
+	PDF          *PDFExtraction
+}
+
+type PDFExtraction struct {
+	OriginalHash string         `json:"original_sha256"`
+	Pages        []PDFTextRange `json:"pages"`
+}
+
+type PDFTextRange struct {
+	Page  int `json:"page"`
+	Start int `json:"start"`
+	End   int `json:"end"`
 }
 
 type StagingRecord struct {
