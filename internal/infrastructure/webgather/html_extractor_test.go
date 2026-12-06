@@ -26,6 +26,26 @@ func TestBasicExtractorExtractsHTML(t *testing.T) {
 	}
 }
 
+func TestPublicationDateUsesMatchingSocialMediaPostingOnly(t *testing.T) {
+	const target = "https://publisher.example/blog/new-release"
+	for _, tc := range []struct{ name, articleURL, want string }{
+		{"same retrieved article", target, "2026-12-03T15:55:32.523Z"},
+		{"embedded article", "https://publisher.example/blog/unrelated", ""},
+		{"missing document identity", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `<html><head><script type="application/ld+json">{"@context":"https://schema.org","@type":"SocialMediaPosting","url":"` +
+				tc.articleURL + `","datePublished":"2026-12-03T15:55:32.523Z"}</script></head><body><article>Original release body.</article></body></html>`
+			doc, err := NewBasicExtractor().Extract(context.Background(), modulewebgather.FetchArtifact{
+				FinalURL: target, ContentType: "text/html", Body: []byte(body),
+			}, "html_basic")
+			if err != nil || doc.Meta["published_at_text"] != tc.want {
+				t.Fatalf("publication metadata=%v, err=%v, want %q", doc.Meta["published_at_text"], err, tc.want)
+			}
+		})
+	}
+}
+
 func TestBasicExtractorPreservesTableRowsInDocumentOrder(t *testing.T) {
 	tests := []struct {
 		name string

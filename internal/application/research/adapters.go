@@ -298,11 +298,7 @@ func (a *Adapters) Acquire(ctx context.Context, candidate c.Candidate) (result e
 		IndependentSource: independentSource(finalURL), Warnings: append([]string(nil), resp.SecurityWarnings...),
 	}
 	if candidate.ProviderID == modulewebgather.RegisteredPrimaryProvider {
-		if raw, ok := resp.Diagnostics["published_at_text"].(string); ok {
-			if date := modulewebgather.ParsePublishedAt(raw); !date.IsZero() {
-				doc.PublishedAt = &date
-			}
-		}
+		doc.PublishedAt = disclosedPublicationDate(resp)
 	}
 	if strings.EqualFold(resp.ContentType, "application/pdf") {
 		if resp.PDF == nil || !isSHA256(resp.PDF.OriginalHash) || len(resp.PDF.Pages) == 0 {
@@ -434,7 +430,10 @@ func (a *Adapters) Commit(ctx context.Context, req engine.CommitRequest) (c.Rece
 		}
 	}
 	sourceID := modulewebgather.SourceIDFromURL(finalURL)
-	eventID := researchEventID(sourceID, finalURL, contentHash, doc)
+	eventID, err := a.stagingEventReference(ctx, req.Envelope, namespace, sourceID, originalURL, finalURL, contentHash, doc)
+	if err != nil {
+		return c.Receipt{}, err
+	}
 	stagingHash := contentHash
 	fetchedAt := a.currentTime()
 	entry := l1sqlite.L1StagingItem{
@@ -503,14 +502,24 @@ func (a *Adapters) stagedBodyForCacheHit(ctx context.Context, envelope c.Envelop
 	}
 	sourceID := modulewebgather.SourceIDFromURL(finalURL)
 	var cached c.Document
-	if candidate.ProviderID == modulewebgather.MediaWikiPublisherLinksProvider || candidate.ProviderID == modulewebgather.MovieCreditCatalogProvider {
+	if candidate.ProviderID == modulewebgather.MediaWikiPublisherLinksProvider || candidate.ProviderID == modulewebgather.MovieCreditCatalogProvider || candidate.ProviderID == modulewebgather.RegisteredPrimaryProvider {
 		cached = c.Document{ProviderID: candidate.ProviderID, SourceKind: candidate.SourceKind,
 			SourceRef: candidate.StableID, ContentScope: "extracted_text"}
+	}
+	if candidate.ProviderID == modulewebgather.RegisteredPrimaryProvider {
+		cached.PublishedAt = disclosedPublicationDate(response)
+		if candidate.QueryRef != candidate.URL && cached.PublishedAt == nil {
+			// An older cache entry may predate publication metadata support.
+			return stagedCacheBody{}, false
+		}
 	}
 	if response.PDF != nil {
 		bindPDFProvenance(&cached, response.PDF)
 	}
-	eventID := researchEventID(sourceID, finalURL, cacheHash, cached)
+	eventID, err := a.stagingEventReference(ctx, envelope, namespace, sourceID, originalURL, finalURL, cacheHash, cached)
+	if err != nil {
+		return stagedCacheBody{}, false
+	}
 	item, found, err := a.staging.FindStagingItemByNamespaceEventID(ctx, namespace, eventID)
 	if err != nil || !found || item.Namespace != namespace || item.EventID != eventID || item.SourceURL != finalURL || item.SourceID != sourceID || item.RawText == "" || digestBytes([]byte(item.RawText)) != cacheHash || item.RawHash != cacheHash {
 		return stagedCacheBody{}, false
@@ -524,6 +533,11 @@ func (a *Adapters) stagedBodyForCacheHit(ctx context.Context, envelope c.Envelop
 	metaExtractedHash, _ := meta["extracted_hash"].(string)
 	metaContentScope, _ := meta["content_scope"].(string)
 	doc := researchDocumentFromStagingMeta(item)
+	if candidate.ProviderID == modulewebgather.RegisteredPrimaryProvider &&
+		(metaString(item.Meta, "research_policy_revision") != envelope.PolicyRevision ||
+			!researchStagingItemMatches(item, namespace, eventID, envelope.DataScope, originalURL, finalURL, cached, cacheHash)) {
+		return stagedCacheBody{}, false
+	}
 	if strings.EqualFold(response.ContentType, "application/pdf") &&
 		(cached.OriginalHash != doc.OriginalHash || persistedPDFPages(cached) != persistedPDFPages(doc) || c.ValidatePDFTextRanges(doc) != nil) {
 		return stagedCacheBody{}, false
@@ -585,7 +599,7 @@ func (a *Adapters) Verify(ctx context.Context, envelope c.Envelope, receipt c.Re
 	if policyBoundResearchSource(doc.SourceKind, doc.ProviderID) && metaString(meta, "research_policy_revision") != envelope.PolicyRevision {
 		return c.Receipt{}, errors.New("research source retention policy must be revalidated")
 	}
-	if originalErr != nil || finalErr != nil || item.SourceURL != finalURL || item.SourceID != sourceID || researchEventID(sourceID, finalURL, receipt.Digest, doc) != receipt.AuditRef ||
+	if originalErr != nil || finalErr != nil || item.SourceURL != finalURL || item.SourceID != sourceID || !matchesResearchEventID(receipt.AuditRef, sourceID, finalURL, receipt.Digest, doc) ||
 		!researchStagingItemMatches(item, namespace, receipt.AuditRef, receipt.Scope, originalURL, finalURL, doc, receipt.Digest) {
 		return c.Receipt{}, errors.New("research receipt scope, content, or completeness metadata mismatch")
 	}
@@ -742,9 +756,50 @@ func publishedAtMetadata(value *time.Time) string {
 	return value.UTC().Format(time.RFC3339Nano)
 }
 
+func disclosedPublicationDate(response modulewebgather.FetchResponse) *time.Time {
+	if raw, ok := response.Diagnostics["published_at_text"].(string); ok {
+		if date := modulewebgather.ParsePublishedAt(raw); !date.IsZero() {
+			return &date
+		}
+	}
+	return nil
+}
+
+func datedRegisteredPublication(doc c.Document) bool {
+	return doc.ProviderID == modulewebgather.RegisteredPrimaryProvider && doc.ContentScope == "extracted_text" &&
+		doc.PublishedAt != nil && !doc.PublishedAt.IsZero()
+}
+
+// An unchanged article body can gain verified publication metadata. Reuse a
+// legacy record only when it already contains the identical owner-bound date.
+func (a *Adapters) stagingEventReference(ctx context.Context, envelope c.Envelope, namespace, sourceID, originalURL, finalURL, contentHash string, doc c.Document) (string, error) {
+	event := researchEventID(sourceID, finalURL, contentHash, doc)
+	if !datedRegisteredPublication(doc) {
+		return event, nil
+	}
+	legacy := modulewebgather.EventID(sourceID, finalURL, contentHash)
+	item, found, err := a.staging.FindStagingItemByNamespaceEventID(ctx, namespace, legacy)
+	if err != nil {
+		return "", err
+	}
+	if found && metaString(item.Meta, "research_policy_revision") == envelope.PolicyRevision &&
+		researchStagingItemMatches(item, namespace, legacy, envelope.DataScope, originalURL, finalURL, doc, contentHash) {
+		return legacy, nil
+	}
+	return event, nil
+}
+
+func matchesResearchEventID(event, sourceID, finalURL, contentHash string, doc c.Document) bool {
+	return event == researchEventID(sourceID, finalURL, contentHash, doc) ||
+		datedRegisteredPublication(doc) && event == modulewebgather.EventID(sourceID, finalURL, contentHash)
+}
+
 func researchEventID(sourceID, finalURL, contentHash string, doc c.Document) string {
 	if strings.EqualFold(doc.ContentKind, "application/pdf") {
 		return "research:pdf:" + digestBytes([]byte(sourceID+"\x00"+finalURL+"\x00"+contentHash+"\x00"+doc.OriginalHash+"\x00"+persistedPDFPages(doc)))
+	}
+	if datedRegisteredPublication(doc) {
+		return "research:publication:" + digestBytes([]byte(sourceID+"\x00"+finalURL+"\x00"+contentHash+"\x00"+publishedAtMetadata(doc.PublishedAt)))
 	}
 	if doc.Revision == "" && doc.ProviderID != modulewebgather.MediaWikiPublisherLinksProvider && doc.ProviderID != modulewebgather.MovieCreditCatalogProvider {
 		return modulewebgather.EventID(sourceID, finalURL, contentHash)

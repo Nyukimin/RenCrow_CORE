@@ -52,7 +52,7 @@ func extractHTML(artifact modulewebgather.FetchArtifact, requestedExtractor stri
 		return modulewebgather.ExtractedDocument{}, modulewebgather.WrapError(modulewebgather.ErrExtractFailed, "failed to parse HTML", err)
 	}
 	hasPasswordForm := containsPasswordForm(doc)
-	published := htmlPublicationTime(doc)
+	published := htmlPublicationTime(doc, artifact.FinalURL)
 	doc.Find("script,style,noscript,svg,canvas,iframe,header,footer,nav,aside,form,button").Each(func(_ int, s *goquery.Selection) {
 		s.Remove()
 	})
@@ -116,7 +116,7 @@ func extractHTML(artifact modulewebgather.FetchArtifact, requestedExtractor stri
 
 // Only publication metadata is eligible. An update timestamp or an
 // arbitrary date in the surrounding page does not establish publication.
-func htmlPublicationTime(doc *goquery.Document) string {
+func htmlPublicationTime(doc *goquery.Document, finalURL string) string {
 	if date := firstNonEmpty(attrContent(doc, `meta[property="article:published_time"]`), attrContent(doc, `meta[name="date"]`)); date != "" {
 		return date
 	}
@@ -125,6 +125,7 @@ func htmlPublicationTime(doc *goquery.Document) string {
 		var item struct {
 			Type json.RawMessage `json:"@type"`
 			Date string          `json:"datePublished"`
+			URL  string          `json:"url"`
 		}
 		raw := script.Text()
 		if len(raw) > 64*1024 || json.Unmarshal([]byte(raw), &item) != nil || item.Date == "" {
@@ -139,7 +140,7 @@ func htmlPublicationTime(doc *goquery.Document) string {
 		}
 		if slices.ContainsFunc(types, func(name string) bool {
 			return name == "Article" || name == "BlogPosting" || name == "NewsArticle" || name == "TechArticle"
-		}) {
+		}) || slices.Contains(types, "SocialMediaPosting") && finalURL != "" && item.URL == finalURL {
 			published = item.Date
 			return false
 		}

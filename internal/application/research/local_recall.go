@@ -244,7 +244,7 @@ func validResearchStagingEvidence(item l1sqlite.L1StagingItem, envelope c.Envelo
 	return metaScope == envelope.DataScope && metaNamespace == namespace && metaDigest == item.RawHash && complete && retention &&
 		originalErr == nil && finalErr == nil && originalURL == metaString(item.Meta, "original_url") && finalURL == metaString(item.Meta, "final_url") && item.SourceURL == finalURL && item.SourceID == sourceID && validResearchDocumentIdentity(doc) &&
 		metaString(item.Meta, "extracted_hash") == item.RawHash &&
-		researchEventID(sourceID, finalURL, item.RawHash, doc) == item.EventID &&
+		matchesResearchEventID(item.EventID, sourceID, finalURL, item.RawHash, doc) &&
 		item.PublishedAt.Equal(researchPublishedAt(doc))
 }
 

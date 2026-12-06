@@ -478,6 +478,71 @@ func TestVerifyPropagatesReadbackFailure(t *testing.T) {
 	}
 }
 
+func TestRegisteredPrimaryPublicationPreservesPreviouslyUndatedReceipt(t *testing.T) {
+	ctx := context.Background()
+	store, err := l1sqlite.NewL1SQLiteStore(filepath.Join(t.TempDir(), "owner.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	adapter := NewAdapters(nil, nil, store).WithSourcePolicy(func(context.Context, c.Candidate) (bool, bool) { return true, true })
+	const url = "https://publisher.example/blog/release"
+	doc := c.Document{SourceKind: "web", ProviderID: modulewebgather.RegisteredPrimaryProvider,
+		SourceRef: "fixture-document", OriginalURL: url, FinalURL: url, Text: "An unchanged publisher body.",
+		ContentScope: "extracted_text", ContentState: "fetched", Complete: true, RetentionAllowed: true}
+	doc.ExtractedHash = digestBytes([]byte(doc.Text))
+	env := c.Envelope{RunID: "run_publication", DataScope: "public", PolicyRevision: "fixture"}
+	req := engine.CommitRequest{Envelope: env, Target: c.SaveTarget{Target: KnowledgeStagingTarget}, Document: &doc, Digest: doc.ExtractedHash}
+	req.IdempotencyKey = IdempotencyKey(env.RunID, req.Target.Target, "", req.Digest)
+	undated, err := adapter.Commit(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	published := time.Date(2026, 11, 20, 10, 11, 12, 0, time.UTC)
+	doc.PublishedAt = &published
+	dated, err := adapter.Commit(ctx, req)
+	if err != nil || dated.AuditRef == undated.AuditRef || dated.Digest != undated.Digest {
+		t.Fatalf("publication metadata overwrote or collided with older identity: dated=%+v undated=%+v err=%v", dated, undated, err)
+	}
+	if _, err := adapter.Verify(ctx, env, undated); err != nil {
+		t.Fatalf("older receipt invalidated by the dated acquisition: %v", err)
+	}
+	old, found, err := store.FindStagingItemByNamespaceEventID(ctx, "kb:research", undated.AuditRef)
+	if err != nil || !found || !old.PublishedAt.IsZero() {
+		t.Fatalf("older source metadata changed: %v err=%v", old.PublishedAt, err)
+	}
+	reconciled, err := adapter.Reconcile(ctx, req)
+	if err != nil || reconciled.Receipt.AuditRef != dated.AuditRef {
+		t.Fatalf("dated receipt not recovered: %+v err=%v", reconciled, err)
+	}
+
+	// A date acquired by an earlier build already has a valid receipt under
+	// the historical URL/body event identity. Its exact retry must reuse it.
+	datedItem, found, err := store.FindStagingItemByNamespaceEventID(ctx, "kb:research", dated.AuditRef)
+	if err != nil || !found || !datedItem.PublishedAt.Equal(published) {
+		t.Fatalf("dated metadata missing: %v err=%v", datedItem.PublishedAt, err)
+	}
+	legacyStore, err := l1sqlite.NewL1SQLiteStore(filepath.Join(t.TempDir(), "legacy.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacyStore.Close()
+	datedItem.ID = ""
+	datedItem.EventID = modulewebgather.EventID(modulewebgather.SourceIDFromURL(url), url, req.Digest)
+	if _, err := legacyStore.SaveStagingItem(ctx, datedItem); err != nil {
+		t.Fatal(err)
+	}
+	legacy := NewAdapters(nil, nil, legacyStore).WithSourcePolicy(func(context.Context, c.Candidate) (bool, bool) { return true, true })
+	reconciled, err = legacy.Reconcile(ctx, req)
+	if err != nil || reconciled.Receipt.AuditRef != datedItem.EventID {
+		t.Fatalf("exact historical receipt not recovered: %+v err=%v", reconciled, err)
+	}
+	repeated, err := legacy.Commit(ctx, req)
+	if err != nil || repeated.CanonicalID != reconciled.Receipt.CanonicalID {
+		t.Fatalf("historical commit was duplicated: %+v err=%v", repeated, err)
+	}
+}
+
 func TestResearchRevisionIdentityAndMetadataRoundTripThroughSQLiteOwner(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "research-owner.db")

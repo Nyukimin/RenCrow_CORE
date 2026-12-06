@@ -36,7 +36,10 @@ func (a *Adapters) Reconcile(ctx context.Context, req engine.CommitRequest) (eng
 		return engine.ReconcileResult{}, err
 	}
 	source := wg.SourceIDFromURL(url)
-	event := researchEventID(source, url, req.Digest, *doc)
+	event, err := a.stagingEventReference(ctx, req.Envelope, ns, source, originalURL, url, req.Digest, *doc)
+	if err != nil {
+		return engine.ReconcileResult{}, err
+	}
 	item, found, err := a.staging.FindStagingItemByNamespaceEventID(ctx, ns, event)
 	if err != nil {
 		return engine.ReconcileResult{}, err
