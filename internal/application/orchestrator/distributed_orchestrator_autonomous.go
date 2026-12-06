@@ -53,7 +53,7 @@ func (c *distributedAutonomousCoordinator) Execute(ctx context.Context, input do
 		Route:      route.String(),
 		Capability: capabilityForRoute(route),
 		Contract:   contract,
-		MaxRepair:  c.maxRepair(),
+		MaxRepair:  autonomousRouteRepairLimit(route, c.maxRepair()),
 		Observe: func(stage autonomousapp.Stage) {
 			log.Printf("[AutonomousExecutor] entry.stage=%s route=%s task=%s", stage, route.String(), taskID.String())
 			c.emit("entry.stage", channel, "system", string(stage), route.String(), taskID.String(), sessionID, channel, chatID)
