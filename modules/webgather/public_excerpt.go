@@ -3,6 +3,7 @@ package webgather
 import (
 	"net"
 	"net/url"
+	"path"
 	"strings"
 )
 
@@ -22,6 +23,10 @@ func PublicExcerptURL(raw string) string {
 	if err != nil || target.Port() != "" || target.ForceQuery || target.RawQuery != "" ||
 		target.Path == "" || target.Path == "/" || len(normalized) > 512 || net.ParseIP(target.Hostname()) != nil ||
 		!strings.Contains(target.Hostname(), ".") || strings.HasSuffix(target.Hostname(), ".") {
+		return ""
+	}
+	if path.Clean(target.Path) != strings.TrimSuffix(target.Path, "/") ||
+		strings.ContainsAny(target.Path, "\\%\r\n\x00") {
 		return ""
 	}
 	target.Scheme = "https"

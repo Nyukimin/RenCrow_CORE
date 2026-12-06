@@ -38,7 +38,7 @@ func (f publicExcerptFetcher) Fetch(ctx context.Context, rawURL string, _ module
 	const maxRedirects = 2
 	var redirects []string
 	for {
-		if !robotsPermitDocument(robots, err, target.EscapedPath()) {
+		if !robotsPermitDocument(robots, err, target.EscapedPath(), target.Path) {
 			return robots, modulewebgather.NewError(modulewebgather.ErrBlockedByPolicy, "robots policy did not authorize document fetch")
 		}
 		artifact, fetchErr := f.http.Fetch(ctx, target.String(), modulewebgather.FetchPolicy{
@@ -79,7 +79,7 @@ func publicExcerptContent(artifact modulewebgather.FetchArtifact, err error) (mo
 	}
 }
 
-func robotsPermitDocument(robots modulewebgather.FetchArtifact, fetchErr error, path string) bool {
+func robotsPermitDocument(robots modulewebgather.FetchArtifact, fetchErr error, encodedPath, decodedPath string) bool {
 	if robots.StatusCode == http.StatusNotFound || robots.StatusCode == http.StatusGone {
 		return true
 	}
@@ -93,5 +93,5 @@ func robotsPermitDocument(robots modulewebgather.FetchArtifact, fetchErr error, 
 	}
 	group := rules.FindGroup(publicResearchRobot)
 	// No anonymous download when the site asks for a custom crawl delay.
-	return group == nil || (group.CrawlDelay == 0 && group.Test(path))
+	return group == nil || (group.CrawlDelay == 0 && group.Test(encodedPath) && group.Test(decodedPath))
 }
