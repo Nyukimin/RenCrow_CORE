@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	domaintask "github.com/Nyukimin/RenCrow_CORE/internal/domain/task"
 	domainmeeting "github.com/Nyukimin/RenCrow_CORE/internal/domain/taskmeeting"
 	tool "github.com/Nyukimin/RenCrow_CORE/internal/domain/tool"
 	domainworkstream "github.com/Nyukimin/RenCrow_CORE/internal/domain/workstream"
@@ -239,7 +240,8 @@ func validateMeetingDowngradeAgainstMinutesTx(ctx context.Context, tx *sql.Tx, k
 }
 
 func validateMeetingStoreCall(ctx context.Context, access domainmeeting.StoreAccess, key domainmeeting.OccurrenceKey) error {
-	if ctx == nil || key.Validate() != nil || access.CoordinatorActorID == "" || access.OwnerUserID == "" || access.AuthorityEvidence.Validate() != nil || len(access.Audience) != 8 {
+	if ctx == nil || key.Validate() != nil || access.CoordinatorActorID == "" || access.OwnerUserID == "" || access.AuthorityEvidence.Validate() != nil ||
+		!domaintask.TaskMeetingRosterAllows(domaintask.TaskMeetingRosterForAudience(access.Audience), access.Audience) || !containsMeetingActor(access.Audience, access.CoordinatorActorID) {
 		return domainmeeting.ErrConflict
 	}
 	scope, found := tool.ToolExecutionScopeFromContext(ctx)

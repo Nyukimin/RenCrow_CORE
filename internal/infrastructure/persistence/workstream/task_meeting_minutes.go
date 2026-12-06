@@ -766,7 +766,7 @@ func validateTaskMeetingMinutesRequest(request TaskMeetingMinutesRequest) error 
 	if request.WorkstreamID != "" && request.WorkstreamID.Validate() != nil || request.OwnerUserID == "" || request.OwnerUserID != strings.TrimSpace(request.OwnerUserID) || request.CoordinatorActorID == "" ||
 		request.RegistrationEvidenceID.Validate() != nil || !validTaskCenterSHA256(request.ConfigSHA256) || meeting.Validate() != nil ||
 		meeting.RegistrationEvidenceID != request.RegistrationEvidenceID || meeting.ScheduleRevision == 0 || meeting.Key.Validate() != nil || meeting.TaskRef == nil || meeting.RunRef == nil ||
-		meeting.TaskRef.Validate() != nil || meeting.RunRef.Validate() != nil || meeting.TaskManagerEvidenceID.Validate() != nil || len(meeting.Participants) != domaintask.TaskMeetingAudienceSize {
+		meeting.TaskRef.Validate() != nil || meeting.RunRef.Validate() != nil || meeting.TaskManagerEvidenceID.Validate() != nil || len(meeting.Participants) == 0 {
 		return domainworkstream.ErrTaskPlanInvalid
 	}
 	if meeting.Status != domainmeeting.StatusFinishing && meeting.Status != domainmeeting.StatusCompleted && meeting.Status != domainmeeting.StatusPartial && meeting.Status != domainmeeting.StatusMissed ||
@@ -830,7 +830,7 @@ func validateTaskMeetingMinutesMessage(request TaskMeetingMinutesRequest, uttera
 		ref.AttemptEpoch != utterance.DeliveryEpoch || ref.ScopeEvidenceID != utterance.DeliveryScopeEvidenceID || proof.Delivery.EvidenceID.Validate() != nil ||
 		proof.Delivery.Key != request.Meeting.Key || proof.Delivery.MessageID != ref.MessageID || proof.Delivery.ThreadID != ref.ThreadID || proof.Delivery.Generation != ref.AttemptGeneration ||
 		proof.Delivery.Epoch != ref.AttemptEpoch || proof.Delivery.ScopeEvidenceID != ref.ScopeEvidenceID || !proof.Delivery.Delivered || proof.Delivery.ObservedAt.IsZero() ||
-		!equalMeetingStringSlices(proof.Delivery.Audience, request.Meeting.Participants) || !sameMeetingDeliveryEvidence(*utterance.DeliveryEvidence, proof.Delivery) || len(proof.ConsumptionProofs) != domaintask.TaskMeetingAudienceSize {
+		!equalMeetingStringSlices(proof.Delivery.Audience, request.Meeting.Participants) || !sameMeetingDeliveryEvidence(*utterance.DeliveryEvidence, proof.Delivery) || len(proof.ConsumptionProofs) != len(request.Meeting.Participants) {
 		return domainworkstream.ErrTaskPlanConflict
 	}
 	var latest time.Time
@@ -903,7 +903,8 @@ func projectTaskMeetingMinutes(request TaskMeetingMinutesRequest) (TaskMeetingMi
 func validateTaskMeetingMinutesTranscript(transcript TaskMeetingMinutesTranscript) error {
 	if transcript.WorkstreamID.Validate() != nil || transcript.OwnerUserID == "" || transcript.CoordinatorActorID == "" || transcript.OccurrenceKey.Validate() != nil || transcript.TranscriptRequestID == "" || transcript.TranscriptRequestID != strings.TrimSpace(transcript.TranscriptRequestID) ||
 		(transcript.Topic == "") != (transcript.Proposer == "") || (transcript.Topic == "") != (transcript.OccurrenceKey.RequestID == "") || transcript.Topic != "" && (!domainmeeting.ValidTopic(transcript.Topic) || transcript.Proposer != domainmeeting.TopicProposer) ||
-		transcript.RegistrationEvidenceID.Validate() != nil || transcript.ConfigRevision == 0 || !validTaskCenterSHA256(transcript.ConfigSHA256) || transcript.Guard.Generation == 0 || transcript.Guard.Epoch == 0 || transcript.Guard.ProgressionRevision == 0 || transcript.ScheduledAt.IsZero() || len(transcript.Audience) != domaintask.TaskMeetingAudienceSize {
+		transcript.RegistrationEvidenceID.Validate() != nil || transcript.ConfigRevision == 0 || !validTaskCenterSHA256(transcript.ConfigSHA256) || transcript.Guard.Generation == 0 || transcript.Guard.Epoch == 0 || transcript.Guard.ProgressionRevision == 0 || transcript.ScheduledAt.IsZero() ||
+		!domaintask.TaskMeetingRosterAllows(domaintask.TaskMeetingRosterForAudience(transcript.Audience), transcript.Audience) {
 		return domainworkstream.ErrTaskPlanUnavailable
 	}
 	audienceHash, err := domaintask.TaskMeetingAudienceSHA256(transcript.Audience)
@@ -973,7 +974,7 @@ func validateTaskMeetingMinutesTranscript(transcript TaskMeetingMinutesTranscrip
 				message.Delivery.EvidenceID.Validate() != nil || message.Delivery.Key != transcript.OccurrenceKey || message.Delivery.MessageID != ref.MessageID ||
 				message.Delivery.ThreadID != ref.ThreadID || message.Delivery.Generation != ref.AttemptGeneration || message.Delivery.Epoch != ref.AttemptEpoch ||
 				message.Delivery.ScopeEvidenceID != ref.ScopeEvidenceID || !message.Delivery.Delivered || message.Delivery.ObservedAt.IsZero() ||
-				!equalMeetingStringSlices(message.Delivery.Audience, transcript.Audience) || len(message.ConsumptionProofs) != domaintask.TaskMeetingAudienceSize {
+				!equalMeetingStringSlices(message.Delivery.Audience, transcript.Audience) || len(message.ConsumptionProofs) != len(transcript.Audience) {
 				return domainworkstream.ErrTaskPlanUnavailable
 			}
 			var latest time.Time
