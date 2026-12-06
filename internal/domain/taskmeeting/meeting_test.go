@@ -286,6 +286,40 @@ func TestNewOccurrenceUsesStableSlotKeyAndConfiguredRoster(t *testing.T) {
 	}
 }
 
+func TestNewOccurrencePinsBookClubRosterAndFacilitatorFirstOrder(t *testing.T) {
+	config := testConfig(1)
+	config.RosterID = domaintask.TaskMeetingRosterBookClub4
+	config.Topic = "注文の多い料理店"
+	config.CoordinatorActorID = "shiro"
+	config.ConfiguredActors = domaintask.TaskMeetingBookClubAudienceFor(config.CoordinatorActorID)
+	config.WorldActorBindings = []WorldActorBinding{
+		{CoreActorID: "shiro", WorldActorID: "world-shiro"},
+		{CoreActorID: "mio", WorldActorID: "world-mio"},
+		{CoreActorID: "kuro", WorldActorID: "world-kuro"},
+		{CoreActorID: "midori", WorldActorID: "world-midori"},
+	}
+	config.BookDiscussion = &domaintask.TaskMeetingBookDiscussion{
+		BookTitle: config.Topic, BoardThreadID: "t_09b0a0b54a10ac8d70f88a04",
+		BoardChannelID: "slack_c0c6j86evsr", FacilitatorID: config.CoordinatorActorID,
+	}
+	key := testKey(config)
+	key.RequestID = "123e4567-e89b-42d3-a456-426614174000"
+	meeting, err := NewOccurrence(config, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(meeting.Participants) != 4 || meeting.Participants[0] != "shiro" || meeting.Participants[1] != "mio" || meeting.Participants[2] != "kuro" || meeting.Participants[3] != "midori" {
+		t.Fatalf("book club occurrence did not freeze facilitator-first order: %#v", meeting.Participants)
+	}
+	if meeting.CoordinatorActorID != "shiro" || meeting.BookDiscussion == nil || meeting.BookDiscussion.FacilitatorID != "shiro" {
+		t.Fatalf("book club occurrence lost facilitator metadata: %+v", meeting)
+	}
+	meeting.BookDiscussion.BookTitle = "mutated"
+	if config.BookDiscussion.BookTitle != config.Topic {
+		t.Fatal("meeting book metadata aliases the caller's configuration pointer")
+	}
+}
+
 func TestNewOccurrenceRejectsUnregisteredOrInventedRoster(t *testing.T) {
 	config := testConfig(1)
 	config.ConfiguredActors = config.ConfiguredActors[:7]

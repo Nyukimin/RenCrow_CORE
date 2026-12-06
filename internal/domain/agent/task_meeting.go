@@ -42,6 +42,8 @@ var (
 type TaskMeetingGenerationIntent struct {
 	OccurrenceKey          string                                `json:"occurrence_key"`
 	Purpose                domaintask.TaskMeetingPurpose         `json:"purpose"`
+	RosterID               domaintask.TaskMeetingRosterID        `json:"roster_id,omitempty"`
+	BookDiscussion         *domaintask.TaskMeetingBookDiscussion  `json:"book_discussion,omitempty"`
 	CoordinatorActorID     string                                `json:"coordinator_actor_id"`
 	ActorID                string                                `json:"actor_id"`
 	RequestID              core.RequestID                        `json:"generation_request_id"`
@@ -63,6 +65,8 @@ type TaskMeetingGenerationIntent struct {
 type TaskMeetingPrepareIntent struct {
 	OccurrenceKey          string                                `json:"occurrence_key"`
 	Purpose                domaintask.TaskMeetingPurpose         `json:"purpose"`
+	RosterID               domaintask.TaskMeetingRosterID        `json:"roster_id,omitempty"`
+	BookDiscussion         *domaintask.TaskMeetingBookDiscussion  `json:"book_discussion,omitempty"`
 	CoordinatorActorID     string                                `json:"coordinator_actor_id"`
 	ActorID                string                                `json:"actor_id"`
 	Topic                  string                                `json:"topic,omitempty"`
@@ -451,6 +455,10 @@ func prepareTaskMeeting(ctx context.Context, boundActorID, persona string, reque
 	if err := validateTaskMeetingPrepareRequest(intent, request.CurrentTurn, request.ConcernDescription, request.SourceMessages, request.ShareableStatuses); err != nil {
 		return TaskMeetingPreparedGeneration{}, err
 	}
+	systemPrompt := buildTaskMeetingSystemPrompt(persona, intent.Purpose, intent.Topic != "")
+	if intent.BookDiscussion != nil {
+		systemPrompt = appendTaskMeetingBookDiscussionPrompt(systemPrompt, intent.BookDiscussion, intent.ActorID, intent.Audience, intent.Purpose)
+	}
 	prompt := taskMeetingPromptPayload{
 		Schema:             TaskMeetingPromptSchema,
 		OccurrenceKey:      intent.OccurrenceKey,
@@ -475,7 +483,7 @@ func prepareTaskMeeting(ctx context.Context, boundActorID, persona string, reque
 	requestDTO := taskMeetingProviderRequest{
 		Messages:  []llm.Message{{Role: "user", Content: string(payloadJSON), Type: llm.PromptContextUser}},
 		MaxTokens: 2048, Temperature: 0.4,
-		SystemPrompt:   buildTaskMeetingSystemPrompt(persona, intent.Purpose, intent.Topic != ""),
+		SystemPrompt:   systemPrompt,
 		ResponseFormat: llm.ResponseFormatJSONObject,
 	}
 	requestJSON, err := json.Marshal(requestDTO)
@@ -507,6 +515,16 @@ func validateTaskMeetingPrepareRequest(intent TaskMeetingPrepareIntent, turn dom
 		intent.Scope.Validate() != nil || intent.RootTaskID.Validate() != nil || intent.RootRunID.Validate() != nil ||
 		intent.RecipientTaskID.Validate() != nil || intent.RecipientRunID.Validate() != nil || intent.RootTaskID == intent.RecipientTaskID || intent.RootRunID == intent.RecipientRunID {
 		return ErrTaskMeetingActorInput
+	}
+	if !domaintask.TaskMeetingRosterAllows(intent.RosterID, intent.Audience) {
+		return fmt.Errorf("%w: roster is not authorized", ErrTaskMeetingActorInput)
+	}
+	if intent.RosterID == domaintask.TaskMeetingRosterBookClub4 {
+		if intent.BookDiscussion == nil || intent.BookDiscussion.Validate(intent.Audience) != nil || intent.BookDiscussion.FacilitatorID != intent.CoordinatorActorID || intent.Topic != intent.BookDiscussion.BookTitle {
+			return fmt.Errorf("%w: book discussion metadata does not match its facilitator and title", ErrTaskMeetingActorInput)
+		}
+	} else if intent.BookDiscussion != nil {
+		return fmt.Errorf("%w: book discussion metadata requires the book-club roster", ErrTaskMeetingActorInput)
 	}
 	if turn.ActorID != intent.ActorID || turn.GenerationRequestID != string(intent.RequestID) || turn.GenerationInputSHA256 != intent.SeedSHA256 ||
 		turn.MessageID != nil || turn.Generation != intent.Scope.Generation || turn.Epoch != intent.Scope.Epoch || turn.ScopeEvidenceID != intent.Scope.ScopeEvidenceID {
@@ -871,7 +889,7 @@ func parseTaskMeetingGeneratedResponse(purpose domaintask.TaskMeetingPurpose, co
 func taskMeetingGenerationIntentFromPrepare(source TaskMeetingPrepareIntent, inputSHA256 string) TaskMeetingGenerationIntent {
 	audienceSHA256, _ := domaintask.TaskMeetingAudienceSHA256(source.Audience)
 	return TaskMeetingGenerationIntent{
-		OccurrenceKey: source.OccurrenceKey, Purpose: source.Purpose, CoordinatorActorID: source.CoordinatorActorID,
+		OccurrenceKey: source.OccurrenceKey, Purpose: source.Purpose, RosterID: source.RosterID, BookDiscussion: cloneTaskMeetingBookDiscussion(source.BookDiscussion), CoordinatorActorID: source.CoordinatorActorID,
 		ActorID: source.ActorID, RequestID: source.RequestID, SeedSHA256: source.SeedSHA256, InputSHA256: inputSHA256,
 		SourceContextSHA256: source.SourceContextSHA256, Scope: source.Scope, ConfigRevision: source.ConfigRevision,
 		ConfigSHA256: source.ConfigSHA256, RegistrationEvidenceID: source.RegistrationEvidenceID, AudienceSHA256: audienceSHA256,
@@ -881,7 +899,7 @@ func taskMeetingGenerationIntentFromPrepare(source TaskMeetingPrepareIntent, inp
 
 func taskMeetingGenerationIntentFromInvocation(inv domaintask.TaskMeetingInvocation) TaskMeetingGenerationIntent {
 	return TaskMeetingGenerationIntent{
-		OccurrenceKey: inv.OccurrenceKey, Purpose: inv.Purpose, CoordinatorActorID: inv.CoordinatorActorID, ActorID: inv.ActorID,
+		OccurrenceKey: inv.OccurrenceKey, Purpose: inv.Purpose, RosterID: inv.RosterID, BookDiscussion: cloneTaskMeetingBookDiscussion(inv.BookDiscussion), CoordinatorActorID: inv.CoordinatorActorID, ActorID: inv.ActorID,
 		RequestID: inv.GenerationRequestID, InputSHA256: inv.InputSHA256, SourceContextSHA256: inv.SourceContextSHA256,
 		Scope: inv.GenerationScope, ConfigRevision: inv.ConfigRevision, ConfigSHA256: inv.ConfigSHA256,
 		RegistrationEvidenceID: inv.RegistrationEvidenceID, AudienceSHA256: inv.AudienceSHA256,
@@ -890,7 +908,7 @@ func taskMeetingGenerationIntentFromInvocation(inv domaintask.TaskMeetingInvocat
 }
 
 func sameTaskMeetingGenerationIntent(left, right TaskMeetingGenerationIntent) bool {
-	return left.OccurrenceKey == right.OccurrenceKey && left.Purpose == right.Purpose && left.CoordinatorActorID == right.CoordinatorActorID &&
+	return left.OccurrenceKey == right.OccurrenceKey && left.Purpose == right.Purpose && left.RosterID == right.RosterID && sameTaskMeetingBookDiscussion(left.BookDiscussion, right.BookDiscussion) && left.CoordinatorActorID == right.CoordinatorActorID &&
 		left.ActorID == right.ActorID && left.RequestID == right.RequestID && left.SeedSHA256 == right.SeedSHA256 && left.InputSHA256 == right.InputSHA256 &&
 		left.SourceContextSHA256 == right.SourceContextSHA256 && left.Scope == right.Scope && left.ConfigRevision == right.ConfigRevision &&
 		left.ConfigSHA256 == right.ConfigSHA256 && left.RegistrationEvidenceID == right.RegistrationEvidenceID && left.AudienceSHA256 == right.AudienceSHA256 &&
@@ -898,12 +916,29 @@ func sameTaskMeetingGenerationIntent(left, right TaskMeetingGenerationIntent) bo
 }
 
 func cloneTaskMeetingGenerationIntent(value TaskMeetingGenerationIntent) TaskMeetingGenerationIntent {
+	value.BookDiscussion = cloneTaskMeetingBookDiscussion(value.BookDiscussion)
 	return value
 }
 
 func cloneTaskMeetingPrepareIntent(value TaskMeetingPrepareIntent) TaskMeetingPrepareIntent {
 	value.Audience = append([]string(nil), value.Audience...)
+	value.BookDiscussion = cloneTaskMeetingBookDiscussion(value.BookDiscussion)
 	return value
+}
+
+func cloneTaskMeetingBookDiscussion(value *domaintask.TaskMeetingBookDiscussion) *domaintask.TaskMeetingBookDiscussion {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
+}
+
+func sameTaskMeetingBookDiscussion(left, right *domaintask.TaskMeetingBookDiscussion) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return *left == *right
 }
 
 func cloneTaskMeetingShareableStatuses(values []TaskMeetingShareableStatus) []TaskMeetingShareableStatus {

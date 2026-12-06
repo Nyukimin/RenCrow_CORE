@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
 )
@@ -23,6 +24,133 @@ var (
 )
 
 type TaskMeetingPurpose string
+
+// TaskMeetingRosterID names a closed, owner-authorized meeting audience.
+// The empty value remains the legacy eight-person daily-report roster.
+type TaskMeetingRosterID string
+
+const (
+	TaskMeetingRosterDailyReport8 TaskMeetingRosterID = "daily_report_8"
+	TaskMeetingRosterBookClub4    TaskMeetingRosterID = "book_club_4"
+)
+
+var taskMeetingBookClubAudience = []string{"mio", "shiro", "kuro", "midori"}
+
+// TaskMeetingBookDiscussion pins the book and the exact BOARD thread used by
+// one native reading-club occurrence.
+type TaskMeetingBookDiscussion struct {
+	BookTitle      string `json:"book_title"`
+	BoardThreadID  string `json:"board_thread_id"`
+	BoardChannelID string `json:"board_channel_id"`
+	FacilitatorID  string `json:"facilitator_id"`
+}
+
+func (discussion TaskMeetingBookDiscussion) Validate(audience []string) error {
+	if discussion.BookTitle == "" || len(discussion.BookTitle) > 512 || !utf8.ValidString(discussion.BookTitle) || strings.TrimSpace(discussion.BookTitle) != discussion.BookTitle || strings.ContainsAny(discussion.BookTitle, "\r\n\x00") ||
+		!canonicalTaskMeetingBoardIdentifier(discussion.BoardThreadID) || !canonicalTaskMeetingBoardIdentifier(discussion.BoardChannelID) ||
+		!canonicalTaskMeetingActor(discussion.FacilitatorID) || !containsTaskMeetingActor(audience, discussion.FacilitatorID) ||
+		!equalTaskMeetingActors(audience, TaskMeetingBookClubAudienceFor(discussion.FacilitatorID)) {
+		return errors.New("TaskMeeting book discussion metadata or facilitator is invalid")
+	}
+	return nil
+}
+
+func canonicalTaskMeetingBoardIdentifier(value string) bool {
+	if len(value) == 0 || len(value) > 128 {
+		return false
+	}
+	for index, char := range value {
+		if char >= 'a' && char <= 'z' || char >= '0' && char <= '9' || index > 0 && (char == '_' || char == '-') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func TaskMeetingRosterAllows(rosterID TaskMeetingRosterID, audience []string) bool {
+	switch rosterID {
+	case "", TaskMeetingRosterDailyReport8:
+		return len(audience) == TaskMeetingAudienceSize && canonicalTaskMeetingAudience(audience)
+	case TaskMeetingRosterBookClub4:
+		return sameTaskMeetingActorSet(audience, taskMeetingBookClubAudience)
+	default:
+		return false
+	}
+}
+
+func TaskMeetingRosterForAudience(audience []string) TaskMeetingRosterID {
+	if len(audience) == TaskMeetingAudienceSize && canonicalTaskMeetingAudience(audience) {
+		return TaskMeetingRosterDailyReport8
+	}
+	if sameTaskMeetingActorSet(audience, taskMeetingBookClubAudience) {
+		return TaskMeetingRosterBookClub4
+	}
+	return ""
+}
+
+func TaskMeetingBookClubAudience() []string {
+	return append([]string(nil), taskMeetingBookClubAudience...)
+}
+
+func TaskMeetingBookClubAudienceFor(facilitatorID string) []string {
+	if !containsTaskMeetingActor(taskMeetingBookClubAudience, facilitatorID) {
+		return nil
+	}
+	audience := make([]string, 0, len(taskMeetingBookClubAudience))
+	audience = append(audience, facilitatorID)
+	for _, actorID := range taskMeetingBookClubAudience {
+		if actorID != facilitatorID {
+			audience = append(audience, actorID)
+		}
+	}
+	return audience
+}
+
+func canonicalTaskMeetingAudience(audience []string) bool {
+	seen := make(map[string]struct{}, len(audience))
+	for _, actor := range audience {
+		if !canonicalTaskMeetingActor(actor) {
+			return false
+		}
+		if _, exists := seen[actor]; exists {
+			return false
+		}
+		seen[actor] = struct{}{}
+	}
+	return true
+}
+
+func equalTaskMeetingActors(actual, expected []string) bool {
+	if len(actual) != len(expected) {
+		return false
+	}
+	for i := range expected {
+		if actual[i] != expected[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func sameTaskMeetingActorSet(actual, expected []string) bool {
+	if len(actual) != len(expected) {
+		return false
+	}
+	seen := make(map[string]struct{}, len(actual))
+	for _, actor := range actual {
+		if _, duplicate := seen[actor]; duplicate {
+			return false
+		}
+		seen[actor] = struct{}{}
+	}
+	for _, actor := range expected {
+		if _, ok := seen[actor]; !ok {
+			return false
+		}
+	}
+	return true
+}
 
 type TaskMeetingGenerationScope struct {
 	ScopeEvidenceID modulecore.EvidenceID `json:"scope_evidence_id"`
@@ -264,6 +392,8 @@ const (
 type TaskMeetingInvocation struct {
 	OccurrenceKey          string                       `json:"occurrence_key"`
 	Purpose                TaskMeetingPurpose           `json:"purpose"`
+	RosterID               TaskMeetingRosterID          `json:"roster_id,omitempty"`
+	BookDiscussion         *TaskMeetingBookDiscussion   `json:"book_discussion,omitempty"`
 	CoordinatorActorID     string                       `json:"coordinator_actor_id"`
 	ActorID                string                       `json:"actor_id"`
 	ConfiguredOwnerUserID  string                       `json:"configured_owner_user_id"`
@@ -323,6 +453,16 @@ func (inv TaskMeetingInvocation) Validate(task Task) error {
 	}
 	if !canonicalTaskMeetingActor(inv.CoordinatorActorID) || !canonicalTaskMeetingActor(inv.ActorID) || inv.ConfigRevision == 0 {
 		return errors.New("TaskMeeting actor or configuration revision is invalid")
+	}
+	if !TaskMeetingRosterAllows(inv.RosterID, inv.Audience) {
+		return errors.New("TaskMeeting invocation roster is unsupported")
+	}
+	if inv.RosterID == TaskMeetingRosterBookClub4 {
+		if inv.BookDiscussion == nil || inv.BookDiscussion.Validate(inv.Audience) != nil || inv.BookDiscussion.FacilitatorID != inv.CoordinatorActorID {
+			return errors.New("TaskMeeting book discussion must match its facilitator and fixed roster")
+		}
+	} else if inv.BookDiscussion != nil {
+		return errors.New("TaskMeeting book discussion metadata requires the book-club roster")
 	}
 	if inv.ConfiguredOwnerUserID == "" || strings.TrimSpace(inv.ConfiguredOwnerUserID) != inv.ConfiguredOwnerUserID || strings.ContainsAny(inv.ConfiguredOwnerUserID, "\r\n\x00") {
 		return errors.New("TaskMeeting configured owner user ID is invalid")
@@ -481,6 +621,8 @@ func sameTaskMeetingTiming(left, right modulecore.TaskTiming) bool {
 type TaskMeetingInvocationRequest struct {
 	OccurrenceKey          string                       `json:"occurrence_key"`
 	Purpose                TaskMeetingPurpose           `json:"purpose"`
+	RosterID               TaskMeetingRosterID          `json:"roster_id,omitempty"`
+	BookDiscussion         *TaskMeetingBookDiscussion   `json:"book_discussion,omitempty"`
 	CoordinatorActorID     string                       `json:"coordinator_actor_id"`
 	ActorID                string                       `json:"actor_id"`
 	ConfiguredOwnerUserID  string                       `json:"configured_owner_user_id"`
@@ -517,18 +659,15 @@ func (request TaskMeetingInvocationRequest) Validate() error {
 	if err := request.Timing.Validate(); err != nil {
 		return fmt.Errorf("TaskMeeting timing: %w", err)
 	}
-	if len(request.Audience) != TaskMeetingAudienceSize {
-		return errors.New("TaskMeeting invocation requires its exact eight-actor audience")
+	if !TaskMeetingRosterAllows(request.RosterID, request.Audience) {
+		return errors.New("TaskMeeting invocation requires an authorized fixed audience")
 	}
-	seen := make(map[string]struct{}, len(request.Audience))
-	for _, actor := range request.Audience {
-		if !canonicalTaskMeetingActor(actor) {
-			return errors.New("TaskMeeting audience must contain eight canonical actor IDs")
+	if request.RosterID == TaskMeetingRosterBookClub4 {
+		if request.BookDiscussion == nil || request.BookDiscussion.Validate(request.Audience) != nil || request.BookDiscussion.FacilitatorID != request.CoordinatorActorID {
+			return errors.New("TaskMeeting book discussion must match its facilitator and fixed roster")
 		}
-		if _, exists := seen[actor]; exists {
-			return errors.New("TaskMeeting audience contains a duplicate actor")
-		}
-		seen[actor] = struct{}{}
+	} else if request.BookDiscussion != nil {
+		return errors.New("TaskMeeting book discussion metadata requires the book-club roster")
 	}
 	if !containsTaskMeetingActor(request.Audience, request.CoordinatorActorID) || !containsTaskMeetingActor(request.Audience, request.ActorID) {
 		return errors.New("TaskMeeting coordinator and invocation actor must be in the frozen audience")
@@ -566,20 +705,10 @@ func validTaskMeetingPurpose(purpose TaskMeetingPurpose) bool {
 }
 
 func TaskMeetingAudienceSHA256(audience []string) (string, error) {
-	if len(audience) != TaskMeetingAudienceSize {
-		return "", errors.New("TaskMeeting audience must contain exactly eight actors")
+	if TaskMeetingRosterForAudience(audience) == "" {
+		return "", errors.New("TaskMeeting audience is not an authorized roster")
 	}
 	actors := append([]string(nil), audience...)
-	seen := make(map[string]struct{}, len(actors))
-	for _, actor := range actors {
-		if !canonicalTaskMeetingActor(actor) {
-			return "", errors.New("TaskMeeting audience contains an invalid actor")
-		}
-		if _, exists := seen[actor]; exists {
-			return "", errors.New("TaskMeeting audience contains a duplicate actor")
-		}
-		seen[actor] = struct{}{}
-	}
 	encoded, err := json.Marshal(actors)
 	if err != nil {
 		return "", err

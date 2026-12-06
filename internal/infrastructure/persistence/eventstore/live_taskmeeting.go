@@ -571,7 +571,7 @@ func validateTaskMeetingMessageReferenceReceiptTx(ctx context.Context, tx *sql.T
 	}
 	var receipt TaskMeetingGroupMessageReceipt
 	if json.Unmarshal([]byte(prior.resultJSON), &receipt) != nil || receipt.Reference != reference || receipt.EvidenceID != event.EvidenceID ||
-		receipt.Reference.BodySHA256 != taskMeetingBodySHA256(body) || len(receipt.Audience) != domaintask.TaskMeetingAudienceSize || len(receipt.WorkIDs) != len(receipt.Audience) ||
+		receipt.Reference.BodySHA256 != taskMeetingBodySHA256(body) || !domaintask.TaskMeetingRosterAllows(domaintask.TaskMeetingRosterForAudience(receipt.Audience), receipt.Audience) || len(receipt.WorkIDs) != len(receipt.Audience) ||
 		!payloadAudienceEqual(event.Payload["audience"], receipt.Audience) {
 		return ErrTaskMeetingReceiptBad
 	}
@@ -1992,8 +1992,8 @@ func sameWorldActorBindings(left, right []domainmeeting.WorldActorBinding) bool 
 }
 
 func canonicalTaskMeetingAudience(input []string) ([]string, string, error) {
-	if len(input) != domaintask.TaskMeetingAudienceSize {
-		return nil, "", errors.New("TaskMeeting group requires exactly eight audience actors")
+	if !domaintask.TaskMeetingRosterAllows(domaintask.TaskMeetingRosterForAudience(input), input) {
+		return nil, "", errors.New("TaskMeeting audience is outside an authorized roster")
 	}
 	audience := append([]string(nil), input...)
 	for _, actor := range audience {

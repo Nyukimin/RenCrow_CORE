@@ -741,7 +741,7 @@ func (m *Manager) findTaskMeetingInvocationByIdentity(ctx context.Context, opera
 		return domaintask.Task{}, domaintask.Run{}, domaintask.SharedRoleContext{}, domaintask.ErrTaskMeetingConflict
 	}
 	request := domaintask.TaskMeetingInvocationRequest{
-		OccurrenceKey: inv.OccurrenceKey, Purpose: inv.Purpose, CoordinatorActorID: inv.CoordinatorActorID, ActorID: inv.ActorID,
+		OccurrenceKey: inv.OccurrenceKey, Purpose: inv.Purpose, RosterID: inv.RosterID, BookDiscussion: cloneTaskMeetingBookDiscussion(inv.BookDiscussion), CoordinatorActorID: inv.CoordinatorActorID, ActorID: inv.ActorID,
 		ConfiguredOwnerUserID: inv.ConfiguredOwnerUserID, ConfigRevision: inv.ConfigRevision, RegistrationEvidenceID: inv.RegistrationEvidenceID,
 		FrozenConfig: append(json.RawMessage(nil), inv.FrozenConfig...), Audience: append([]string(nil), inv.Audience...), FrozenInput: append(json.RawMessage(nil), inv.FrozenInput...),
 		SourceContextSHA256: inv.SourceContextSHA256, FrozenSourceMessages: append([]domaintask.TaskMeetingConsumedMessage(nil), inv.FrozenSourceMessages...),
@@ -823,7 +823,7 @@ func (m *Manager) ensureTaskMeetingInvocation(
 			return nil, err
 		}
 		invocation := &domaintask.TaskMeetingInvocation{
-			OccurrenceKey: request.OccurrenceKey, Purpose: request.Purpose, CoordinatorActorID: request.CoordinatorActorID,
+			OccurrenceKey: request.OccurrenceKey, Purpose: request.Purpose, RosterID: request.RosterID, BookDiscussion: cloneTaskMeetingBookDiscussion(request.BookDiscussion), CoordinatorActorID: request.CoordinatorActorID,
 			ActorID: request.ActorID, ConfiguredOwnerUserID: request.ConfiguredOwnerUserID, ConfigRevision: request.ConfigRevision,
 			ConfigSHA256: configHash, RegistrationEvidenceID: request.RegistrationEvidenceID,
 			FrozenConfig: append(json.RawMessage(nil), request.FrozenConfig...), Audience: append([]string(nil), request.Audience...),
@@ -1018,8 +1018,17 @@ func cloneTaskMeetingRequest(value domaintask.TaskMeetingInvocationRequest) doma
 	value.FrozenInput = append([]byte(nil), value.FrozenInput...)
 	value.FrozenSourceMessages = append([]domaintask.TaskMeetingConsumedMessage(nil), value.FrozenSourceMessages...)
 	value.Audience = append([]string(nil), value.Audience...)
+	value.BookDiscussion = cloneTaskMeetingBookDiscussion(value.BookDiscussion)
 	value.Timing = cloneTaskMeetingTiming(value.Timing)
 	return value
+}
+
+func cloneTaskMeetingBookDiscussion(value *domaintask.TaskMeetingBookDiscussion) *domaintask.TaskMeetingBookDiscussion {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
 }
 
 func cloneTaskMeetingRootProof(value domaintask.TaskMeetingRootProof) domaintask.TaskMeetingRootProof {

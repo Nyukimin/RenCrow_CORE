@@ -138,7 +138,7 @@ func (s *SQLiteStore) readTaskMeetingDeliveryInputs(ctx context.Context, referen
 	}
 	var message TaskMeetingGroupMessageReceipt
 	if json.Unmarshal([]byte(messageOp.resultJSON), &message) != nil || message.Reference != reference || message.Reference.Validate() != nil ||
-		message.EvidenceID.Validate() != nil || message.CreatedAt.IsZero() || len(message.Audience) != domaintask.TaskMeetingAudienceSize || len(message.WorkIDs) != len(message.Audience) {
+		message.EvidenceID.Validate() != nil || message.CreatedAt.IsZero() || !domaintask.TaskMeetingRosterAllows(domaintask.TaskMeetingRosterForAudience(message.Audience), message.Audience) || len(message.WorkIDs) != len(message.Audience) {
 		return TaskMeetingGroupMessageReceipt{}, false, nil, ErrTaskMeetingReceiptBad
 	}
 	proofs := make([]domaintask.TaskMeetingConsumedMessage, 0, len(message.Audience))
@@ -290,7 +290,7 @@ func readTaskMeetingGroupMessageReceiptTx(ctx context.Context, tx *sql.Tx, refer
 	}
 	var receipt TaskMeetingGroupMessageReceipt
 	if json.Unmarshal([]byte(prior.resultJSON), &receipt) != nil || receipt.Reference != reference || receipt.Reference.Validate() != nil ||
-		len(receipt.Audience) != domaintask.TaskMeetingAudienceSize || len(receipt.WorkIDs) != len(receipt.Audience) {
+		!domaintask.TaskMeetingRosterAllows(domaintask.TaskMeetingRosterForAudience(receipt.Audience), receipt.Audience) || len(receipt.WorkIDs) != len(receipt.Audience) {
 		return TaskMeetingGroupMessageReceipt{}, false, ErrTaskMeetingReceiptBad
 	}
 	return receipt, true, nil
@@ -302,7 +302,7 @@ func decodeTaskMeetingGroupDeliveryReceipt(prior operationReceipt) (TaskMeetingG
 	}
 	var receipt TaskMeetingGroupDeliveryReceipt
 	if json.Unmarshal([]byte(prior.resultJSON), &receipt) != nil || receipt.Reference.Validate() != nil || receipt.Evidence.EvidenceID.Validate() != nil ||
-		receipt.EventID.Validate() != nil || receipt.PersistedAt.IsZero() || len(receipt.ConsumptionProofs) != domaintask.TaskMeetingAudienceSize {
+		receipt.EventID.Validate() != nil || receipt.PersistedAt.IsZero() || len(receipt.ConsumptionProofs) != len(receipt.Evidence.Audience) {
 		return TaskMeetingGroupDeliveryReceipt{}, ErrTaskMeetingReceiptBad
 	}
 	return receipt, nil

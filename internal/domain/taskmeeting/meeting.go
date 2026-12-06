@@ -32,20 +32,23 @@ const (
 )
 
 type registrationSnapshotPayload struct {
-	ScheduleID         modulecore.ScheduleID `json:"schedule_id"`
-	Revision           uint64                `json:"revision"`
-	Topic              string                `json:"topic,omitempty"`
-	ConfiguredActors   []string              `json:"configured_actors"`
-	WorldActorBindings []WorldActorBinding   `json:"world_actor_bindings"`
-	RegisteredActors   []string              `json:"registered_actors"`
-	WorldBaseURL       string                `json:"world_base_url,omitempty"`
-	WorldCredentialEnv string                `json:"world_credential_env,omitempty"`
-	WorldID            string                `json:"world_id,omitempty"`
-	TimelineID         string                `json:"timeline_id,omitempty"`
-	TimelineEpoch      string                `json:"timeline_epoch,omitempty"`
-	Rooms              RoomRefs              `json:"rooms,omitempty"`
-	Timing             modulecore.TaskTiming `json:"timing,omitempty"`
-	DeadlineAfterSecs  int64                 `json:"meeting_deadline_after_seconds,omitempty"`
+	ScheduleID         modulecore.ScheduleID                 `json:"schedule_id"`
+	Revision           uint64                                `json:"revision"`
+	Topic              string                                `json:"topic,omitempty"`
+	RosterID           domaintask.TaskMeetingRosterID        `json:"roster_id,omitempty"`
+	BookDiscussion     *domaintask.TaskMeetingBookDiscussion `json:"book_discussion,omitempty"`
+	CoordinatorActorID string                                `json:"coordinator_actor_id,omitempty"`
+	ConfiguredActors   []string                              `json:"configured_actors"`
+	WorldActorBindings []WorldActorBinding                   `json:"world_actor_bindings"`
+	RegisteredActors   []string                              `json:"registered_actors"`
+	WorldBaseURL       string                                `json:"world_base_url,omitempty"`
+	WorldCredentialEnv string                                `json:"world_credential_env,omitempty"`
+	WorldID            string                                `json:"world_id,omitempty"`
+	TimelineID         string                                `json:"timeline_id,omitempty"`
+	TimelineEpoch      string                                `json:"timeline_epoch,omitempty"`
+	Rooms              RoomRefs                              `json:"rooms,omitempty"`
+	Timing             modulecore.TaskTiming                 `json:"timing,omitempty"`
+	DeadlineAfterSecs  int64                                 `json:"meeting_deadline_after_seconds,omitempty"`
 }
 
 type speakerReportClaimPayload struct {
@@ -107,6 +110,9 @@ func NewOccurrence(config ConfigSnapshot, key OccurrenceKey) (Meeting, error) {
 		ScheduleRevision:         config.Revision,
 		Timing:                   cloneTiming(config.Timing),
 		Topic:                    config.Topic,
+		RosterID:                 config.RosterID,
+		BookDiscussion:           cloneBookDiscussion(config.BookDiscussion),
+		CoordinatorActorID:       config.CoordinatorActorID,
 		WorldBaseURL:             config.WorldBaseURL,
 		WorldCredentialEnv:       config.WorldCredentialEnv,
 		WorldID:                  config.WorldID,
@@ -131,6 +137,7 @@ func NewOccurrence(config ConfigSnapshot, key OccurrenceKey) (Meeting, error) {
 	}
 	registrationSnapshot := registrationSnapshotPayload{
 		ScheduleID: config.ScheduleID, Revision: config.Revision, Topic: config.Topic,
+		RosterID: config.RosterID, BookDiscussion: cloneBookDiscussion(config.BookDiscussion), CoordinatorActorID: config.CoordinatorActorID,
 		ConfiguredActors:   append([]string(nil), config.ConfiguredActors...),
 		WorldActorBindings: append([]WorldActorBinding(nil), config.WorldActorBindings...),
 		RegisteredActors:   append([]string(nil), config.RegisteredActors...),
@@ -185,8 +192,19 @@ func validateConfig(config ConfigSnapshot) error {
 	if err := ValidateDailyMeetingTiming(config.Timing); err != nil {
 		return fmt.Errorf("timing: %w", err)
 	}
-	if len(config.ConfiguredActors) != 8 {
-		return errors.New("configured meeting roster must contain exactly 8 actors")
+	if !domaintask.TaskMeetingRosterAllows(config.RosterID, config.ConfiguredActors) {
+		return errors.New("configured meeting roster is not an authorized fixed roster")
+	}
+	if config.RosterID == domaintask.TaskMeetingRosterBookClub4 {
+		if config.BookDiscussion == nil || config.BookDiscussion.Validate(config.ConfiguredActors) != nil ||
+			config.BookDiscussion.BookTitle != config.Topic || config.BookDiscussion.FacilitatorID != config.CoordinatorActorID {
+			return errors.New("book-club configuration must pin its title, thread and roster facilitator")
+		}
+	} else if config.BookDiscussion != nil {
+		return errors.New("book discussion metadata requires the book-club roster")
+	}
+	if config.CoordinatorActorID != "" && (validateActorID(config.CoordinatorActorID) != nil || !contains(config.ConfiguredActors, config.CoordinatorActorID)) {
+		return errors.New("meeting coordinator must be a member of the frozen roster")
 	}
 	configured := make(map[string]struct{}, len(config.ConfiguredActors))
 	for _, actorID := range config.ConfiguredActors {
@@ -316,8 +334,19 @@ func (meeting Meeting) Validate() error {
 			return fmt.Errorf("%s must be a canonical occurrence-scoped request key", name)
 		}
 	}
-	if len(meeting.Participants) != 8 {
-		return errors.New("meeting snapshot must contain exactly 8 participants")
+	if !domaintask.TaskMeetingRosterAllows(meeting.RosterID, meeting.Participants) {
+		return errors.New("meeting snapshot must contain an authorized fixed roster")
+	}
+	if meeting.RosterID == domaintask.TaskMeetingRosterBookClub4 {
+		if meeting.BookDiscussion == nil || meeting.BookDiscussion.Validate(meeting.Participants) != nil ||
+			meeting.BookDiscussion.BookTitle != meeting.Topic || meeting.BookDiscussion.FacilitatorID != meeting.CoordinatorActorID {
+			return errors.New("book-club occurrence must pin its title, thread and roster facilitator")
+		}
+	} else if meeting.BookDiscussion != nil {
+		return errors.New("book discussion metadata requires the book-club roster")
+	}
+	if meeting.CoordinatorActorID != "" && (validateActorID(meeting.CoordinatorActorID) != nil || !contains(meeting.Participants, meeting.CoordinatorActorID)) {
+		return errors.New("meeting coordinator must be a member of the frozen roster")
 	}
 	if len(meeting.WorldActorBindings) != len(meeting.Participants) {
 		return errors.New("meeting snapshot requires an explicit World actor binding for every CORE participant")
@@ -489,6 +518,9 @@ func (meeting Meeting) Validate() error {
 			return fmt.Errorf("report %d: %w", index, err)
 		}
 		if err := validateReport(report); err != nil {
+			return fmt.Errorf("report %d: %w", index, err)
+		}
+		if err := meeting.validateBookDiscussionReport(index, report); err != nil {
 			return fmt.Errorf("report %d: %w", index, err)
 		}
 		if _, exists := messageIDs[report.Utterance.MessageID]; exists {
@@ -678,11 +710,11 @@ func (meeting Meeting) validateProgressState() error {
 	case StatusFinishing:
 		if meeting.CurrentReportIndex != len(meeting.Participants) || len(meeting.Reports) != len(meeting.Participants) ||
 			meeting.CurrentTurn != nil || !meeting.allConcernsAnswered() || !meeting.allUtterancesDelivered() {
-			return errors.New("finishing requires all eight delivered reports and answered concerns")
+			return errors.New("finishing requires all participant reports and answered concerns")
 		}
 	case StatusCompleted:
 		if meeting.CurrentReportIndex != len(meeting.Participants) || len(meeting.Reports) != len(meeting.Participants) || meeting.CurrentTurn != nil {
-			return errors.New("completed meeting must contain eight reports and no current turn")
+			return errors.New("completed meeting must contain every participant report and no current turn")
 		}
 	case StatusPartial, StatusMissed:
 		if meeting.CurrentTurn != nil {
@@ -1118,6 +1150,9 @@ func (meeting Meeting) RecordReport(guard Guard, report Report, evidence Speaker
 		return Meeting{}, err
 	}
 	if err := validateReport(report); err != nil {
+		return Meeting{}, err
+	}
+	if err := meeting.validateBookDiscussionReport(meeting.CurrentReportIndex, report); err != nil {
 		return Meeting{}, err
 	}
 	if report.Utterance.DeliveryState != "" && report.Utterance.DeliveryState != DeliveryUnsent {
@@ -1857,7 +1892,7 @@ func (meeting Meeting) Finish(guard Guard, evidence FinalizationEvidence) (Meeti
 	if err := meeting.checkGuard(guard); err != nil {
 		return Meeting{}, err
 	}
-	if meeting.Status != StatusFinishing || len(meeting.Reports) != 8 || !meeting.allConcernsAnswered() || !meeting.allUtterancesDelivered() {
+	if meeting.Status != StatusFinishing || len(meeting.Reports) != len(meeting.Participants) || !meeting.allConcernsAnswered() || !meeting.allUtterancesDelivered() {
 		return Meeting{}, ErrNotReady
 	}
 	if err := evidence.EvidenceID.Validate(); err != nil {
@@ -2353,6 +2388,23 @@ func validateReport(report Report) error {
 	return nil
 }
 
+func (meeting Meeting) validateBookDiscussionReport(index int, report Report) error {
+	if meeting.RosterID != domaintask.TaskMeetingRosterBookClub4 {
+		return nil
+	}
+	if index < 0 || index >= len(meeting.Participants) {
+		return errors.New("book discussion report is outside the configured roster")
+	}
+	last := index == len(meeting.Participants)-1
+	if last && (report.ConcernDeclaration != ConcernsListed || len(report.Concerns) != 1) {
+		return errors.New("the final book discussion report must list exactly one concern for the facilitator")
+	}
+	if !last && (report.ConcernDeclaration != ConcernsNone || len(report.Concerns) != 0) {
+		return errors.New("book discussion reports before the final participant must not list concerns")
+	}
+	return nil
+}
+
 // ValidateReportFields is shared by native TaskMeeting output parsing and
 // persistence so both boundaries enforce the same current/next vocabulary.
 func ValidateReportFields(current, next ReportField) error {
@@ -2405,6 +2457,7 @@ func (meeting Meeting) clone() Meeting {
 	copy := meeting
 	copy.EvidenceClaims = append([]EvidenceClaim(nil), meeting.EvidenceClaims...)
 	copy.Timing = cloneTiming(meeting.Timing)
+	copy.BookDiscussion = cloneBookDiscussion(meeting.BookDiscussion)
 	copy.Participants = append([]string(nil), meeting.Participants...)
 	copy.WorldActorBindings = append([]WorldActorBinding(nil), meeting.WorldActorBindings...)
 	copy.TaskRef = clonePointer(meeting.TaskRef)
@@ -2433,6 +2486,14 @@ func (meeting Meeting) clone() Meeting {
 	copy.PartialEvidence = clonePartial(meeting.PartialEvidence)
 	copy.PartialMinutes = clonePartialMinutes(meeting.PartialMinutes)
 	return copy
+}
+
+func cloneBookDiscussion(value *domaintask.TaskMeetingBookDiscussion) *domaintask.TaskMeetingBookDiscussion {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
 }
 
 func cloneTiming(timing modulecore.TaskTiming) modulecore.TaskTiming {
