@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -223,9 +224,29 @@ func runtimeLivingMeetingReadOccurrenceFromPin(ctx context.Context, executor *ru
 		return taskmeeting.Meeting{}, taskmeeting.TaskMeetingDeclaration{}, err
 	}
 	cfgSnapshot := runtimeTaskMeetingConfigSnapshot(registration, declaration, executor.cfg, executor.actors, executor.coders...)
-	access, err := (runtimeTaskMeetingAuthority{snapshot: runtimeTaskMeetingOccurrenceSnapshot{Key: key, Pin: pin, Registration: registration, Declaration: declaration, Config: cfgSnapshot}}).AuthorizeOccurrence(ctx, key, cfgSnapshot)
+	if key.RequestID != "" {
+		manualSchedule, found, err := findRuntimeLivingMeetingManualSchedule(ctx, executor.deps.schedulerStore, key.RequestID)
+		if err != nil {
+			return taskmeeting.Meeting{}, taskmeeting.TaskMeetingDeclaration{}, err
+		}
+		if !found || manualSchedule.Target != taskMeetingScheduledTarget || manualSchedule.TaskMeetingManual == nil ||
+			manualSchedule.TaskMeetingManual.OwnerScheduleID != key.ScheduleID || manualSchedule.TaskMeetingManual.RequestID != key.RequestID {
+			return taskmeeting.Meeting{}, taskmeeting.TaskMeetingDeclaration{}, task.ErrTaskMeetingNotFound
+		}
+		cfgSnapshot, _, err = applyRuntimeTaskMeetingManualSchedule(cfgSnapshot, declaration, manualSchedule)
+		if err != nil {
+			return taskmeeting.Meeting{}, taskmeeting.TaskMeetingDeclaration{}, err
+		}
+	}
+	occurrenceScope, err := tool.NewToolExecutionScope("portal-living-meeting-view", tool.ActorKindAgent, cfgSnapshot.CoordinatorActorID,
+		declaration.OwnerUserID, []string{tool.DataScopeUser}, tool.AuthenticationSourceAgentOrchestrator)
 	if err != nil {
 		return taskmeeting.Meeting{}, taskmeeting.TaskMeetingDeclaration{}, err
+	}
+	occurrenceCtx := tool.WithToolExecutionScope(ctx, occurrenceScope)
+	access, err := (runtimeTaskMeetingAuthority{snapshot: runtimeTaskMeetingOccurrenceSnapshot{Key: key, Pin: pin, Registration: registration, Declaration: declaration, Config: cfgSnapshot}}).AuthorizeOccurrence(occurrenceCtx, key, cfgSnapshot)
+	if err != nil {
+		return taskmeeting.Meeting{}, taskmeeting.TaskMeetingDeclaration{}, fmt.Errorf("authorize persisted meeting projection: %w", err)
 	}
 	store, ok := executor.deps.workstreamStore.(interface {
 		FindMeetingOccurrence(context.Context, taskmeeting.StoreAccess, taskmeeting.OccurrenceKey) (taskmeeting.Meeting, bool, error)
@@ -233,9 +254,9 @@ func runtimeLivingMeetingReadOccurrenceFromPin(ctx context.Context, executor *ru
 	if !ok || store == nil {
 		return taskmeeting.Meeting{}, taskmeeting.TaskMeetingDeclaration{}, errors.New("meeting occurrence reader unavailable")
 	}
-	meeting, found, err := store.FindMeetingOccurrence(ctx, access, key)
+	meeting, found, err := store.FindMeetingOccurrence(occurrenceCtx, access, key)
 	if err != nil {
-		return taskmeeting.Meeting{}, taskmeeting.TaskMeetingDeclaration{}, err
+		return taskmeeting.Meeting{}, taskmeeting.TaskMeetingDeclaration{}, fmt.Errorf("read persisted meeting projection: %w", err)
 	}
 	if !found {
 		return taskmeeting.Meeting{}, taskmeeting.TaskMeetingDeclaration{}, task.ErrTaskMeetingNotFound

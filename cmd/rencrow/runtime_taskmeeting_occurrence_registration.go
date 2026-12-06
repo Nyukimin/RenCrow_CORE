@@ -165,38 +165,9 @@ func resolveRuntimeTaskMeetingOccurrence(
 		return runtimeTaskMeetingOccurrenceSnapshot{}, err
 	}
 	meetingConfig := runtimeTaskMeetingConfigSnapshot(registration, declaration, cfg, agents, coders...)
-	var manualSnapshot *domainscheduler.ManualTaskMeetingSchedule
-	if manual := schedule.TaskMeetingManual; manual != nil {
-		meetingConfig.Topic = manual.Topic
-		manualCopy := *manual
-		manualSnapshot = &manualCopy
-		if manual.RosterID == domainscheduler.ManualTaskMeetingBookClubRosterID {
-			meetingConfig.RosterID = domaintask.TaskMeetingRosterBookClub4
-			meetingConfig.BookDiscussion = &domaintask.TaskMeetingBookDiscussion{BookTitle: manual.BookTitle, BoardThreadID: manual.BoardThreadID,
-				BoardChannelID: manual.BoardChannelID, FacilitatorID: manual.FacilitatorID}
-			meetingConfig.CoordinatorActorID = manual.FacilitatorID
-			meetingConfig.ConfiguredActors = domaintask.TaskMeetingBookClubAudienceFor(manual.FacilitatorID)
-			bindings := make(map[string]domainmeeting.WorldActorBinding, len(declaration.WorldActorBindings))
-			for _, binding := range declaration.WorldActorBindings {
-				bindings[binding.CoreActorID] = binding
-			}
-			registeredSet := make(map[string]bool, len(meetingConfig.RegisteredActors))
-			for _, actorID := range meetingConfig.RegisteredActors {
-				registeredSet[actorID] = true
-			}
-			meetingConfig.WorldActorBindings = make([]domainmeeting.WorldActorBinding, 0, len(meetingConfig.ConfiguredActors))
-			meetingConfig.RegisteredActors = make([]string, 0, len(meetingConfig.ConfiguredActors))
-			for _, actorID := range meetingConfig.ConfiguredActors {
-				binding, found := bindings[actorID]
-				if !found {
-					return runtimeTaskMeetingOccurrenceSnapshot{}, errors.New("book-club actor has no owner-declared WORLD binding")
-				}
-				meetingConfig.WorldActorBindings = append(meetingConfig.WorldActorBindings, binding)
-				if registeredSet[actorID] {
-					meetingConfig.RegisteredActors = append(meetingConfig.RegisteredActors, actorID)
-				}
-			}
-		}
+	meetingConfig, manualSnapshot, err := applyRuntimeTaskMeetingManualSchedule(meetingConfig, declaration, schedule)
+	if err != nil {
+		return runtimeTaskMeetingOccurrenceSnapshot{}, err
 	}
 	if _, err := domainmeeting.NewOccurrence(meetingConfig, key); err != nil {
 		return runtimeTaskMeetingOccurrenceSnapshot{}, fmt.Errorf("pinned TaskMeeting declaration is not ready for this slot: %w", err)
@@ -231,6 +202,51 @@ func (snapshot runtimeTaskMeetingOccurrenceSnapshot) bookDiscussion() *domaintas
 	}
 	copy := *snapshot.Config.BookDiscussion
 	return &copy
+}
+
+func applyRuntimeTaskMeetingManualSchedule(
+	configSnapshot domainmeeting.ConfigSnapshot,
+	declaration domainmeeting.TaskMeetingDeclaration,
+	schedule domainscheduler.Schedule,
+) (domainmeeting.ConfigSnapshot, *domainscheduler.ManualTaskMeetingSchedule, error) {
+	manual := schedule.TaskMeetingManual
+	if manual == nil {
+		return configSnapshot, nil, nil
+	}
+	if manual.OwnerScheduleID != configSnapshot.ScheduleID || manual.Validate(schedule) != nil {
+		return domainmeeting.ConfigSnapshot{}, nil, errors.New("manual meeting metadata does not match its owner schedule")
+	}
+	configSnapshot.Topic = manual.Topic
+	manualCopy := *manual
+	if manual.RosterID != domainscheduler.ManualTaskMeetingBookClubRosterID {
+		return configSnapshot, &manualCopy, nil
+	}
+	configSnapshot.RosterID = domaintask.TaskMeetingRosterBookClub4
+	configSnapshot.BookDiscussion = &domaintask.TaskMeetingBookDiscussion{BookTitle: manual.BookTitle, BoardThreadID: manual.BoardThreadID,
+		BoardChannelID: manual.BoardChannelID, FacilitatorID: manual.FacilitatorID}
+	configSnapshot.CoordinatorActorID = manual.FacilitatorID
+	configSnapshot.ConfiguredActors = domaintask.TaskMeetingBookClubAudienceFor(manual.FacilitatorID)
+	bindings := make(map[string]domainmeeting.WorldActorBinding, len(declaration.WorldActorBindings))
+	for _, binding := range declaration.WorldActorBindings {
+		bindings[binding.CoreActorID] = binding
+	}
+	registeredSet := make(map[string]bool, len(configSnapshot.RegisteredActors))
+	for _, actorID := range configSnapshot.RegisteredActors {
+		registeredSet[actorID] = true
+	}
+	configSnapshot.WorldActorBindings = make([]domainmeeting.WorldActorBinding, 0, len(configSnapshot.ConfiguredActors))
+	configSnapshot.RegisteredActors = make([]string, 0, len(configSnapshot.ConfiguredActors))
+	for _, actorID := range configSnapshot.ConfiguredActors {
+		binding, found := bindings[actorID]
+		if !found {
+			return domainmeeting.ConfigSnapshot{}, nil, errors.New("book-club actor has no owner-declared WORLD binding")
+		}
+		configSnapshot.WorldActorBindings = append(configSnapshot.WorldActorBindings, binding)
+		if registeredSet[actorID] {
+			configSnapshot.RegisteredActors = append(configSnapshot.RegisteredActors, actorID)
+		}
+	}
+	return configSnapshot, &manualCopy, nil
 }
 
 func findRuntimeTaskMeetingOccurrencePin(

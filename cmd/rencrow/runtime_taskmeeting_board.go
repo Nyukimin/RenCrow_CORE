@@ -52,7 +52,7 @@ func (e *runtimeTaskMeetingOccurrenceExecutor) publishTaskMeetingMinutes(ctx con
 	if snapshot.Manual != nil && snapshot.Manual.RosterID == "book_club_4" {
 		bookTarget = &runtimeTaskMeetingBookBoardTarget{ThreadID: snapshot.Manual.BoardThreadID, ChannelID: snapshot.Manual.BoardChannelID,
 			Title: snapshot.Manual.BookTitle, FacilitatorID: snapshot.Manual.FacilitatorID}
-		if !validRuntimeTaskMeetingBookBoardTarget(*bookTarget) || bookTarget.FacilitatorID != snapshot.Declaration.CoordinatorActorID {
+		if !validRuntimeTaskMeetingBookBoardTarget(*bookTarget) || bookTarget.FacilitatorID != snapshot.meetingCoordinatorActorID() {
 			return eventstore.ErrTaskMeetingForbidden
 		}
 	}
@@ -80,7 +80,7 @@ func (e *runtimeTaskMeetingOccurrenceExecutor) publishTaskMeetingMinutes(ctx con
 		if owner != snapshot.Declaration.OwnerUserID || key != snapshot.Key || requested != meeting.TranscriptRequestID || guard != meeting.Guard() {
 			return eventstore.ErrTaskMeetingForbidden
 		}
-		if actual != nil && (actual.ConfigSHA256 != snapshot.Registration.ConfigSHA256 || actual.RegistrationEvidenceID != snapshot.Registration.RegistrationEvidenceID || !sameRuntimeStringSlice(actual.Audience, snapshot.Declaration.Audience)) {
+		if actual != nil && (actual.ConfigSHA256 != snapshot.Registration.ConfigSHA256 || actual.RegistrationEvidenceID != snapshot.Registration.RegistrationEvidenceID || !sameRuntimeStringSlice(actual.Audience, snapshot.meetingAudience())) {
 			return eventstore.ErrTaskMeetingForbidden
 		}
 		return authCtx.Err()
@@ -91,7 +91,7 @@ func (e *runtimeTaskMeetingOccurrenceExecutor) publishTaskMeetingMinutes(ctx con
 	artifact, err := store.ReadTaskMeetingMinutes(ctx, ref, func(authCtx context.Context, actual workstreampersistence.TaskMeetingMinutesReference) error {
 		if actual.OwnerUserID != snapshot.Declaration.OwnerUserID || actual.OccurrenceKey != snapshot.Key.String() ||
 			actual.ConfigSHA256 != snapshot.Registration.ConfigSHA256 || actual.RegistrationEvidenceID != snapshot.Registration.RegistrationEvidenceID ||
-			!sameRuntimeStringSlice(actual.Audience, snapshot.Declaration.Audience) {
+			!sameRuntimeStringSlice(actual.Audience, snapshot.meetingAudience()) {
 			return eventstore.ErrTaskMeetingForbidden
 		}
 		return authCtx.Err()
@@ -101,7 +101,7 @@ func (e *runtimeTaskMeetingOccurrenceExecutor) publishTaskMeetingMinutes(ctx con
 	}
 	publisher := e.minutesPublisher
 	if publisher == nil || bookTarget != nil {
-		publisherActorID := snapshot.Declaration.CoordinatorActorID
+		publisherActorID := snapshot.meetingCoordinatorActorID()
 		if bookTarget != nil {
 			publisherActorID = bookTarget.FacilitatorID
 		}
