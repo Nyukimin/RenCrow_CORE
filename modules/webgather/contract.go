@@ -39,10 +39,25 @@ type SearchResult struct {
 }
 
 type SearchResponse struct {
-	Query       string         `json:"query"`
-	Provider    string         `json:"provider"`
-	Results     []SearchResult `json:"results"`
-	Diagnostics map[string]any `json:"diagnostics"`
+	Query       string                    `json:"query"`
+	Provider    string                    `json:"provider"`
+	Results     []SearchResult            `json:"results"`
+	Diagnostics map[string]any            `json:"diagnostics"`
+	Browser     *BrowserSearchObservation `json:"browser,omitempty"`
+}
+
+type BrowserSearchObservation struct {
+	PageState        string                         `json:"page_state"`
+	HTTPStatus       int                            `json:"http_status,omitempty"`
+	ErrorCode        string                         `json:"error_code,omitempty"`
+	CaptureTruncated bool                           `json:"capture_truncated,omitempty"`
+	Links            []BrowserSearchLinkObservation `json:"links,omitempty"`
+}
+
+type BrowserSearchLinkObservation struct {
+	URLSHA256  string `json:"url_sha256"`
+	InViewport *bool  `json:"in_viewport,omitempty"`
+	Candidate  bool   `json:"candidate"`
 }
 
 type SearchAndFetchRequest struct {

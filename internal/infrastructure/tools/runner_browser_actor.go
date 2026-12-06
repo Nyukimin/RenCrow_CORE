@@ -55,6 +55,9 @@ func (r *ToolRunner) executeBrowserRunV2(ctx context.Context, args map[string]an
 		details["run_id"] = resp.RunID
 		details["status"] = resp.Status
 		details["risk_level"] = resp.RiskLevel
+		if resp.DocumentHTTPStatus != 0 {
+			details["document_http_status"] = resp.DocumentHTTPStatus
+		}
 		return tool.NewError(code, message, details), nil
 	}
 	return tool.NewSuccess(resp), nil
@@ -152,6 +155,13 @@ func browserActionsFromArg(value any) ([]modulebrowser.Action, error) {
 		}
 		if value, ok := m["value"].(string); ok {
 			action.Value = value
+		}
+		if value, present := m["capture_text"]; present {
+			captureText, ok := value.(bool)
+			if !ok {
+				return nil, fmt.Errorf("actions[%d].capture_text must be boolean", i)
+			}
+			action.CaptureText = captureText
 		}
 		if value, ok := m["key"].(string); ok {
 			action.Key = value

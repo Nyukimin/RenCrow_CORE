@@ -66,6 +66,9 @@ func ValidateRunRequest(req RunRequest) error {
 }
 
 func ValidateAction(action Action) error {
+	if action.CaptureText && (action.Type != "capture" || action.Value != "links") {
+		return fmt.Errorf("capture_text requires link capture")
+	}
 	switch strings.TrimSpace(action.Type) {
 	case "open", "snapshot", "close":
 		return nil

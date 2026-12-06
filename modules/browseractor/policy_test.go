@@ -64,6 +64,8 @@ func TestValidatePlayMediaActionAndContract(t *testing.T) {
 		{name: "unknown media kind", action: Action{Type: "play_media", Value: "film", MaxPlayMS: 1000}},
 		{name: "capture text", action: Action{Type: "capture", Selector: "main", Value: "text"}, valid: true},
 		{name: "capture links", action: Action{Type: "capture", Selector: "main a", Value: "links"}, valid: true},
+		{name: "capture links with text", action: Action{Type: "capture", Selector: "main", Value: "links", CaptureText: true}, valid: true},
+		{name: "scope text option requires links", action: Action{Type: "capture", Selector: "main", Value: "text", CaptureText: true}},
 		{name: "capture selector required", action: Action{Type: "capture", Value: "text"}},
 		{name: "capture kind required", action: Action{Type: "capture", Selector: "main"}},
 		{name: "capture kind constrained", action: Action{Type: "capture", Selector: "main", Value: "html"}},

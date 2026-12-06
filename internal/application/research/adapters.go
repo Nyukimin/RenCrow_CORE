@@ -109,8 +109,10 @@ func (a *Adapters) Discover(ctx context.Context, input engine.DiscoveryRequest) 
 		Refresh: engine.FreshAcquisition(ctx),
 	}
 	resp, err := a.searchWithAcquisitionLease(ctx, provider, input.Request.Query, searchRequest)
+	result := engine.DiscoveryResult{Browser: researchBrowserObservation(resp.Browser)}
 	if err != nil {
-		return engine.DiscoveryResult{Code: "search_failed"}, err
+		result.Code = "search_failed"
+		return result, err
 	}
 	candidates := make([]c.Candidate, 0, len(resp.Results))
 	queryRef := digestBytes([]byte(strings.TrimSpace(input.Request.Query)))
@@ -127,7 +129,19 @@ func (a *Adapters) Discover(ctx context.Context, input engine.DiscoveryRequest) 
 			QueryRef: queryRef, Rank: result.Rank, Title: result.Title, Snippet: result.Snippet,
 		})
 	}
-	return engine.DiscoveryResult{Candidates: candidates}, nil
+	result.Candidates = candidates
+	return result, nil
+}
+
+func researchBrowserObservation(src *modulewebgather.BrowserSearchObservation) *c.BrowserSearchObservation {
+	if src == nil {
+		return nil
+	}
+	dst := &c.BrowserSearchObservation{PageState: src.PageState, HTTPStatus: src.HTTPStatus, ErrorCode: src.ErrorCode, CaptureTruncated: src.CaptureTruncated}
+	for _, link := range src.Links {
+		dst.Links = append(dst.Links, c.BrowserSearchLinkObservation(link))
+	}
+	return dst
 }
 
 func (a *Adapters) searchWithAcquisitionLease(ctx context.Context, provider, query string, request modulewebgather.SearchRequest) (modulewebgather.SearchResponse, error) {
