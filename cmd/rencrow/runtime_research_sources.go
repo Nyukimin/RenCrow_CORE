@@ -36,6 +36,13 @@ func configuredResearchSourcePolicy(cfg config.ResearchConfig) coreresearch.Sour
 		return false
 	}
 	return func(_ context.Context, candidate c.Candidate) (bool, bool) {
+		if candidate.ProviderID == modulewebgather.MediaWikiPublisherLinksProvider {
+			authorized := slices.Contains(cfg.PermittedProviders, candidate.ProviderID) &&
+				modulewebgather.IsShinchoshaBookURL(candidate.URL) &&
+				allowed(cfg.ProviderRetentionAllowedHosts[candidate.ProviderID], candidate.URL) &&
+				allowed(cfg.PrimaryHosts, candidate.URL)
+			return authorized, authorized
+		}
 		retained := allowed(cfg.RetentionAllowedHosts, candidate.URL) || allowed(cfg.ProviderRetentionAllowedHosts[candidate.ProviderID], candidate.URL)
 		return retained, allowed(cfg.PrimaryHosts, candidate.URL)
 	}
@@ -44,12 +51,16 @@ func configuredResearchSourcePolicy(cfg config.ResearchConfig) coreresearch.Sour
 // This composition adapter selects only administrator-enabled implementations;
 // Tool metadata and provider eligibility remain owned by CORE and the Engine.
 type researchSources struct {
-	web     researchSourcePort
-	sources map[string]researchSourcePort
-	policy  coreresearch.SourcePolicy
+	web            researchSourcePort
+	sources        map[string]researchSourcePort
+	policy         coreresearch.SourcePolicy
+	publisherLinks researchPublisherLinkFinder
 }
 
 func (s *researchSources) Discover(ctx context.Context, req engine.DiscoveryRequest) (engine.DiscoveryResult, error) {
+	if req.Provider.ProviderID == modulewebgather.MediaWikiPublisherLinksProvider {
+		return s.discoverPublisherBooks(ctx, req)
+	}
 	if source, ok := s.sources[req.Provider.ProviderID]; ok {
 		return source.Discover(ctx, req)
 	}
@@ -57,6 +68,10 @@ func (s *researchSources) Discover(ctx context.Context, req engine.DiscoveryRequ
 }
 
 func (s *researchSources) Acquire(ctx context.Context, candidate c.Candidate) (engine.AcquireResult, error) {
+	publisherBook := candidate.ProviderID == modulewebgather.MediaWikiPublisherLinksProvider
+	if publisherBook && (s.publisherLinks == nil || !modulewebgather.IsShinchoshaBookURL(candidate.URL)) {
+		return engine.AcquireResult{Code: "blocked_by_policy"}, nil
+	}
 	source, configured := s.sources[candidate.ProviderID]
 	if !configured {
 		switch candidate.ProviderID {
@@ -69,14 +84,21 @@ func (s *researchSources) Acquire(ctx context.Context, candidate c.Candidate) (e
 		return engine.AcquireResult{Code: "unavailable"}, fmt.Errorf("Research acquisition or retention policy is unavailable")
 	}
 	retained, primary := s.policy(ctx, candidate)
-	if !retained {
+	if !retained || (publisherBook && !primary) {
 		return engine.AcquireResult{Code: "blocked_by_policy"}, nil
 	}
 	result, err := source.Acquire(ctx, candidate)
 	if err != nil || result.Code != "" {
 		return result, err
 	}
+	if publisherBook && (candidate.Title == "" ||
+		!strings.HasPrefix(strings.TrimSpace(result.Document.Title), "『"+candidate.Title+"』")) {
+		return engine.AcquireResult{Code: "document_identity_mismatch"}, nil
+	}
 	for _, raw := range []string{result.Document.OriginalURL, result.Document.FinalURL} {
+		if publisherBook && raw != candidate.URL {
+			return engine.AcquireResult{Code: "blocked_by_policy"}, nil
+		}
 		checked := candidate
 		checked.URL = raw
 		allowed, isPrimary := s.policy(ctx, checked)
@@ -101,7 +123,7 @@ func configureResearchSources(cfg config.ResearchConfig, web *coreresearch.Adapt
 	seen := map[string]bool{}
 	for id := range cfg.ProviderRetentionAllowedHosts {
 		switch id {
-		case "direct", "google_browser_manual", modulewebgather.GoogleBrowserSearchProvider, "bing_rss", "bing_news_rss", "rss_atom", "sitemap", "searxng", "yacy", "local_cache", provider.MediaWikiID, provider.PyPIID, provider.GitHubID, provider.HuggingFaceID, provider.ArxivID:
+		case "direct", "google_browser_manual", modulewebgather.GoogleBrowserSearchProvider, modulewebgather.MediaWikiPublisherLinksProvider, "bing_rss", "bing_news_rss", "rss_atom", "sitemap", "searxng", "yacy", "local_cache", provider.MediaWikiID, provider.PyPIID, provider.GitHubID, provider.HuggingFaceID, provider.ArxivID:
 		default:
 			return nil, nil, fmt.Errorf("Research retention host policy has an unknown provider %q", id)
 		}
@@ -127,6 +149,19 @@ func configureResearchSources(cfg config.ResearchConfig, web *coreresearch.Adapt
 		fetchText := true
 		switch id {
 		case modulewebgather.GoogleBrowserSearchProvider:
+			fetchText = directFetchReady
+		case modulewebgather.MediaWikiPublisherLinksProvider:
+			host, _, _ := strings.Cut(modulewebgather.ShinchoshaBookLinkPrefix, "/")
+			if !slices.Contains(cfg.PermittedProviders, provider.MediaWikiID) ||
+				!slices.Contains(cfg.ProviderRetentionAllowedHosts[id], host) ||
+				!slices.Contains(cfg.PrimaryHosts, host) {
+				return nil, nil, fmt.Errorf("Research provider %q requires MediaWiki and explicit retention and primary host approval for %s", id, host)
+			}
+			source, err := provider.NewMediaWiki(cfg.MediaWikiSite, provider.Policy{}, nil)
+			if err != nil {
+				return nil, nil, err
+			}
+			routes.publisherLinks = source
 			fetchText = directFetchReady
 		case "bing_rss", "bing_news_rss", "rss_atom", "sitemap", "searxng", "yacy", "local_cache":
 			if id == "rss_atom" || id == "sitemap" {

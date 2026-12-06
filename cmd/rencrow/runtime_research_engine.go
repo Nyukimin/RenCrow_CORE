@@ -47,7 +47,7 @@ func buildResearchEngine(cfg *config.Config, searcher coreresearch.Searcher, fet
 		return nil, nil, err
 	}
 	policyHash := sha256.Sum256(policyJSON)
-	ports := engine.Ports{Store: store, Discovery: routes, Acquisition: routes, Owner: adapter, Capabilities: caps}
+	ports := engine.Ports{Store: store, Discovery: routes, DiscoveryEligible: routes.discoveryEligible, Acquisition: routes, Owner: adapter, Capabilities: caps}
 	if documentStore, ok := staging.(coreresearch.ResearchDocumentStore); ok {
 		ports.LocalDocuments = coreresearch.NewLocalDocumentRetriever(documentStore, sourcePolicy)
 	}

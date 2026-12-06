@@ -46,11 +46,11 @@ func TestResearchPDFProvenanceSurvivesOwnerCacheAndStaging(t *testing.T) {
 	}
 	cache := fetch.result
 	cache.ExtractedText = ""
-	if got, ok := adapter.stagedBodyForCacheHit(ctx, envelope, originalURL, cache); !ok || got.text != text {
+	if got, ok := adapter.stagedBodyForCacheHit(ctx, envelope, candidate, originalURL, cache); !ok || got.text != text {
 		t.Fatalf("PDF body with matching provenance was not reused: %+v", got)
 	}
 	cache.PDF = nil
-	if _, ok := adapter.stagedBodyForCacheHit(ctx, envelope, originalURL, cache); ok {
+	if _, ok := adapter.stagedBodyForCacheHit(ctx, envelope, candidate, originalURL, cache); ok {
 		t.Fatal("PDF cache without page provenance reused staging text")
 	}
 	fetch.result.PDF = nil

@@ -26,6 +26,47 @@ func TestBasicExtractorExtractsHTML(t *testing.T) {
 	}
 }
 
+func TestBasicExtractorPreservesTableRowsInDocumentOrder(t *testing.T) {
+	tests := []struct {
+		name string
+		html string
+		want string
+	}{
+		{
+			name: "publisher bibliographic rows",
+			// The title and visible bibliographic rows are from https://www.shinchosha.co.jp/book/136918/.
+			html: `<main><h1>火車</h1><p>書誌情報</p><table><tbody>
+<tr><th>発行形態</th><td>文庫</td></tr>
+<tr><th>頁数</th><td>704ページ</td></tr>
+<tr><th>ISBN</th><td>978-4-10-136918-1</td></tr>
+</tbody></table></main>`,
+			want: "火車 書誌情報 発行形態 文庫 頁数 704ページ ISBN 978-4-10-136918-1",
+		},
+		{
+			name: "nested table and paragraphs",
+			html: `<main><h1>Editions</h1><blockquote>Details<table>
+<tr><th>First edition</th><td><p>Original</p><p>Hardcover</p></td></tr>
+<tr><th>Second edition</th><td>Reprint<table><tr><th>ISBN</th><td>Example 2</td></tr></table>Available</td></tr>
+</table>End of details</blockquote><p>After the table</p></main>`,
+			want: "Editions Details First edition Original Hardcover Second edition Reprint ISBN Example 2 Available End of details After the table",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			doc, err := NewBasicExtractor().Extract(context.Background(), modulewebgather.FetchArtifact{
+				FinalURL: "https://example.org/book", ContentType: "text/html",
+				Body: []byte(`<meta charset="utf-8">` + test.html),
+			}, "html_basic")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if doc.Text != test.want {
+				t.Fatalf("extracted %q, want %q", doc.Text, test.want)
+			}
+		})
+	}
+}
+
 func TestBasicExtractorFlagsPasswordFormInterstitialWithoutRejectingArticles(t *testing.T) {
 	tests := []struct {
 		name         string
