@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -134,6 +135,13 @@ func (c *LLMClassifier) ClassifyWithMioTurnOutcome(ctx context.Context, req llm.
 			onEvent:        req.OnLogicalOutcomeEvent,
 			onToken:        req.OnToken,
 		}
+		if req.LogicalOutcomeStream == llm.LogicalOutcomeStreamV2 && (fixedRoute == nil || *fixedRoute == routing.RouteCHAT) {
+			schema, err := mioTurnOutcomeStreamSchema(fixedRoute == nil)
+			if err != nil {
+				return domainagent.MioTurnClassification{}, fmt.Errorf("encode Mio logical outcome schema: %w", err)
+			}
+			req.ResponseJSONSchema = schema
+		}
 		req.OnLogicalOutcomeEvent = streamState.handleEvent
 		if req.OnToken != nil {
 			req.OnToken = streamState.forwardValidatedToken
@@ -217,15 +225,7 @@ func mioTurnOutcomeJSONContract(schemaVersion int) string {
 	if schemaVersion == 2 {
 		template = mioTurnOutcomeJSONContractV2Template
 	}
-	return fmt.Sprintf(template,
-		domainagent.MioRetrievalSourceConversationMemory,
-		domainagent.MioRetrievalSourceUserMemory,
-		domainagent.MioRetrievalSourceKnowledgeMemory,
-		domainagent.MioRetrievalSourceCatalog,
-		domainagent.MioRetrievalSourceGlossary,
-		domainagent.MioRetrievalSourceWebSearch,
-		domainagent.MioRetrievalSourceResearch,
-	)
+	return fmt.Sprintf(template, mioTurnOutcomeRetrievalSources...)
 }
 
 const mioWebRetrievalGuidance = `Mioの初回判断では、次の取得ルールを一般の分類方針より先に適用する。出力形式は末尾のJSON契約に従う。
@@ -618,20 +618,7 @@ func (s *mioTurnOutcomeStreamState) fail(format string, args ...any) error {
 // prompts/classifier.md. Keep parseRouteWithMatch unchanged for the legacy v1
 // contract, which historically accepts additional route names.
 func isMioTurnOutcomeClassifierRoute(route routing.Route) bool {
-	switch route {
-	case routing.RouteCHAT,
-		routing.RoutePLAN,
-		routing.RouteANALYZE,
-		routing.RouteOPS,
-		routing.RouteRESEARCH,
-		routing.RouteCODE,
-		routing.RouteCODE1,
-		routing.RouteCODE2,
-		routing.RouteCODE3:
-		return true
-	default:
-		return false
-	}
+	return route == routing.RouteCHAT || slices.Contains(mioTurnOutcomeHandoffRoutes, route)
 }
 
 func decodeMioTurnOutcomeBranch(raw json.RawMessage, route routing.Route) (domainagent.MioTurnOutcome, error) {

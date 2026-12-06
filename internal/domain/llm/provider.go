@@ -154,6 +154,8 @@ type GenerateRequest struct {
 	ResponseFormat  ResponseFormat
 	ReasoningEffort ReasoningEffort
 	ProviderOptions map[string]any
+	// ResponseJSONSchema constrains a JSON object response where supported.
+	ResponseJSONSchema json.RawMessage
 	// RequestAdmission is internal and one-shot. It is consumed by the provider
 	// immediately before outbound dispatch and never enters a provider payload.
 	RequestAdmission *GenerateRequestAdmission `json:"-"`
