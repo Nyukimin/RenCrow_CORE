@@ -1567,7 +1567,7 @@ func (e *runtimeTaskMeetingOccurrenceExecutor) settleTaskMeetingGatherBeforeClos
 		RegistrationEvidenceID: snapshot.Registration.RegistrationEvidenceID, CoordinatorActorID: snapshot.meetingCoordinatorActorID(),
 		Session: session.SessionID, Thread: session.ThreadID, Generation: meeting.Generation, Epoch: meeting.Epoch,
 		Audience:      snapshot.meetingAudience(),
-		ActorBindings: append([]domainmeeting.WorldActorBinding(nil), snapshot.Declaration.WorldActorBindings...), Rooms: snapshot.Declaration.Rooms,
+		ActorBindings: append([]domainmeeting.WorldActorBinding(nil), meeting.WorldActorBindings...), Rooms: snapshot.Declaration.Rooms,
 	}
 	return owner.SettlePendingGather(ctx, request, snapshot.Declaration)
 }

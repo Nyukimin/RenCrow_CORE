@@ -177,13 +177,14 @@ func (owner *WorldPresenceOwner) GatherAndRead(
 	invocation := task.TaskMeetingInvocation
 	if invocation == nil || invocation.Purpose != domaintask.TaskMeetingPurposeRoot || invocation.OccurrenceKey != meeting.Key.String() ||
 		invocation.ConfigRevision != meeting.ScheduleRevision || invocation.RegistrationEvidenceID != meeting.RegistrationEvidenceID ||
+		!sameWorldStrings(invocation.Audience, meeting.Participants) || len(meeting.WorldActorBindings) != len(meeting.Participants) ||
 		invocation.AdmissionEvidenceID != meeting.TaskManagerEvidenceID || task.TaskID != *meeting.TaskRef || run.RunID != *meeting.RunRef ||
 		run.TaskID != task.TaskID || run.Status != domaintask.RunStatusRunning {
 		return domainmeeting.WorldScopeEvidence{}, nil, eventstore.ErrTaskMeetingForbidden
 	}
 	declaration, digest, err := domainmeeting.DecodeCanonicalTaskMeetingDeclaration(invocation.FrozenConfig)
 	if err != nil || digest != invocation.ConfigSHA256 || declaration.OwnerUserID != invocation.ConfiguredOwnerUserID ||
-		declaration.CoordinatorActorID != invocation.CoordinatorActorID || !declarationMatchesMeeting(declaration, meeting) {
+		!declarationMatchesMeeting(declaration, meeting) {
 		return domainmeeting.WorldScopeEvidence{}, nil, eventstore.ErrTaskMeetingForbidden
 	}
 	clientScope, hasClientScope := owner.SnapshotReader.(interface{ ReadScope() worldread.ReadScope })
@@ -204,7 +205,7 @@ func (owner *WorldPresenceOwner) GatherAndRead(
 		CoordinatorActorID: invocation.CoordinatorActorID, Session: session.SessionID, Thread: threadID,
 		Generation: meeting.Generation, Epoch: meeting.Epoch,
 		Audience:      append([]string(nil), invocation.Audience...),
-		ActorBindings: append([]domainmeeting.WorldActorBinding(nil), declaration.WorldActorBindings...),
+		ActorBindings: append([]domainmeeting.WorldActorBinding(nil), meeting.WorldActorBindings...),
 		Rooms:         declaration.Rooms, RequestID: requestID,
 		ValidUntil: meeting.DeadlineAt.UTC(),
 	}
@@ -256,12 +257,12 @@ func (owner *WorldPresenceOwner) GatherAndRead(
 	request.Snapshot = domainmeeting.WorldSnapshotObservation{
 		WorldID: snapshot.WorldID, TimelineID: snapshot.TimelineID, TimelineEpoch: snapshot.TimelineEpoch,
 		StateSeq: snapshot.StateSeq, StateHash: snapshot.StateHash,
-		Actors: make([]domainmeeting.WorldActorSnapshot, 0, len(declaration.WorldActorBindings)),
+		Actors: make([]domainmeeting.WorldActorSnapshot, 0, len(request.ActorBindings)),
 	}
-	for _, binding := range declaration.WorldActorBindings {
+	for _, binding := range request.ActorBindings {
 		actor, ok := actorsByID[binding.WorldActorID]
 		if !ok {
-			return domainmeeting.WorldScopeEvidence{}, nil, fmt.Errorf("%w: World snapshot omitted an actor in the frozen registration", appmeeting.ErrUnavailable)
+			return domainmeeting.WorldScopeEvidence{}, nil, fmt.Errorf("%w: World snapshot omitted an actor in the occurrence audience", appmeeting.ErrUnavailable)
 		}
 		request.Snapshot.Actors = append(request.Snapshot.Actors, domainmeeting.WorldActorSnapshot{
 			WorldActorID: binding.WorldActorID, Present: actor.Present, RoomID: actor.RoomID, ActivityID: actor.ActivityID,
@@ -298,8 +299,29 @@ func declarationMatchesMeeting(declaration domainmeeting.TaskMeetingDeclaration,
 		declaration.WorldBaseURL == meeting.WorldBaseURL && declaration.WorldCredentialEnv == meeting.WorldCredentialEnv &&
 		declaration.WorldID == meeting.WorldID && declaration.TimelineID == meeting.TimelineID && declaration.TimelineEpoch == meeting.TimelineEpoch &&
 		declaration.Rooms == meeting.Rooms && declaration.MeetingDeadlineAfterSecs == meeting.MeetingDeadlineAfterSecs &&
-		containsWorldActor(meeting.Participants, declaration.CoordinatorActorID) && sameWorldStrings(declaration.Audience, meeting.Participants) &&
-		sameWorldBindings(declaration.WorldActorBindings, meeting.WorldActorBindings) && sameTaskMeetingTiming(declaration.Timing, meeting.Timing)
+		containsWorldActor(declaration.Audience, meeting.CoordinatorActorID) && containsWorldActor(meeting.Participants, meeting.CoordinatorActorID) &&
+		meetingWorldBindingsWithinDeclaration(declaration, meeting) && sameTaskMeetingTiming(declaration.Timing, meeting.Timing)
+}
+
+func meetingWorldBindingsWithinDeclaration(declaration domainmeeting.TaskMeetingDeclaration, meeting domainmeeting.Meeting) bool {
+	if meeting.RosterID != domaintask.TaskMeetingRosterBookClub4 {
+		return sameWorldStrings(declaration.Audience, meeting.Participants) && sameWorldBindings(declaration.WorldActorBindings, meeting.WorldActorBindings) &&
+			meeting.CoordinatorActorID == declaration.CoordinatorActorID
+	}
+	if !domaintask.TaskMeetingRosterAllows(meeting.RosterID, meeting.Participants) || len(meeting.WorldActorBindings) != len(meeting.Participants) {
+		return false
+	}
+	declared := make(map[string]string, len(declaration.WorldActorBindings))
+	for _, binding := range declaration.WorldActorBindings {
+		declared[binding.CoreActorID] = binding.WorldActorID
+	}
+	for index, actorID := range meeting.Participants {
+		binding := meeting.WorldActorBindings[index]
+		if binding.CoreActorID != actorID || declared[actorID] != binding.WorldActorID {
+			return false
+		}
+	}
+	return true
 }
 
 func containsWorldActor(actors []string, actor string) bool {

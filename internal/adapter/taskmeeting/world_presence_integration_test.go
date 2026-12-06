@@ -33,11 +33,40 @@ func TestExpiredGatherSettlesOnlyAfterMatchingRejectedReceipt(t *testing.T) {
 	exerciseGatherRecovery(t, true)
 }
 
+func TestBookClubWorldGatherUsesOnlyItsFourParticipants(t *testing.T) {
+	exerciseGatherRecoveryRoster(t, false, true)
+}
+
 func exerciseGatherRecovery(t *testing.T, rejectedStart bool) {
+	exerciseGatherRecoveryRoster(t, rejectedStart, false)
+}
+
+func exerciseGatherRecoveryRoster(t *testing.T, rejectedStart, bookClub bool) {
 	t.Helper()
 	ctx := context.Background()
 	var snapshotCalls atomic.Int32
-	declaration, audience, bindings := worldPresenceTestDeclaration()
+	declaration, declaredAudience, declaredBindings := worldPresenceTestDeclaration()
+	audience, bindings := declaredAudience, declaredBindings
+	coordinatorActorID := declaration.CoordinatorActorID
+	rosterID := domaintask.TaskMeetingRosterID("")
+	topic := ""
+	var bookDiscussion *domaintask.TaskMeetingBookDiscussion
+	if bookClub {
+		rosterID = domaintask.TaskMeetingRosterBookClub4
+		topic = "注文の多い料理店"
+		coordinatorActorID = "shiro"
+		audience = domaintask.TaskMeetingBookClubAudienceFor(coordinatorActorID)
+		bindings = make([]domainmeeting.WorldActorBinding, 0, len(audience))
+		declaredByCore := make(map[string]domainmeeting.WorldActorBinding, len(declaredBindings))
+		for _, binding := range declaredBindings {
+			declaredByCore[binding.CoreActorID] = binding
+		}
+		for _, actorID := range audience {
+			bindings = append(bindings, declaredByCore[actorID])
+		}
+		bookDiscussion = &domaintask.TaskMeetingBookDiscussion{BookTitle: topic, BoardThreadID: "thread_book_001",
+			BoardChannelID: "channel_books", FacilitatorID: coordinatorActorID}
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		snapshotCalls.Add(1)
 		actors := make(map[string]any, len(bindings))
@@ -77,6 +106,9 @@ func exerciseGatherRecovery(t *testing.T, rejectedStart bool) {
 		t.Fatal(err)
 	}
 	key := domainmeeting.OccurrenceKey{ScheduleID: registration.ScheduleID, LocalDate: "2026-11-18", Slot: "08:00", Timezone: domainmeeting.TimezoneJST}
+	if bookClub {
+		key.RequestID = "123e4567-e89b-42d3-a456-426614174000"
+	}
 	canonicalConfig, configSHA, err := domainmeeting.CanonicalTaskMeetingDeclarationJSON(declaration)
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +116,8 @@ func exerciseGatherRecovery(t *testing.T, rejectedStart bool) {
 	frozenInput := []byte(`{"operation":"taskmeeting.root"}`)
 	inputHash := sha256.Sum256(frozenInput)
 	rootRequest := domaintask.TaskMeetingInvocationRequest{OccurrenceKey: key.String(), Purpose: domaintask.TaskMeetingPurposeRoot,
-		CoordinatorActorID: declaration.CoordinatorActorID, ActorID: declaration.CoordinatorActorID, ConfiguredOwnerUserID: registration.OwnerUserID,
+		RosterID: rosterID, BookDiscussion: bookDiscussion,
+		CoordinatorActorID: coordinatorActorID, ActorID: coordinatorActorID, ConfiguredOwnerUserID: registration.OwnerUserID,
 		ConfigRevision: registration.Revision, RegistrationEvidenceID: registration.RegistrationEvidenceID, FrozenConfig: canonicalConfig,
 		Audience: append([]string(nil), audience...), FrozenInput: frozenInput, Timing: declaration.Timing}
 	stateAuth := func(context.Context, domaintask.Task, domaintask.Run, domaintask.SharedRoleContext) error { return nil }
@@ -102,7 +135,7 @@ func exerciseGatherRecovery(t *testing.T, rejectedStart bool) {
 		t.Fatal(err)
 	}
 	groupRequest := eventstore.TaskMeetingGroupSessionRequest{OccurrenceKey: key.String(), TaskID: root.TaskID, RunID: rootRun.RunID, OwnerUserID: registration.OwnerUserID,
-		CoordinatorActorID: declaration.CoordinatorActorID, RegistrationEvidenceID: registration.RegistrationEvidenceID, ConfigRevision: registration.Revision,
+		CoordinatorActorID: coordinatorActorID, RegistrationEvidenceID: registration.RegistrationEvidenceID, ConfigRevision: registration.Revision,
 		ConfigSHA256: configSHA, InputSHA256: hex.EncodeToString(inputHash[:]), RequestID: "meeting-session:" + key.String(), Audience: append([]string(nil), audience...)}
 	session, err := eventStore.EnsureTaskMeetingGroupSession(ctx, groupRequest, taskStore, stateAuth, domaintask.TaskMeetingStateAuthorizationCheck(stateAuth))
 	if err != nil {
@@ -110,7 +143,8 @@ func exerciseGatherRecovery(t *testing.T, rejectedStart bool) {
 	}
 	config := domainmeeting.ConfigSnapshot{ScheduleID: registration.ScheduleID, Revision: registration.Revision, Timing: declaration.Timing,
 		WorldBaseURL: declaration.WorldBaseURL, WorldCredentialEnv: declaration.WorldCredentialEnv, WorldID: declaration.WorldID, TimelineID: declaration.TimelineID, TimelineEpoch: declaration.TimelineEpoch,
-		ConfiguredActors: append([]string(nil), audience...), WorldActorBindings: append([]domainmeeting.WorldActorBinding(nil), bindings...), RegisteredActors: append([]string(nil), audience...),
+		Topic: topic, RosterID: rosterID, BookDiscussion: bookDiscussion,
+		CoordinatorActorID: coordinatorActorID, ConfiguredActors: append([]string(nil), audience...), WorldActorBindings: append([]domainmeeting.WorldActorBinding(nil), bindings...), RegisteredActors: append([]string(nil), audience...),
 		RegistrationEvidenceID: registration.RegistrationEvidenceID, Rooms: declaration.Rooms, MeetingDeadlineAfterSecs: declaration.MeetingDeadlineAfterSecs}
 	meeting, err := domainmeeting.NewOccurrence(config, key)
 	if err != nil {
@@ -125,15 +159,15 @@ func exerciseGatherRecovery(t *testing.T, rejectedStart bool) {
 	if err != nil {
 		t.Fatalf("begin gathering: %v", err)
 	}
-	actorIDs := make([]string, 0, len(bindings))
-	for _, binding := range bindings {
+	actorIDs := make([]string, 0, len(declaredBindings))
+	for _, binding := range declaredBindings {
 		actorIDs = append(actorIDs, binding.WorldActorID)
 	}
 	client, err := worldread.New(worldread.Config{BaseURL: server.URL, Credential: "private-world-token", WorldID: declaration.WorldID, TimelineID: declaration.TimelineID, TimelineEpoch: declaration.TimelineEpoch, ActorIDs: actorIDs})
 	if err != nil {
 		t.Fatal(err)
 	}
-	fakeGather := newTaskMeetingGatherWorldFixture(declaration, bindings, func() time.Time { return now })
+	fakeGather := newTaskMeetingGatherWorldFixture(declaration, declaredBindings, func() time.Time { return now })
 	fakeGather.loseStartActor = bindings[1].WorldActorID
 	owner := WorldPresenceOwner{SnapshotReader: client, GatherRequired: true,
 		GatherClientFactory: func() (TaskMeetingWorldGatherClient, error) { return fakeGather, nil },
@@ -147,7 +181,7 @@ func exerciseGatherRecovery(t *testing.T, rejectedStart bool) {
 		Now: func() time.Time { return now }}
 	settlementScope := domainmeeting.WorldObservationRequest{Key: key, TaskID: root.TaskID, RunID: rootRun.RunID,
 		ConfigRevision: registration.Revision, ConfigSHA256: configSHA, OwnerUserID: registration.OwnerUserID,
-		RegistrationEvidenceID: registration.RegistrationEvidenceID, CoordinatorActorID: declaration.CoordinatorActorID,
+		RegistrationEvidenceID: registration.RegistrationEvidenceID, CoordinatorActorID: coordinatorActorID,
 		Session: session.SessionID, Thread: session.ThreadID, Generation: meeting.Generation, Epoch: meeting.Epoch,
 		Audience: append([]string(nil), audience...), ActorBindings: append([]domainmeeting.WorldActorBinding(nil), bindings...), Rooms: declaration.Rooms}
 	neverStarted := owner
@@ -230,10 +264,10 @@ func exerciseGatherRecovery(t *testing.T, rejectedStart bool) {
 	defer eventStore.Close()
 	owner.EventStore = eventStore
 	if _, _, err := owner.GatherAndRead(ctx, meeting, requestID, session.ThreadID); !errors.Is(err, domainmeeting.ErrNotReady) {
-		t.Fatalf("reconcile move start and prepare eight actors: %v, want not-ready pending due", err)
+		t.Fatalf("reconcile move start and prepare %d actors: %v, want not-ready pending due", len(audience), err)
 	}
-	if fakeGather.actionCount(worldread.HomeActionMove) != 8 {
-		t.Fatalf("stable start replays/new actor starts = %d, want exactly eight start operations", fakeGather.actionCount(worldread.HomeActionMove))
+	if fakeGather.actionCount(worldread.HomeActionMove) != len(audience) {
+		t.Fatalf("stable start replays/new actor starts = %d, want exactly %d start operations", fakeGather.actionCount(worldread.HomeActionMove), len(audience))
 	}
 	now = meeting.ScheduledAt.Add(3 * time.Minute)
 	fakeGather.loseFinishActor = bindings[0].WorldActorID
@@ -264,12 +298,25 @@ func exerciseGatherRecovery(t *testing.T, rejectedStart bool) {
 	if err != nil {
 		t.Fatalf("replay exact finish key and record final snapshot: %v", err)
 	}
-	if snapshotCalls.Load() != 0 || len(firstPresence) != 8 || first.EvidenceID.Validate() != nil {
+	if snapshotCalls.Load() != 0 || len(firstPresence) != len(audience) || first.EvidenceID.Validate() != nil {
 		t.Fatalf("final observation calls=%d evidence=%+v presence=%d", snapshotCalls.Load(), first, len(firstPresence))
 	}
+	if !sameWorldStrings(first.Audience, audience) {
+		t.Fatalf("persisted World scope audience=%v, want exact occurrence audience %v", first.Audience, audience)
+	}
+	seenPresence := make(map[string]struct{}, len(firstPresence))
 	for index, evidence := range firstPresence {
-		if evidence.RoomRef != declaration.Rooms.Living {
-			t.Fatalf("actor index %d room=%q want shared living room %q", index, evidence.RoomRef, declaration.Rooms.Living)
+		if evidence.RoomRef != declaration.Rooms.Living || !containsCoreActor(audience, evidence.ActorID) {
+			t.Fatalf("actor index %d evidence=%+v is outside the occurrence audience or shared room", index, evidence)
+		}
+		if _, duplicate := seenPresence[evidence.ActorID]; duplicate {
+			t.Fatalf("duplicate presence proof for actor %q", evidence.ActorID)
+		}
+		seenPresence[evidence.ActorID] = struct{}{}
+	}
+	for _, actorID := range audience {
+		if _, found := seenPresence[actorID]; !found {
+			t.Fatalf("persisted presence proof omitted occurrence actor %q", actorID)
 		}
 	}
 	for _, binding := range bindings {
@@ -291,7 +338,7 @@ func exerciseGatherRecovery(t *testing.T, rejectedStart bool) {
 	if err != nil {
 		t.Fatalf("recover saved World observation receipt: %v", err)
 	}
-	if snapshotCalls.Load() != 0 || second.EvidenceID != first.EvidenceID || second.Snapshot.OwnerProofID != first.Snapshot.OwnerProofID || len(secondPresence) != 8 || secondPresence[0].EvidenceID != firstPresence[0].EvidenceID {
+	if snapshotCalls.Load() != 0 || second.EvidenceID != first.EvidenceID || second.Snapshot.OwnerProofID != first.Snapshot.OwnerProofID || len(secondPresence) != len(audience) || secondPresence[0].EvidenceID != firstPresence[0].EvidenceID {
 		t.Fatalf("receipt replay called WORLD or changed evidence: calls=%d first=%+v second=%+v", snapshotCalls.Load(), first, second)
 	}
 	finishedState := fakeGather.actors[firstActor]
@@ -307,8 +354,19 @@ func exerciseGatherRecovery(t *testing.T, rejectedStart bool) {
 	}
 	fakeGather.actors[firstActor] = finishedState
 	refresh, refreshPresence, err := owner.GatherAndRead(ctx, meeting, requestID+"|refresh", session.ThreadID)
-	if err != nil || refresh.EvidenceID == first.EvidenceID || len(refreshPresence) != 8 || snapshotCalls.Load() != 0 {
+	if err != nil || refresh.EvidenceID == first.EvidenceID || len(refreshPresence) != len(audience) || snapshotCalls.Load() != 0 {
 		t.Fatalf("read-only post-gather refresh: evidence=%+v presence=%d source_snapshots=%d err=%v", refresh, len(refreshPresence), snapshotCalls.Load(), err)
+	}
+	if bookClub {
+		for _, binding := range declaredBindings {
+			if containsCoreActor(audience, binding.CoreActorID) {
+				continue
+			}
+			if fakeGather.commandAttemptsForActor(worldread.HomeActionMove, binding.WorldActorID) != 0 || fakeGather.actors[binding.WorldActorID].RoomID != "outside-meeting-venue" {
+				t.Fatalf("nonparticipant %q was gathered: moves=%d actor=%+v", binding.CoreActorID,
+					fakeGather.commandAttemptsForActor(worldread.HomeActionMove, binding.WorldActorID), fakeGather.actors[binding.WorldActorID])
+			}
+		}
 	}
 	changed := meeting
 	changed.WorldID = "retargeted"
@@ -318,6 +376,15 @@ func exerciseGatherRecovery(t *testing.T, rejectedStart bool) {
 	if snapshotCalls.Load() != 0 {
 		t.Fatalf("retargeted config reached WORLD: calls=%d", snapshotCalls.Load())
 	}
+}
+
+func containsCoreActor(audience []string, actorID string) bool {
+	for _, participantID := range audience {
+		if participantID == actorID {
+			return true
+		}
+	}
+	return false
 }
 
 func worldPresenceTestDeclaration() (domainmeeting.TaskMeetingDeclaration, []string, []domainmeeting.WorldActorBinding) {

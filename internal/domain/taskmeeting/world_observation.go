@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	domaintask "github.com/Nyukimin/RenCrow_CORE/internal/domain/task"
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
 )
 
@@ -60,7 +61,8 @@ func (snapshot WorldSnapshotObservation) Validate() error {
 	if strings.TrimSpace(snapshot.WorldID) == "" || snapshot.WorldID != strings.TrimSpace(snapshot.WorldID) ||
 		strings.TrimSpace(snapshot.TimelineID) == "" || snapshot.TimelineID != strings.TrimSpace(snapshot.TimelineID) ||
 		strings.TrimSpace(snapshot.TimelineEpoch) == "" || snapshot.TimelineEpoch != strings.TrimSpace(snapshot.TimelineEpoch) ||
-		snapshot.StateSeq == 0 || !canonicalWorldHash(snapshot.StateHash) || len(snapshot.Actors) != 8 {
+		snapshot.StateSeq == 0 || !canonicalWorldHash(snapshot.StateHash) ||
+		(len(snapshot.Actors) != domaintask.TaskMeetingAudienceSize && len(snapshot.Actors) != domaintask.TaskMeetingBookClubAudienceSize) {
 		return errors.New("WORLD snapshot observation identity is incomplete")
 	}
 	seen := make(map[string]struct{}, len(snapshot.Actors))

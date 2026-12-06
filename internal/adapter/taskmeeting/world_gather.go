@@ -98,6 +98,9 @@ func ensureTaskMeetingGather(ctx context.Context, owner *WorldPresenceOwner, req
 	if owner == nil || owner.GatherClientFactory == nil || owner.AuthorizeGather == nil {
 		return fmt.Errorf("%w: TaskMeeting WORLD gathering is not configured", appmeeting.ErrUnavailable)
 	}
+	if !worldGatherBindingsWithinDeclaration(declaration.WorldActorBindings, request.Audience, request.ActorBindings) {
+		return fmt.Errorf("%w: WORLD gather actors differ from the occurrence audience", appmeeting.ErrUnavailable)
+	}
 	client, err := owner.GatherClientFactory()
 	if err != nil || client == nil {
 		return fmt.Errorf("%w: TaskMeeting WORLD life client unavailable", appmeeting.ErrUnavailable)
@@ -121,8 +124,8 @@ func ensureTaskMeetingGather(ctx context.Context, owner *WorldPresenceOwner, req
 		}
 		actors[actor.ActorID] = actor
 	}
-	members := make([]worldGatherActor, 0, len(declaration.WorldActorBindings))
-	for _, binding := range declaration.WorldActorBindings {
+	members := make([]worldGatherActor, 0, len(request.ActorBindings))
+	for _, binding := range request.ActorBindings {
 		actor, found := actors[binding.WorldActorID]
 		if !found {
 			return fmt.Errorf("%w: WORLD gather snapshot omitted a frozen actor", appmeeting.ErrUnavailable)
@@ -171,7 +174,7 @@ func ensureTaskMeetingGather(ctx context.Context, owner *WorldPresenceOwner, req
 		}
 		finalActors[actor.ActorID] = actor
 	}
-	for _, binding := range declaration.WorldActorBindings {
+	for _, binding := range request.ActorBindings {
 		actor, ok := finalActors[binding.WorldActorID]
 		if !ok || !actor.Present || actor.RoomID != declaration.Rooms.Living || actor.SlotID != "meeting-"+binding.CoreActorID || actor.ActivityKind != "" || actor.MovePhase != "" {
 			return domainmeeting.ErrNotReady
@@ -190,13 +193,16 @@ func (owner *WorldPresenceOwner) SettlePendingGather(ctx context.Context, reques
 	if owner == nil || owner.EventStore == nil || owner.TaskReader == nil || owner.AuthorizeRead == nil {
 		return appmeeting.ErrUnavailable
 	}
+	if !worldGatherBindingsWithinDeclaration(declaration.WorldActorBindings, request.Audience, request.ActorBindings) {
+		return fmt.Errorf("%w: pending WORLD gather actors differ from the occurrence audience", appmeeting.ErrUnavailable)
+	}
 	type persistedGather struct {
 		binding domainmeeting.WorldActorBinding
 		intent  domainmeeting.WorldGatherCommandIntent
 	}
-	persistedMoves := make([]persistedGather, 0, len(declaration.WorldActorBindings))
+	persistedMoves := make([]persistedGather, 0, len(request.ActorBindings))
 	unknownStart := false
-	for index, binding := range declaration.WorldActorBindings {
+	for index, binding := range request.ActorBindings {
 		member := worldGatherActor{coreID: binding.CoreActorID, worldID: binding.WorldActorID, target: declaration.Rooms.Living}
 		start, err := gatherIntent(request, member, domainmeeting.WorldGatherPhaseStart, domainmeeting.WorldGatherCommandReceipt{})
 		if err != nil {
@@ -306,6 +312,28 @@ func (owner *WorldPresenceOwner) SettlePendingGather(ctx context.Context, reques
 		return domainmeeting.ErrNotReady
 	}
 	return nil
+}
+
+func worldGatherBindingsWithinDeclaration(declared []domainmeeting.WorldActorBinding, audience []string, bindings []domainmeeting.WorldActorBinding) bool {
+	if len(audience) == 0 || len(bindings) != len(audience) {
+		return false
+	}
+	declaredByCore := make(map[string]string, len(declared))
+	for _, binding := range declared {
+		if binding.CoreActorID == "" || binding.WorldActorID == "" {
+			return false
+		}
+		if _, exists := declaredByCore[binding.CoreActorID]; exists {
+			return false
+		}
+		declaredByCore[binding.CoreActorID] = binding.WorldActorID
+	}
+	for index, binding := range bindings {
+		if binding.CoreActorID != audience[index] || declaredByCore[binding.CoreActorID] != binding.WorldActorID {
+			return false
+		}
+	}
+	return true
 }
 
 func legacyGatherTargetRoom(declaration domainmeeting.TaskMeetingDeclaration, index int) string {

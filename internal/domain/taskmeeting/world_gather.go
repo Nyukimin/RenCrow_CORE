@@ -220,7 +220,8 @@ func validateWorldGatherScope(scope WorldObservationRequest) error {
 		return errors.New("TaskMeeting World gather scope binding is incomplete")
 	}
 	audienceHash, err := domaintask.TaskMeetingAudienceSHA256(scope.Audience)
-	if err != nil || len(scope.ActorBindings) != domaintask.TaskMeetingAudienceSize {
+	if err != nil || len(scope.ActorBindings) != len(scope.Audience) ||
+		!domaintask.TaskMeetingRosterAllows(domaintask.TaskMeetingRosterForAudience(scope.Audience), scope.Audience) {
 		return errors.New("TaskMeeting World gather scope audience is invalid")
 	}
 	seenWorld := make(map[string]struct{}, len(scope.ActorBindings))

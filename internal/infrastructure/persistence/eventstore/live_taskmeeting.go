@@ -206,7 +206,8 @@ func validateTaskMeetingWorldObservationRequest(request domainmeeting.WorldObser
 		return errors.New("TaskMeeting World observation requires two owner-configured venue references")
 	}
 	audienceHash, err := domaintask.TaskMeetingAudienceSHA256(request.Audience)
-	if err != nil || len(request.ActorBindings) != domaintask.TaskMeetingAudienceSize {
+	if err != nil || len(request.ActorBindings) != len(request.Audience) ||
+		!domaintask.TaskMeetingRosterAllows(domaintask.TaskMeetingRosterForAudience(request.Audience), request.Audience) {
 		return errors.New("TaskMeeting World observation audience or binding is invalid")
 	}
 	seenCore := make(map[string]struct{}, len(request.ActorBindings))
@@ -1951,7 +1952,7 @@ func validateTaskMeetingRegistrationBindingTx(ctx context.Context, tx *sql.Tx, o
 		return ErrTaskMeetingReceiptBad
 	}
 	declaration, declarationHash, err := domainmeeting.DecodeCanonicalTaskMeetingDeclaration(registration.FrozenDeclaration)
-	if err != nil || declarationHash != configSHA256 || declaration.OwnerUserID != ownerUserID || declaration.CoordinatorActorID != coordinatorActorID || !equalStrings(declaration.Audience, audience) {
+	if err != nil || declarationHash != configSHA256 || declaration.OwnerUserID != ownerUserID || !taskMeetingWorldAudienceAuthorized(declaration, coordinatorActorID, audience) {
 		return ErrTaskMeetingReceiptBad
 	}
 	pin, pinFound, err := readTaskMeetingOccurrenceRegistrationReceiptTx(ctx, tx, key)
@@ -1972,11 +1973,47 @@ func validateTaskMeetingWorldRegistrationTx(ctx context.Context, tx *sql.Tx, req
 	declaration, digest, err := domainmeeting.DecodeCanonicalTaskMeetingDeclaration(receipt.FrozenDeclaration)
 	if err != nil || digest != request.ConfigSHA256 || (request.Snapshot.WorldID != "" && declaration.WorldID != request.Snapshot.WorldID) ||
 		(request.Snapshot.TimelineID != "" && declaration.TimelineID != request.Snapshot.TimelineID) ||
-		(request.Snapshot.TimelineEpoch != "" && declaration.TimelineEpoch != request.Snapshot.TimelineEpoch) || declaration.Rooms != request.Rooms || !equalStrings(declaration.Audience, request.Audience) ||
-		!sameWorldActorBindings(declaration.WorldActorBindings, request.ActorBindings) {
+		(request.Snapshot.TimelineEpoch != "" && declaration.TimelineEpoch != request.Snapshot.TimelineEpoch) || declaration.Rooms != request.Rooms ||
+		!taskMeetingWorldAudienceAuthorized(declaration, request.CoordinatorActorID, request.Audience) ||
+		!taskMeetingWorldBindingsAuthorized(declaration.WorldActorBindings, request.ActorBindings) {
 		return ErrTaskMeetingReceiptBad
 	}
 	return nil
+}
+
+func taskMeetingWorldAudienceAuthorized(declaration domainmeeting.TaskMeetingDeclaration, coordinatorActorID string, audience []string) bool {
+	if !domaintask.TaskMeetingRosterAllows(domaintask.TaskMeetingRosterForAudience(audience), audience) ||
+		!containsString(audience, coordinatorActorID) || !containsString(declaration.Audience, coordinatorActorID) {
+		return false
+	}
+	if domaintask.TaskMeetingRosterForAudience(audience) != domaintask.TaskMeetingRosterBookClub4 {
+		return coordinatorActorID == declaration.CoordinatorActorID && equalStrings(declaration.Audience, audience)
+	}
+	for _, actorID := range audience {
+		if !containsString(declaration.Audience, actorID) {
+			return false
+		}
+	}
+	return true
+}
+
+func taskMeetingWorldBindingsAuthorized(declared, occurrence []domainmeeting.WorldActorBinding) bool {
+	if len(occurrence) == 0 {
+		return false
+	}
+	byCore := make(map[string]string, len(declared))
+	for _, binding := range declared {
+		if _, exists := byCore[binding.CoreActorID]; exists {
+			return false
+		}
+		byCore[binding.CoreActorID] = binding.WorldActorID
+	}
+	for _, binding := range occurrence {
+		if byCore[binding.CoreActorID] != binding.WorldActorID || binding.WorldActorID == "" {
+			return false
+		}
+	}
+	return true
 }
 
 func sameWorldActorBindings(left, right []domainmeeting.WorldActorBinding) bool {

@@ -383,6 +383,7 @@ const (
 	TaskMeetingMaxFrozenConfigBytes                       = 32 << 10
 	TaskMeetingMaxFrozenInputBytes                        = 48 << 10
 	TaskMeetingAudienceSize                               = 8
+	TaskMeetingBookClubAudienceSize                       = 4
 	TaskMeetingMaxConsumedMessages                        = 128
 )
 
