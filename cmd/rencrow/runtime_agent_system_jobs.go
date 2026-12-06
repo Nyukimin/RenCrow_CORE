@@ -22,6 +22,8 @@ type scheduledSystemJob struct {
 	job          config.RoutineSystemJobConfig
 }
 
+const systemJobModuleID = "system_jobs"
+
 func systemJobsForConfig(jobs config.RoutineSystemJobsConfig) []scheduledSystemJob {
 	return []scheduledSystemJob{
 		{label: systemjobcli.JobComfyUIHousekeeping, title: "ComfyUI保守", job: jobs.ComfyUIHousekeeping},
@@ -207,7 +209,7 @@ func (r *agentRoutineRuntime) runSystemJob(ctx context.Context, stop <-chan stru
 		}
 		activity := task.ActivityMetadata{Kind: task.ActivityKindRoutine, Label: job.title, Phase: "running",
 			Participants: []task.ActivityParticipant{{ActorID: actorID}}}
-		draft := task.Task{TaskID: taskID, Title: job.title, ModuleID: "system_jobs", OwnerID: r.ownerID, Assignee: actorID,
+		draft := task.Task{TaskID: taskID, Title: job.title, ModuleID: systemJobModuleID, OwnerID: r.ownerID, Assignee: actorID,
 			Route: route, Priority: task.PriorityLow, Evidence: []string{"system_job_occurrence:" + checkpoint.OccurrenceKey}}
 		var run task.Run
 		started, run, err = r.tasks.CreateAndStartActivityRun(ctx, draft, activity, task.SharedRoleContext{})
@@ -217,7 +219,7 @@ func (r *agentRoutineRuntime) runSystemJob(ctx context.Context, stop <-chan stru
 		runID = run.RunID
 		issued = true
 	} else {
-		if started.ModuleID != "system_jobs" || started.Assignee != actorID || started.Title != job.title || started.Activity == nil || started.Activity.Kind != task.ActivityKindRoutine ||
+		if started.ModuleID != systemJobModuleID || started.Assignee != actorID || started.Title != job.title || started.Activity == nil || started.Activity.Kind != task.ActivityKindRoutine ||
 			!containsSystemJobOccurrenceEvidence(started.Evidence, checkpoint.OccurrenceKey) {
 			return errors.New("preallocated system job Task does not match its checkpoint")
 		}
@@ -306,7 +308,7 @@ func (r *agentRoutineRuntime) recoverRunningSystemJob(ctx context.Context, actor
 		_, saveErr := r.store.SaveSystemJobCheckpoint(context.Background(), checkpoint, checkpoint.Revision)
 		return saveErr
 	}
-	if taskItem.ModuleID != "system_jobs" || taskItem.Assignee != actorID || taskItem.Title != job.title ||
+	if taskItem.ModuleID != systemJobModuleID || taskItem.Assignee != actorID || taskItem.Title != job.title ||
 		!containsSystemJobOccurrenceEvidence(taskItem.Evidence, checkpoint.OccurrenceKey) {
 		return errors.New("running system job checkpoint does not match canonical Task")
 	}

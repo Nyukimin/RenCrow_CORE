@@ -268,14 +268,25 @@ func exerciseGatherRecovery(t *testing.T, rejectedStart bool) {
 		t.Fatalf("final observation calls=%d evidence=%+v presence=%d", snapshotCalls.Load(), first, len(firstPresence))
 	}
 	for index, evidence := range firstPresence {
-		wantRoom := declaration.Rooms.Living
-		if index >= 4 {
-			wantRoom = declaration.Rooms.Dining
-		}
-		if evidence.RoomRef != wantRoom {
-			t.Fatalf("actor index %d room=%q want configured deterministic room %q", index, evidence.RoomRef, wantRoom)
+		if evidence.RoomRef != declaration.Rooms.Living {
+			t.Fatalf("actor index %d room=%q want shared living room %q", index, evidence.RoomRef, declaration.Rooms.Living)
 		}
 	}
+	for _, binding := range bindings {
+		actor := fakeGather.actors[binding.WorldActorID]
+		if actor.SlotID != "meeting-"+binding.CoreActorID {
+			t.Fatalf("actor %q final slot=%q want distinct meeting slot %q", binding.WorldActorID, actor.SlotID, "meeting-"+binding.CoreActorID)
+		}
+	}
+	wrongSeatActor := bindings[0].WorldActorID
+	correctSeat := fakeGather.actors[wrongSeatActor]
+	wrongSeat := correctSeat
+	wrongSeat.SlotID = "meeting-" + bindings[1].CoreActorID
+	fakeGather.actors[wrongSeatActor] = wrongSeat
+	if _, _, err := owner.GatherAndRead(ctx, meeting, requestID+"|wrong-seat", session.ThreadID); !errors.Is(err, domainmeeting.ErrNotReady) {
+		t.Fatalf("wrong seat was accepted as meeting arrival: %v", err)
+	}
+	fakeGather.actors[wrongSeatActor] = correctSeat
 	second, secondPresence, err := owner.GatherAndRead(ctx, meeting, requestID, session.ThreadID)
 	if err != nil {
 		t.Fatalf("recover saved World observation receipt: %v", err)
@@ -441,12 +452,12 @@ func (fixture *taskMeetingGatherWorldFixture) Command(ctx context.Context, key, 
 		dueAt := fixture.now().Add(time.Minute).UTC()
 		routeID := "route-" + payload.ActorID
 		sceneHash := strings.Repeat("b", 64)
-		actor.ActivityID, actor.ActivityKind, actor.TargetRoomID = activityID, "move", payload.RoomID
+		actor.ActivityID, actor.ActivityKind, actor.TargetRoomID, actor.TargetSlotID = activityID, "move", payload.RoomID, payload.SlotID
 		actor.ActivityDueAt, actor.ActivityStartedAt, actor.MovePhase = dueAt, fixture.now().UTC(), "in_transit"
 		actor.MoveRouteID, actor.HomeSceneSHA256 = routeID, sceneHash
 		fixture.actors[payload.ActorID] = actor
 		result := fixture.appendGatherEvent(key, "life.home.move.started", map[string]any{"actor_id": payload.ActorID,
-			"activity_id": activityID, "activity_kind": "move", "target_room_id": payload.RoomID, "route_id": routeID,
+			"activity_id": activityID, "activity_kind": "move", "target_room_id": payload.RoomID, "slot_id": payload.SlotID, "route_id": routeID,
 			"scene_sha256": sceneHash, "started_at": actor.ActivityStartedAt, "due_at": dueAt})
 		if payload.ActorID == fixture.loseStartActor {
 			fixture.loseStartActor = ""
@@ -458,11 +469,11 @@ func (fixture *taskMeetingGatherWorldFixture) Command(ctx context.Context, key, 
 		return worldread.CommandResult{}, errors.New("fake WORLD rejected non-owned or not-due finish")
 	}
 	target, activityID, routeID, sceneHash := actor.TargetRoomID, actor.ActivityID, actor.MoveRouteID, actor.HomeSceneSHA256
-	actor.RoomID, actor.ActivityID, actor.ActivityKind, actor.TargetRoomID = target, "", "", ""
+	actor.RoomID, actor.SlotID, actor.ActivityID, actor.ActivityKind, actor.TargetRoomID, actor.TargetSlotID = target, actor.TargetSlotID, "", "", "", ""
 	actor.MovePhase, actor.MoveRouteID, actor.ActivityDueAt, actor.ActivityStartedAt = "", "", time.Time{}, time.Time{}
 	fixture.actors[payload.ActorID] = actor
 	result := fixture.appendGatherEvent(key, "life.home.move.arrived", map[string]any{"actor_id": payload.ActorID,
-		"activity_id": activityID, "room_id": target, "route_id": routeID, "scene_sha256": sceneHash})
+		"activity_id": activityID, "room_id": target, "slot_id": actor.SlotID, "route_id": routeID, "scene_sha256": sceneHash})
 	if payload.ActorID == fixture.loseFinishActor {
 		fixture.loseFinishActor = ""
 		return worldread.CommandResult{}, errWorldGatherResponseLost

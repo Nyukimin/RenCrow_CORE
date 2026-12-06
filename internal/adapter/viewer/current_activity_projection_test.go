@@ -8,6 +8,11 @@ func TestFormatPublicCurrentActivityUsesCuratedLabelsAndPhases(t *testing.T) {
 	}{
 		{"work", "user supplied private task title", "arbitrary", "mio", "作業中", "working"},
 		{"work", "CORE agent routine: daily diary", "active", "mio", "日記を書く", "working"},
+		{"routine", "ComfyUI保守", "running", "mio", "ComfyUI保守", "active"},
+		{"routine", "ログ整理", "running", "shiro", "ログ整理", "active"},
+		{"routine", "歌詞収集", "running", "midori", "歌詞収集", "active"},
+		{"routine", "FxEmbedの取得確認", "running", "kuro", "FxEmbedの取得確認", "active"},
+		{"routine", "private scheduled task title", "running", "mio", "活動中", "active"},
 		{"chat", "chat-with-shiro", "unknown", "mio", "シロと会話中", "talking"},
 		{"chat", "private chat title", "unknown", "mio", "会話中", "talking"},
 		{"hobby", "fashion", "unknown", "mio", "ファッション中", "active"},

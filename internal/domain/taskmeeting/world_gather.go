@@ -115,7 +115,8 @@ func (intent WorldGatherCommandIntent) Validate() error {
 	}
 	switch intent.Phase {
 	case WorldGatherPhaseStart:
-		if intent.ActivityID != "" || intent.RouteID != "" || intent.SceneSHA256 != "" || !intent.DueAt.IsZero() || intent.StartStableKey != "" || payload.RoomID != intent.TargetRoomID || payload.SlotID != "" || payload.ActivityID != "" || payload.PoseID != "" {
+		legacyStart := payload.SlotID == ""
+		if intent.ActivityID != "" || intent.RouteID != "" || intent.SceneSHA256 != "" || !intent.DueAt.IsZero() || intent.StartStableKey != "" || payload.RoomID != intent.TargetRoomID || (!legacyStart && (intent.TargetRoomID != intent.Scope.Rooms.Living || payload.SlotID != "meeting-"+intent.ActorID)) || payload.ActivityID != "" || payload.PoseID != "" {
 			return errors.New("TaskMeeting World gather start intent must not claim started lifecycle evidence")
 		}
 	case WorldGatherPhaseFinish:

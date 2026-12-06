@@ -121,17 +121,13 @@ func ensureTaskMeetingGather(ctx context.Context, owner *WorldPresenceOwner, req
 		}
 		actors[actor.ActorID] = actor
 	}
-	members := make([]worldGatherActor, 0, 8)
-	for index, binding := range declaration.WorldActorBindings {
+	members := make([]worldGatherActor, 0, len(declaration.WorldActorBindings))
+	for _, binding := range declaration.WorldActorBindings {
 		actor, found := actors[binding.WorldActorID]
 		if !found {
 			return fmt.Errorf("%w: WORLD gather snapshot omitted a frozen actor", appmeeting.ErrUnavailable)
 		}
-		target := declaration.Rooms.Living
-		if index >= 4 {
-			target = declaration.Rooms.Dining
-		}
-		members = append(members, worldGatherActor{coreID: binding.CoreActorID, worldID: binding.WorldActorID, target: target, actor: actor})
+		members = append(members, worldGatherActor{coreID: binding.CoreActorID, worldID: binding.WorldActorID, target: declaration.Rooms.Living, actor: actor})
 	}
 	var pending bool
 	for _, member := range members {
@@ -165,7 +161,7 @@ func ensureTaskMeetingGather(ctx context.Context, owner *WorldPresenceOwner, req
 	if err != nil {
 		return fmt.Errorf("%w: final WORLD gather snapshot unavailable", appmeeting.ErrUnavailable)
 	}
-	if final.WorldID != declaration.WorldID || final.TimelineID != declaration.TimelineID || final.TimelineEpoch != declaration.TimelineEpoch || len(final.Actors) != 8 {
+	if final.WorldID != declaration.WorldID || final.TimelineID != declaration.TimelineID || final.TimelineEpoch != declaration.TimelineEpoch || len(final.Actors) != len(declaration.WorldActorBindings) {
 		return fmt.Errorf("%w: final WORLD gather snapshot differs from frozen scope", appmeeting.ErrUnavailable)
 	}
 	finalActors := make(map[string]worldread.Actor, len(final.Actors))
@@ -177,7 +173,7 @@ func ensureTaskMeetingGather(ctx context.Context, owner *WorldPresenceOwner, req
 	}
 	for _, binding := range declaration.WorldActorBindings {
 		actor, ok := finalActors[binding.WorldActorID]
-		if !ok || !actor.Present || (actor.RoomID != declaration.Rooms.Living && actor.RoomID != declaration.Rooms.Dining) || actor.ActivityKind != "" || actor.MovePhase != "" {
+		if !ok || !actor.Present || actor.RoomID != declaration.Rooms.Living || actor.SlotID != "meeting-"+binding.CoreActorID || actor.ActivityKind != "" || actor.MovePhase != "" {
 			return domainmeeting.ErrNotReady
 		}
 	}
@@ -201,14 +197,25 @@ func (owner *WorldPresenceOwner) SettlePendingGather(ctx context.Context, reques
 	persistedMoves := make([]persistedGather, 0, len(declaration.WorldActorBindings))
 	unknownStart := false
 	for index, binding := range declaration.WorldActorBindings {
-		start, err := gatherIntent(request, worldGatherActor{coreID: binding.CoreActorID, worldID: binding.WorldActorID,
-			target: gatherTargetRoom(declaration, index)}, domainmeeting.WorldGatherPhaseStart, domainmeeting.WorldGatherCommandReceipt{})
+		member := worldGatherActor{coreID: binding.CoreActorID, worldID: binding.WorldActorID, target: declaration.Rooms.Living}
+		start, err := gatherIntent(request, member, domainmeeting.WorldGatherPhaseStart, domainmeeting.WorldGatherCommandReceipt{})
 		if err != nil {
 			return err
 		}
 		persisted, startOutcome, found, err := latestGatherStart(ctx, owner, start, 0, true)
 		if err != nil {
 			return err
+		}
+		if !found {
+			legacy, legacyErr := gatherIntentWithSlot(request, worldGatherActor{coreID: binding.CoreActorID, worldID: binding.WorldActorID,
+				target: legacyGatherTargetRoom(declaration, index)}, domainmeeting.WorldGatherPhaseStart, domainmeeting.WorldGatherCommandReceipt{}, "")
+			if legacyErr != nil {
+				return legacyErr
+			}
+			persisted, startOutcome, found, err = latestGatherStart(ctx, owner, legacy, 0, true)
+			if err != nil {
+				return err
+			}
 		}
 		if !found {
 			continue
@@ -222,7 +229,7 @@ func (owner *WorldPresenceOwner) SettlePendingGather(ctx context.Context, reques
 			if err != nil || client == nil || !matchesConfiguredReadScope(client.ReadScope(), declaration) {
 				return appmeeting.ErrUnavailable
 			}
-			result, lookupErr := client.LookupCommand(ctx, persisted.StableKey, worldread.HomeActionMove, worldread.HomeActionPayload{ActorID: persisted.WorldActorID, RoomID: persisted.TargetRoomID})
+			result, lookupErr := client.LookupCommand(ctx, persisted.StableKey, worldread.HomeActionMove, worldread.HomeActionPayload{ActorID: persisted.WorldActorID, RoomID: persisted.TargetRoomID, SlotID: gatherTargetSlot(persisted)})
 			if lookupErr != nil && !errors.Is(lookupErr, worldread.ErrCommandRejected) {
 				unknownStart = true
 				continue
@@ -238,8 +245,8 @@ func (owner *WorldPresenceOwner) SettlePendingGather(ctx context.Context, reques
 		if err := startOutcome.ValidateFor(persisted); err != nil {
 			return err
 		}
-		finish, err := gatherIntent(persisted.Scope, worldGatherActor{coreID: persisted.ActorID, worldID: persisted.WorldActorID,
-			target: persisted.TargetRoomID, attempt: persisted.Attempt}, domainmeeting.WorldGatherPhaseFinish, startOutcome.Receipt)
+		finish, err := gatherIntentWithSlot(persisted.Scope, worldGatherActor{coreID: persisted.ActorID, worldID: persisted.WorldActorID,
+			target: persisted.TargetRoomID, attempt: persisted.Attempt}, domainmeeting.WorldGatherPhaseFinish, startOutcome.Receipt, gatherTargetSlot(persisted))
 		if err != nil {
 			return err
 		}
@@ -301,7 +308,7 @@ func (owner *WorldPresenceOwner) SettlePendingGather(ctx context.Context, reques
 	return nil
 }
 
-func gatherTargetRoom(declaration domainmeeting.TaskMeetingDeclaration, index int) string {
+func legacyGatherTargetRoom(declaration domainmeeting.TaskMeetingDeclaration, index int) string {
 	if index < 4 {
 		return declaration.Rooms.Living
 	}
@@ -309,13 +316,17 @@ func gatherTargetRoom(declaration domainmeeting.TaskMeetingDeclaration, index in
 }
 
 func gatherIntent(request domainmeeting.WorldObservationRequest, member worldGatherActor, phase domainmeeting.WorldGatherCommandPhase, started domainmeeting.WorldGatherCommandReceipt) (domainmeeting.WorldGatherCommandIntent, error) {
-	payload := worldread.HomeActionPayload{ActorID: member.worldID, RoomID: member.target}
+	return gatherIntentWithSlot(request, member, phase, started, "meeting-"+member.coreID)
+}
+
+func gatherIntentWithSlot(request domainmeeting.WorldObservationRequest, member worldGatherActor, phase domainmeeting.WorldGatherCommandPhase, started domainmeeting.WorldGatherCommandReceipt, slotID string) (domainmeeting.WorldGatherCommandIntent, error) {
+	payload := worldread.HomeActionPayload{ActorID: member.worldID, RoomID: member.target, SlotID: slotID}
 	encoded, _ := json.Marshal(payload)
 	intent := domainmeeting.WorldGatherCommandIntent{Attempt: member.attempt, Scope: request, ActorID: member.coreID, WorldActorID: member.worldID,
 		TargetRoomID: member.target, Phase: phase, ActivityID: started.ActivityID, Payload: encoded}
 	if phase == domainmeeting.WorldGatherPhaseFinish {
 		intent.RouteID, intent.SceneSHA256, intent.DueAt = started.RouteID, started.SceneSHA256, started.DueAt
-		start, err := gatherIntent(request, member, domainmeeting.WorldGatherPhaseStart, domainmeeting.WorldGatherCommandReceipt{})
+		start, err := gatherIntentWithSlot(request, member, domainmeeting.WorldGatherPhaseStart, domainmeeting.WorldGatherCommandReceipt{}, slotID)
 		if err != nil {
 			return domainmeeting.WorldGatherCommandIntent{}, err
 		}
@@ -328,6 +339,14 @@ func gatherIntent(request domainmeeting.WorldObservationRequest, member worldGat
 	}
 	intent.StableKey = stableKey
 	return intent, nil
+}
+
+func gatherTargetSlot(intent domainmeeting.WorldGatherCommandIntent) string {
+	var payload worldread.HomeActionPayload
+	if json.Unmarshal(intent.Payload, &payload) != nil {
+		return ""
+	}
+	return payload.SlotID
 }
 
 // Follow only retry attempts backed by a definitive capacity rejection. During
@@ -358,7 +377,7 @@ func reconcileGatherActor(ctx context.Context, owner *WorldPresenceOwner, client
 		if actor.ActivityKind == "move" {
 			return domainmeeting.ErrNotReady
 		}
-		if actor.RoomID == start.Scope.Rooms.Living || actor.RoomID == start.Scope.Rooms.Dining {
+		if actor.RoomID == start.TargetRoomID && (gatherTargetSlot(start) == "" || actor.SlotID == gatherTargetSlot(start)) {
 			return nil
 		}
 		if actor.ActivityKind != "" || !actor.Present {
@@ -377,7 +396,7 @@ func reconcileGatherActor(ctx context.Context, owner *WorldPresenceOwner, client
 		return domainmeeting.ErrNotReady
 	}
 	if startOutcome.RejectionReason != "" {
-		if actor.Present && actor.ActivityKind == "" && (actor.RoomID == start.Scope.Rooms.Living || actor.RoomID == start.Scope.Rooms.Dining) {
+		if actor.Present && actor.ActivityKind == "" && actor.RoomID == start.TargetRoomID && (gatherTargetSlot(start) == "" || actor.SlotID == gatherTargetSlot(start)) {
 			return nil
 		}
 		return domainmeeting.ErrNotReady
@@ -392,7 +411,7 @@ func reconcileGatherActor(ctx context.Context, owner *WorldPresenceOwner, client
 		return domainmeeting.ErrNotReady
 	}
 	started := startOutcome.Receipt
-	finish, err := gatherIntent(start.Scope, worldGatherActor{coreID: start.ActorID, worldID: start.WorldActorID, target: start.TargetRoomID, attempt: start.Attempt}, domainmeeting.WorldGatherPhaseFinish, started)
+	finish, err := gatherIntentWithSlot(start.Scope, worldGatherActor{coreID: start.ActorID, worldID: start.WorldActorID, target: start.TargetRoomID, attempt: start.Attempt}, domainmeeting.WorldGatherPhaseFinish, started, gatherTargetSlot(start))
 	if err != nil {
 		return err
 	}
@@ -413,11 +432,11 @@ func reconcileGatherActor(ctx context.Context, owner *WorldPresenceOwner, client
 		return verifyGatherArrivalSnapshot(ctx, client, start, started)
 	}
 	if actor.ActivityKind == "move" {
-		if actor.ActivityID != started.ActivityID || actor.TargetRoomID != started.TargetRoomID || actor.MoveRouteID != started.RouteID ||
+		if actor.ActivityID != started.ActivityID || actor.TargetRoomID != started.TargetRoomID || (gatherTargetSlot(start) != "" && actor.TargetSlotID != gatherTargetSlot(start)) || actor.MoveRouteID != started.RouteID ||
 			actor.HomeSceneSHA256 != started.SceneSHA256 || !actor.ActivityDueAt.Equal(started.DueAt) || actor.MovePhase != "in_transit" {
 			return domainmeeting.ErrNotReady
 		}
-	} else if actor.ActivityKind != "" || actor.RoomID != started.TargetRoomID || !finishFound {
+	} else if actor.ActivityKind != "" || actor.RoomID != started.TargetRoomID || (gatherTargetSlot(start) != "" && actor.SlotID != gatherTargetSlot(start)) || !finishFound {
 		return domainmeeting.ErrNotReady
 	}
 	now := ownerWorldNow(owner)
@@ -458,7 +477,7 @@ func dispatchGatherStart(ctx context.Context, owner *WorldPresenceOwner, client 
 	if err := authorizeTaskMeetingGatherEffect(ctx, owner, intent); err != nil {
 		return err
 	}
-	result, commandErr := client.Command(ctx, intent.StableKey, worldread.HomeActionMove, worldread.HomeActionPayload{ActorID: intent.WorldActorID, RoomID: intent.TargetRoomID})
+	result, commandErr := client.Command(ctx, intent.StableKey, worldread.HomeActionMove, worldread.HomeActionPayload{ActorID: intent.WorldActorID, RoomID: intent.TargetRoomID, SlotID: gatherTargetSlot(intent)})
 	_, err := recordGatherStart(ctx, owner, client, intent, result, commandErr)
 	return err
 }
@@ -488,7 +507,7 @@ func verifyGatherArrivalSnapshot(ctx context.Context, client TaskMeetingWorldGat
 		return err
 	}
 	arrived, ok := gatherActor(fresh, start.WorldActorID)
-	if !ok || !arrived.Present || arrived.RoomID != start.TargetRoomID || arrived.ActivityKind == "move" || arrived.ActivityID == started.ActivityID {
+	if !ok || !arrived.Present || arrived.RoomID != start.TargetRoomID || (gatherTargetSlot(start) != "" && arrived.SlotID != gatherTargetSlot(start)) || arrived.ActivityKind == "move" || arrived.ActivityID == started.ActivityID {
 		return domainmeeting.ErrNotReady
 	}
 	return nil
@@ -539,7 +558,7 @@ func verifyGatherReceipt(ctx context.Context, client TaskMeetingWorldGatherClien
 	if json.Unmarshal(selected.Payload, &fields) != nil {
 		return domainmeeting.WorldGatherCommandOutcome{}, errors.New("WORLD gather lifecycle payload is invalid")
 	}
-	var actorID, activityID, target, room, route, scene string
+	var actorID, activityID, target, room, route, scene, slot string
 	if json.Unmarshal(fields["actor_id"], &actorID) != nil || actorID != intent.WorldActorID || json.Unmarshal(fields["activity_id"], &activityID) != nil {
 		return domainmeeting.WorldGatherCommandOutcome{}, errors.New("WORLD gather lifecycle event does not match the exact actor and activity")
 	}
@@ -547,12 +566,13 @@ func verifyGatherReceipt(ctx context.Context, client TaskMeetingWorldGatherClien
 	_ = json.Unmarshal(fields["room_id"], &room)
 	_ = json.Unmarshal(fields["route_id"], &route)
 	_ = json.Unmarshal(fields["scene_sha256"], &scene)
+	_ = json.Unmarshal(fields["slot_id"], &slot)
 	var due time.Time
 	_ = json.Unmarshal(fields["due_at"], &due)
 	outcome := domainmeeting.WorldGatherCommandOutcome{StableKey: intent.StableKey, Phase: intent.Phase,
 		Receipt: domainmeeting.WorldGatherCommandReceipt{ReceiptID: receipt.ReceiptID, EventID: selected.EventID, EventSeq: selected.Seq,
 			ActivityID: activityID, RouteID: route, SceneSHA256: scene, TargetRoomID: target, DueAt: due.UTC()}}
-	if intent.Phase == domainmeeting.WorldGatherPhaseStart && (activityID == "" || target != intent.TargetRoomID || route == "" || scene == "" || due.IsZero() || selected.RecordedAt.IsZero()) {
+	if intent.Phase == domainmeeting.WorldGatherPhaseStart && (activityID == "" || target != intent.TargetRoomID || slot != gatherTargetSlot(intent) || route == "" || scene == "" || due.IsZero() || selected.RecordedAt.IsZero()) {
 		return domainmeeting.WorldGatherCommandOutcome{}, errors.New("WORLD move start event omitted verified lifecycle bindings")
 	}
 	if intent.Phase == domainmeeting.WorldGatherPhaseFinish {

@@ -169,7 +169,9 @@ func runtimeRoutineHouseViewProject(ctx context.Context, runtime *agentRoutineRu
 			ID: coreActorID, RoomID: actor.RoomID, Position: actor.Position,
 			CurrentActivity: &runtimeRoutineHouseCurrentActivityDTO{Kind: kind, Label: label, Phase: phase, Revision: revision},
 		}
-		if actor.ActivityID == "" && livingSeatRoom(actor.SlotID) == actor.RoomID {
+		if actor.ActivityID == "" && actor.RoomID == "living" && actor.SlotID == "meeting-"+coreActorID {
+			dto.SeatID = actor.SlotID
+		} else if actor.ActivityID == "" && livingSeatRoom(actor.SlotID) == actor.RoomID {
 			dto.SeatID = actor.SlotID
 			if target := desired[coreActorID]; target.slot == actor.SlotID {
 				dto.SeatAction = target.pose

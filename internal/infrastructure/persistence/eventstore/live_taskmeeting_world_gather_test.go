@@ -79,7 +79,7 @@ func newTaskMeetingWorldGatherFixture(t *testing.T) taskMeetingWorldGatherFixtur
 func (fixture taskMeetingWorldGatherFixture) startIntent(t *testing.T) domainmeeting.WorldGatherCommandIntent {
 	t.Helper()
 	worldActorID := fixture.scope.ActorBindings[0].WorldActorID
-	payload, err := json.Marshal(domainmeeting.WorldGatherCommandPayload{ActorID: worldActorID, RoomID: fixture.scope.Rooms.Living})
+	payload, err := json.Marshal(domainmeeting.WorldGatherCommandPayload{ActorID: worldActorID, RoomID: fixture.scope.Rooms.Living, SlotID: "meeting-" + fixture.scope.Audience[0]})
 	if err != nil {
 		t.Fatal(err)
 	}
