@@ -28,7 +28,7 @@ const (
 	analysisMaxRequestBytes       = 128 * 1024
 	analysisMaxResponseBytes      = 1 * 1024 * 1024
 	analysisHTTPTimeout           = 45 * time.Second
-	analysisEngineRevision        = "gateway_research_analysis.v1"
+	analysisEngineRevision        = "gateway_research_analysis.v2"
 	analysisMaxClaims             = 8
 	analysisMaxClaimTextRunes     = 600
 	analysisMaxParagraphIDs       = 3
@@ -46,6 +46,7 @@ type HTTPAnalysisPort struct {
 type analysisParagraph struct {
 	ID         string `json:"id"`
 	DocumentID string `json:"document_id"`
+	SourceURL  string `json:"source_url,omitempty"`
 	Text       string `json:"text"`
 }
 
@@ -371,9 +372,15 @@ func buildAnalysisParagraphs(ctx context.Context, collection contract.Collection
 		if len(segments) == 0 {
 			return nil, nil, fmt.Errorf("document %q contains no nonempty paragraph", document.ID)
 		}
+		var sourceURL string
+		if document.Complete {
+			// Keep fetched provenance separate from page text. A local document
+			// without an HTTP(S) source still contributes its hashed paragraphs.
+			sourceURL, _ = canonicalHTTPURL(document.FinalURL)
+		}
 		for _, segment := range segments {
 			id := fmt.Sprintf("p%06d", len(paragraphs)+1)
-			paragraphs = append(paragraphs, analysisParagraph{ID: id, DocumentID: document.ID, Text: segment.text})
+			paragraphs = append(paragraphs, analysisParagraph{ID: id, DocumentID: document.ID, SourceURL: sourceURL, Text: segment.text})
 			sources[id] = paragraphSource{documentID: document.ID, hash: document.ExtractedHash, start: segment.start, end: segment.end, page: segment.page}
 		}
 	}

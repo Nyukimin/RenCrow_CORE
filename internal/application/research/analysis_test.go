@@ -47,6 +47,10 @@ func TestHTTPAnalysisPortVerifiesBatchParagraphEvidence(t *testing.T) {
 	defer server.Close()
 	port := newTestAnalysisPort(t, server.URL, &http.Client{Timeout: time.Second})
 	request := testAnalysisRequest()
+	document := &request.Collection.Documents[0]
+	document.Complete = true
+	document.OriginalURL = "https://source.example/start"
+	document.FinalURL = "https://source.example/verified"
 	got, err := port.Analyze(context.Background(), request)
 	if err != nil {
 		t.Fatalf("Analyze() error=%v", err)
@@ -105,6 +109,12 @@ func TestHTTPAnalysisPortVerifiesBatchParagraphEvidence(t *testing.T) {
 		paragraphs, ok := input["paragraphs"].([]any)
 		if !ok || len(paragraphs) != 2 {
 			t.Errorf("call %d omitted complete paragraph batch: %#v", i+1, input)
+		}
+		for _, value := range paragraphs {
+			paragraph, _ := value.(map[string]any)
+			if paragraph["document_id"] != document.ID || paragraph["source_url"] != document.FinalURL {
+				t.Errorf("call %d did not bind paragraph to fetched source: %#v", i+1, paragraph)
+			}
 		}
 		if input["question"] != request.Objective || input["language"] != request.Language {
 			t.Errorf("call %d lost question/language context: %#v", i+1, input)
