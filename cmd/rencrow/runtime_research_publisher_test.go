@@ -127,3 +127,52 @@ func TestResearchPublisherDiscoveryRequiresExplicitPermissions(t *testing.T) {
 		}
 	}
 }
+
+func TestResearchFilmDiscoveryUsesOnlyCanonicalAuthorizedWorkPage(t *testing.T) {
+	ownerCfg, e, tasks := researchOwnerFixture(t)
+	cfg := publisherResearchConfig()
+	cfg.PrimaryHosts = append(cfg.PrimaryHosts, "eiga.com")
+	cfg.ProviderRetentionAllowedHosts[wg.MediaWikiPublisherLinksProvider] = append(cfg.ProviderRetentionAllowedHosts[wg.MediaWikiPublisherLinksProvider], "eiga.com")
+	policy := configuredResearchSourcePolicy(cfg)
+	web := e.Ports.Acquisition.(*coreresearch.Adapters).WithSourcePolicy(policy)
+	routes, caps, err := configureResearchSources(cfg, web, true, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const title = "架空映画"
+	const page = "https://eiga.com/movie/123456/"
+	routes.web = publisherTestWeb{acquisition: web, title: title + " : 作品情報 - 映画.com"}
+	routes.publisherLinks = publisherLinkFinderFunc(func(_ context.Context, gotTitle, prefix string) ([]string, error) {
+		if gotTitle != title || prefix != "eiga.com/movie/" {
+			t.Fatalf("unexpected MediaWiki request: %q %q", gotTitle, prefix)
+		}
+		return []string{"https://eiga.com/news/123456/", page + "critic/", page + "?other=1", fixturePublisherBookURL, page, page}, nil
+	})
+	e.Ports.Capabilities, e.Ports.Discovery, e.Ports.Acquisition = caps, routes, routes
+	e.Ports.DiscoveryEligible = routes.discoveryEligible
+	w := researchOwnerPost(ownerCfg, e, tasks, map[string]any{
+		"operation": "run", "operation_key": "film-fixture",
+		"request": c.Request{
+			SchemaVersion: c.RequestSchema, Mode: "collect", Query: "調査",
+			Objective: "映画『" + title + "』が日本で公開されたのは何年？ 映画.comの作品ページで確認して、出典URLも教えて。",
+			Limits:    c.Limits{SearchCalls: 2},
+		},
+	})
+	var response researchAdmissionResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &response); w.Code != 200 || err != nil || response.Result == nil {
+		t.Fatalf("HTTP %d result=%s err=%v", w.Code, w.Body.String(), err)
+	}
+	result := response.Result
+	if result.Status != "succeeded" || len(result.Candidates) != 1 || result.Candidates[0].URL != page || result.Counts.DocumentsFetched != 1 ||
+		len(result.SearchPath) != 2 || result.SearchPath[0].ProviderID != wg.GoogleBrowserSearchProvider ||
+		result.SearchPath[0].Browser == nil || result.SearchPath[0].Browser.HTTPStatus != 429 ||
+		result.SearchPath[1].ProviderID != wg.MediaWikiPublisherLinksProvider || result.SearchPath[1].State != "completed" {
+		t.Fatalf("film work page was not verified: %+v", result)
+	}
+	candidate := result.Candidates[0]
+	candidate.Title = title + "2"
+	got, err := routes.Acquire(context.Background(), candidate)
+	if err != nil || got.Code != "document_identity_mismatch" {
+		t.Fatalf("wrong film identity accepted: %+v %v", got, err)
+	}
+}

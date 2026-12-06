@@ -9,30 +9,53 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Nyukimin/RenCrow_CORE/internal/domain/routing"
 	modulewebgather "github.com/Nyukimin/RenCrow_CORE/modules/webgather"
 	c "github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/contract"
 	"github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/engine"
 )
 
-var quotedBookTitle = regexp.MustCompile(`「([^「」『』]+)」|『([^「」『』]+)』`)
+var quotedWorkTitle = regexp.MustCompile(`「([^「」『』]+)」|『([^「」『』]+)』`)
 
-func researchPublisherTitle(r c.Request) string {
+func researchPublisherWork(r c.Request) (title, prefix string) {
+	if routing.ExplicitEigaWorkPageVerification(r.Objective) || routing.ExplicitFilmReleaseYearRequest(r.Objective) {
+		return researchQuotedWorkTitle(r.Objective), modulewebgather.EigaMovieLinkPrefix
+	}
 	for _, text := range []string{r.Objective, r.Query} {
 		if !strings.Contains(strings.ToLower(text), "isbn") &&
 			!(strings.Contains(text, "出版社") && (strings.Contains(text, "文庫") || strings.Contains(text, "書籍") || strings.Contains(text, "版元"))) {
 			continue
 		}
-		matches := quotedBookTitle.FindAllStringSubmatch(text, 2)
-		if len(matches) != 1 {
-			continue
-		}
-		title := strings.TrimSpace(matches[0][1] + matches[0][2])
-		if title != "" && len([]rune(title)) <= 128 && !strings.ContainsAny(title, "\x22\x5c") &&
-			strings.IndexFunc(title, unicode.IsControl) < 0 {
-			return title
+		if title := researchQuotedWorkTitle(text); title != "" {
+			return title, modulewebgather.ShinchoshaBookLinkPrefix
 		}
 	}
-	return ""
+	return "", ""
+}
+
+func researchQuotedWorkTitle(text string) string {
+	matches := quotedWorkTitle.FindAllStringSubmatch(text, 2)
+	if len(matches) != 1 {
+		return ""
+	}
+	title := strings.TrimSpace(matches[0][1] + matches[0][2])
+	if title == "" || len([]rune(title)) > 128 || strings.ContainsAny(title, "\x22\x5c") ||
+		strings.IndexFunc(title, unicode.IsControl) >= 0 {
+		return ""
+	}
+	return title
+}
+
+func researchPublisherTitleMatches(candidate c.Candidate, publishedTitle string) bool {
+	if candidate.Title == "" {
+		return false
+	}
+	publishedTitle = strings.TrimSpace(publishedTitle)
+	if modulewebgather.IsEigaMovieURL(candidate.URL) {
+		title, _, found := strings.Cut(publishedTitle, " : ")
+		return found && title == candidate.Title && strings.HasSuffix(publishedTitle, " - 映画.com")
+	}
+	return strings.HasPrefix(publishedTitle, "『"+candidate.Title+"』")
 }
 
 type researchPublisherLinkFinder interface {
@@ -40,16 +63,19 @@ type researchPublisherLinkFinder interface {
 }
 
 func (s *researchSources) discoveryEligible(input engine.DiscoveryRequest) bool {
-	return input.Provider.ProviderID != modulewebgather.MediaWikiPublisherLinksProvider ||
-		s.publisherLinks != nil && researchPublisherTitle(input.Request) != ""
+	if input.Provider.ProviderID != modulewebgather.MediaWikiPublisherLinksProvider {
+		return true
+	}
+	title, prefix := researchPublisherWork(input.Request)
+	return s.publisherLinks != nil && title != "" && s.publisherPrefixes[prefix]
 }
 
-func (s *researchSources) discoverPublisherBooks(ctx context.Context, input engine.DiscoveryRequest) (engine.DiscoveryResult, error) {
-	title := researchPublisherTitle(input.Request)
-	if s.publisherLinks == nil || s.policy == nil || title == "" {
+func (s *researchSources) discoverPublisherWorks(ctx context.Context, input engine.DiscoveryRequest) (engine.DiscoveryResult, error) {
+	if s.policy == nil || !s.discoveryEligible(input) {
 		return engine.DiscoveryResult{Code: "unavailable"}, nil
 	}
-	links, err := s.publisherLinks.ExternalLinksByTitle(ctx, title, modulewebgather.ShinchoshaBookLinkPrefix)
+	title, prefix := researchPublisherWork(input.Request)
+	links, err := s.publisherLinks.ExternalLinksByTitle(ctx, title, prefix)
 	if err != nil {
 		return engine.DiscoveryResult{Code: "search_failed"}, err
 	}
@@ -60,7 +86,7 @@ func (s *researchSources) discoverPublisherBooks(ctx context.Context, input engi
 	result := engine.DiscoveryResult{Candidates: make([]c.Candidate, 0)}
 	seen := map[string]bool{}
 	for _, link := range links {
-		if !modulewebgather.IsShinchoshaBookURL(link) || seen[link] {
+		if !strings.HasPrefix(link, "https://"+prefix) || !modulewebgather.IsPublisherWorkURL(link) || seen[link] {
 			continue
 		}
 		candidate := c.Candidate{

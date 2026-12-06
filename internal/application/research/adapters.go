@@ -632,7 +632,7 @@ func validResearchDocumentIdentity(doc c.Document) bool {
 		case "direct", "google_browser_manual", modulewebgather.GoogleBrowserSearchProvider, "bing_rss", "bing_news_rss", "rss_atom", "sitemap", "searxng", "yacy", "local_cache":
 			return doc.Revision == ""
 		case modulewebgather.MediaWikiPublisherLinksProvider:
-			return doc.Revision == "" && modulewebgather.IsShinchoshaBookURL(doc.SourceRef) &&
+			return doc.Revision == "" && modulewebgather.IsPublisherWorkURL(doc.SourceRef) &&
 				doc.SourceRef == doc.OriginalURL && doc.SourceRef == doc.FinalURL
 		}
 	case doc.SourceKind == "mediawiki" && doc.ProviderID == "mediawiki" && doc.ContentScope == "revision_text":

@@ -11,3 +11,17 @@ var shinchoshaBookURL = regexp.MustCompile(`^` + regexp.QuoteMeta("https://"+Shi
 func IsShinchoshaBookURL(raw string) bool {
 	return shinchoshaBookURL.MatchString(raw)
 }
+
+const EigaMovieLinkPrefix = "eiga.com/movie/"
+
+var eigaMovieURL = regexp.MustCompile(`^` + regexp.QuoteMeta("https://"+EigaMovieLinkPrefix) + `[0-9]+/$`)
+
+// IsEigaMovieURL accepts only canonical film work pages.
+func IsEigaMovieURL(raw string) bool {
+	return eigaMovieURL.MatchString(raw)
+}
+
+// IsPublisherWorkURL limits the MediaWiki-linked source to supported work pages.
+func IsPublisherWorkURL(raw string) bool {
+	return IsShinchoshaBookURL(raw) || IsEigaMovieURL(raw)
+}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/config"
 	coreresearch "github.com/Nyukimin/RenCrow_CORE/internal/application/research"
+	"github.com/Nyukimin/RenCrow_CORE/internal/domain/routing"
 	browseractorinfra "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/browseractor"
 	webgatherinfra "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/webgather"
 	modulewebgather "github.com/Nyukimin/RenCrow_CORE/modules/webgather"
@@ -38,7 +39,7 @@ func configuredResearchSourcePolicy(cfg config.ResearchConfig) coreresearch.Sour
 	return func(_ context.Context, candidate c.Candidate) (bool, bool) {
 		if candidate.ProviderID == modulewebgather.MediaWikiPublisherLinksProvider {
 			authorized := slices.Contains(cfg.PermittedProviders, candidate.ProviderID) &&
-				modulewebgather.IsShinchoshaBookURL(candidate.URL) &&
+				modulewebgather.IsPublisherWorkURL(candidate.URL) &&
 				allowed(cfg.ProviderRetentionAllowedHosts[candidate.ProviderID], candidate.URL) &&
 				allowed(cfg.PrimaryHosts, candidate.URL)
 			return authorized, authorized
@@ -51,25 +52,37 @@ func configuredResearchSourcePolicy(cfg config.ResearchConfig) coreresearch.Sour
 // This composition adapter selects only administrator-enabled implementations;
 // Tool metadata and provider eligibility remain owned by CORE and the Engine.
 type researchSources struct {
-	web            researchSourcePort
-	sources        map[string]researchSourcePort
-	policy         coreresearch.SourcePolicy
-	publisherLinks researchPublisherLinkFinder
+	web               researchSourcePort
+	sources           map[string]researchSourcePort
+	policy            coreresearch.SourcePolicy
+	publisherLinks    researchPublisherLinkFinder
+	publisherPrefixes map[string]bool
 }
 
 func (s *researchSources) Discover(ctx context.Context, req engine.DiscoveryRequest) (engine.DiscoveryResult, error) {
 	if req.Provider.ProviderID == modulewebgather.MediaWikiPublisherLinksProvider {
-		return s.discoverPublisherBooks(ctx, req)
+		return s.discoverPublisherWorks(ctx, req)
 	}
-	if source, ok := s.sources[req.Provider.ProviderID]; ok {
-		return source.Discover(ctx, req)
+	source, ok := s.sources[req.Provider.ProviderID]
+	if !ok {
+		source = s.web
 	}
-	return s.web.Discover(ctx, req)
+	result, err := source.Discover(ctx, req)
+	if routing.ExplicitEigaWorkPageVerification(req.Request.Objective) {
+		result.Candidates = slices.DeleteFunc(result.Candidates, func(candidate c.Candidate) bool {
+			if !modulewebgather.IsEigaMovieURL(candidate.URL) || s.policy == nil {
+				return true
+			}
+			retained, primary := s.policy(ctx, candidate)
+			return !retained || !primary
+		})
+	}
+	return result, err
 }
 
 func (s *researchSources) Acquire(ctx context.Context, candidate c.Candidate) (engine.AcquireResult, error) {
-	publisherBook := candidate.ProviderID == modulewebgather.MediaWikiPublisherLinksProvider
-	if publisherBook && (s.publisherLinks == nil || !modulewebgather.IsShinchoshaBookURL(candidate.URL)) {
+	publisherWork := candidate.ProviderID == modulewebgather.MediaWikiPublisherLinksProvider
+	if publisherWork && (s.publisherLinks == nil || !modulewebgather.IsPublisherWorkURL(candidate.URL)) {
 		return engine.AcquireResult{Code: "blocked_by_policy"}, nil
 	}
 	source, configured := s.sources[candidate.ProviderID]
@@ -84,19 +97,18 @@ func (s *researchSources) Acquire(ctx context.Context, candidate c.Candidate) (e
 		return engine.AcquireResult{Code: "unavailable"}, fmt.Errorf("Research acquisition or retention policy is unavailable")
 	}
 	retained, primary := s.policy(ctx, candidate)
-	if !retained || (publisherBook && !primary) {
+	if !retained || (publisherWork && !primary) {
 		return engine.AcquireResult{Code: "blocked_by_policy"}, nil
 	}
 	result, err := source.Acquire(ctx, candidate)
 	if err != nil || result.Code != "" {
 		return result, err
 	}
-	if publisherBook && (candidate.Title == "" ||
-		!strings.HasPrefix(strings.TrimSpace(result.Document.Title), "『"+candidate.Title+"』")) {
+	if publisherWork && !researchPublisherTitleMatches(candidate, result.Document.Title) {
 		return engine.AcquireResult{Code: "document_identity_mismatch"}, nil
 	}
 	for _, raw := range []string{result.Document.OriginalURL, result.Document.FinalURL} {
-		if publisherBook && raw != candidate.URL {
+		if publisherWork && raw != candidate.URL {
 			return engine.AcquireResult{Code: "blocked_by_policy"}, nil
 		}
 		checked := candidate
@@ -151,11 +163,15 @@ func configureResearchSources(cfg config.ResearchConfig, web *coreresearch.Adapt
 		case modulewebgather.GoogleBrowserSearchProvider:
 			fetchText = directFetchReady
 		case modulewebgather.MediaWikiPublisherLinksProvider:
-			host, _, _ := strings.Cut(modulewebgather.ShinchoshaBookLinkPrefix, "/")
-			if !slices.Contains(cfg.PermittedProviders, provider.MediaWikiID) ||
-				!slices.Contains(cfg.ProviderRetentionAllowedHosts[id], host) ||
-				!slices.Contains(cfg.PrimaryHosts, host) {
-				return nil, nil, fmt.Errorf("Research provider %q requires MediaWiki and explicit retention and primary host approval for %s", id, host)
+			routes.publisherPrefixes = make(map[string]bool)
+			for _, prefix := range []string{modulewebgather.ShinchoshaBookLinkPrefix, modulewebgather.EigaMovieLinkPrefix} {
+				host, _, _ := strings.Cut(prefix, "/")
+				if slices.Contains(cfg.ProviderRetentionAllowedHosts[id], host) && slices.Contains(cfg.PrimaryHosts, host) {
+					routes.publisherPrefixes[prefix] = true
+				}
+			}
+			if !slices.Contains(cfg.PermittedProviders, provider.MediaWikiID) || len(routes.publisherPrefixes) == 0 {
+				return nil, nil, fmt.Errorf("Research provider %q requires MediaWiki and explicit retention and primary host approval for a supported work source", id)
 			}
 			source, err := provider.NewMediaWiki(cfg.MediaWikiSite, provider.Policy{}, nil)
 			if err != nil {

@@ -117,8 +117,10 @@ research:
   #   google_browser: ["example.org"]  # 検索で見つけた本文の取得・保存を許可するホスト
   # mediawiki_publisher_links を使う場合は permitted_providers に mediawiki と
   # mediawiki_publisher_links を指定し、後者の provider_retention_allowed_hosts と
-  # primary_hosts に www.shinchosha.co.jp を指定する。書誌依頼の引用書名を
-  # MediaWikiで探し、新潮社の書籍ページ本文を取得する。
+  # primary_hosts の両方に、使う出典のホストを指定する。
+  # www.shinchosha.co.jp は書誌依頼の新潮社の書籍ページを許可する。
+  # eiga.com は映画.comの作品ページを指定した確認依頼で、引用された
+  # 作品名のページをMediaWikiで探し、映画.comの本文を取得する。
   semantic_index:
     enabled: false
     service_ref: "research_embedding_local"
