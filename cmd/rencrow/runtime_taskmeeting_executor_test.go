@@ -853,7 +853,7 @@ func (w runtimeTaskMeetingFakeWorld) ReadScope() worldread.ReadScope {
 func (w runtimeTaskMeetingFakeWorld) Snapshot(context.Context) (worldread.Snapshot, error) {
 	actors := make([]worldread.Actor, 0, len(w.declaration.WorldActorBindings))
 	for _, binding := range w.declaration.WorldActorBindings {
-		actors = append(actors, worldread.Actor{ActorID: binding.WorldActorID, Present: true, RoomID: w.declaration.Rooms.Living})
+		actors = append(actors, worldread.Actor{ActorID: binding.WorldActorID, Present: true, RoomID: w.declaration.Rooms.Living, SlotID: "meeting-" + binding.CoreActorID})
 	}
 	state := sha256.Sum256([]byte("stable local test snapshot"))
 	return worldread.Snapshot{SchemaVersion: 1, WorldID: w.declaration.WorldID, TimelineID: w.declaration.TimelineID, TimelineEpoch: w.declaration.TimelineEpoch, StateSeq: 1, StateHash: hex.EncodeToString(state[:]), Actors: actors}, nil
