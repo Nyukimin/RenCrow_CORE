@@ -632,6 +632,12 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode, recoverKu
 		if err != nil || view.LatestOccurrence == nil || view.LatestOccurrence.Topic != topic || view.LatestOccurrence.Proposer != wantProposer || view.LatestOccurrence.FacilitatorID != resolved.meetingCoordinatorActorID() || bookMode && len(view.LatestOccurrence.ParticipantIDs) != 4 {
 			t.Fatalf("reopened meeting view lost topic, proposer, or facilitator: latest=%+v err=%v", view.LatestOccurrence, err)
 		}
+		if bookMode && view.LatestOccurrence.BookTitle != topic {
+			t.Fatalf("reopened book meeting view book_title=%q want %q", view.LatestOccurrence.BookTitle, topic)
+		}
+		if !bookMode && view.LatestOccurrence.BookTitle != "" {
+			t.Fatalf("ordinary meeting exposed book_title=%q", view.LatestOccurrence.BookTitle)
+		}
 		return
 	}
 	// A scheduler delivery after the bounded meeting window still produces a
