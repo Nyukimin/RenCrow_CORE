@@ -156,6 +156,43 @@ func (c *Coordinator) OpenDue(ctx context.Context, input ScheduledInput) (OpenRe
 	return OpenResult{Meeting: stored.Meeting, PayloadHash: stored.PayloadHash, Created: stored.Created, Ready: len(unavailable) == 0, Unbound: unbound, Unavailable: unavailable}, nil
 }
 
+// RetryUnknownReportGeneration performs one explicit owner-authorized retry
+// for the current report after its exact TaskManager request ended in a
+// terminal unknown receipt. The persisted occurrence is never created here;
+// the request identity transition is saved with the occurrence CAS.
+func (c *Coordinator) RetryUnknownReportGeneration(ctx context.Context, input ScheduledInput, actorID, expectedRequestID, newRequestID string, receipt domaintask.TaskMeetingGenerationUnknownReference) (OpenResult, error) {
+	if c == nil || c.config == nil || c.authority == nil || c.store == nil {
+		return OpenResult{}, ErrUnavailable
+	}
+	key, err := OccurrenceKeyFromScheduled(input.Schedule, input.Occurrence)
+	if err != nil {
+		return OpenResult{}, err
+	}
+	config, err := c.config.MeetingConfig(ctx, key.ScheduleID, input.Occurrence.ScheduledAt)
+	if err != nil {
+		return OpenResult{}, err
+	}
+	access, err := c.authority.AuthorizeOccurrence(ctx, key, config)
+	if err != nil {
+		return OpenResult{}, err
+	}
+	if _, found, err := c.store.FindMeetingOccurrence(ctx, access, key); err != nil {
+		return OpenResult{}, err
+	} else if !found {
+		return OpenResult{}, fmt.Errorf("%w: explicit report retry requires an existing occurrence", ErrUnavailable)
+	}
+	opened, err := c.OpenDue(ctx, input)
+	if err != nil {
+		return opened, err
+	}
+	if opened.Created {
+		return opened, fmt.Errorf("%w: explicit report retry requires an existing occurrence", ErrUnavailable)
+	}
+	return c.commit(ctx, input, opened, func(meeting domainmeeting.Meeting) (domainmeeting.Meeting, error) {
+		return meeting.RetryUnknownCurrentReportGeneration(meeting.Guard(), actorID, expectedRequestID, newRequestID, receipt)
+	})
+}
+
 // Recover is an explicit owner action. It rechecks current authority, reads the
 // exact stored aggregate, obtains fresh owner-issued recovery evidence, then
 // performs the domain Resume transition under payload and progression CAS.

@@ -26,6 +26,7 @@ type AuthorityPort interface {
 }
 
 type OccurrenceStore interface {
+	FindMeetingOccurrence(context.Context, domainmeeting.StoreAccess, domainmeeting.OccurrenceKey) (domainmeeting.Meeting, bool, error)
 	LoadOrCreateMeetingOccurrence(context.Context, domainmeeting.StoreAccess, domainmeeting.OccurrenceKey, domainmeeting.Meeting) (domainmeeting.OccurrenceRecord, error)
 	SaveMeetingOccurrence(context.Context, domainmeeting.StoreAccess, domainmeeting.OccurrenceKey, domainmeeting.Guard, string, domainmeeting.Meeting) (domainmeeting.OccurrenceRecord, error)
 }
