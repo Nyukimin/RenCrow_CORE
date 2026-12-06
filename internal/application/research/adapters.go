@@ -227,7 +227,7 @@ func (a *Adapters) Acquire(ctx context.Context, candidate c.Candidate) (result e
 		Policy: modulewebgather.DefaultFetchPolicy(), Refresh: engine.FreshAcquisition(ctx),
 	}
 	switch candidate.ProviderID {
-	case modulewebgather.MediaWikiPublisherLinksProvider:
+	case modulewebgather.MediaWikiPublisherLinksProvider, modulewebgather.RegisteredPrimaryProvider:
 		request.Policy.MaxRedirects = 0
 	case modulewebgather.MovieCreditCatalogProvider:
 		request.Policy.MaxRedirects = 0
@@ -296,6 +296,13 @@ func (a *Adapters) Acquire(ctx context.Context, candidate c.Candidate) (result e
 		Text: text, Complete: complete,
 		RetentionAllowed: retentionAllowed, Primary: primary,
 		IndependentSource: independentSource(finalURL), Warnings: append([]string(nil), resp.SecurityWarnings...),
+	}
+	if candidate.ProviderID == modulewebgather.RegisteredPrimaryProvider {
+		if raw, ok := resp.Diagnostics["published_at_text"].(string); ok {
+			if date := modulewebgather.ParsePublishedAt(raw); !date.IsZero() {
+				doc.PublishedAt = &date
+			}
+		}
 	}
 	if strings.EqualFold(resp.ContentType, "application/pdf") {
 		if resp.PDF == nil || !isSHA256(resp.PDF.OriginalHash) || len(resp.PDF.Pages) == 0 {
@@ -636,6 +643,8 @@ func validResearchDocumentIdentity(doc c.Document) bool {
 		switch doc.ProviderID {
 		case "direct", "google_browser_manual", modulewebgather.GoogleBrowserSearchProvider, "bing_rss", "bing_news_rss", "rss_atom", "sitemap", "searxng", "yacy", "local_cache":
 			return doc.Revision == ""
+		case modulewebgather.RegisteredPrimaryProvider:
+			return doc.Revision == "" && doc.OriginalURL == doc.FinalURL
 		case modulewebgather.MovieCreditCatalogProvider:
 			return doc.Revision == "" && doc.SourceRef == doc.OriginalURL && doc.SourceRef == doc.FinalURL
 		case modulewebgather.MediaWikiPublisherLinksProvider:
@@ -681,7 +690,7 @@ func policyBoundResearchSource(kind, providerID string) bool {
 	case "mediawiki", "pypi", "github", "huggingface", "arxiv":
 		return true
 	default:
-		return kind == "web" && providerID == "mediawiki"
+		return kind == "web" && (providerID == "mediawiki" || providerID == modulewebgather.RegisteredPrimaryProvider)
 	}
 }
 

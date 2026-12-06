@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/actionmanager"
 	domainaction "github.com/Nyukimin/RenCrow_CORE/internal/domain/action"
@@ -234,4 +235,16 @@ func mustJSON(t *testing.T, value any) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+func TestNormalizeResearchRequestBindsExplicitPublicationDay(t *testing.T) {
+	const question = "2026年11月24日に公式ブログで公開された「対象記事」の本文にある要件は何？ 出典も教えて。"
+	request, err := NormalizeResearchRequest(question, "対象記事 要件")
+	want := time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)
+	if err != nil || request.TimeWindow == nil || request.TimeWindow.Since != want || request.TimeWindow.Until != want.AddDate(0, 0, 1) || !request.Outputs.Evidence.RequirePrimary {
+		t.Fatalf("missing primary-source publication day: %+v, %v", request, err)
+	}
+	if _, err := NormalizeResearchRequest("2026年2月30日に公開された記事について調べて。出典も教えて。", "記事"); err == nil {
+		t.Fatal("invalid calendar date accepted")
+	}
 }

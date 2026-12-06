@@ -57,6 +57,10 @@ func configuredResearchSourcePolicy(cfg config.ResearchConfig) coreresearch.Sour
 			return false, false
 		}
 		retained := allowed(cfg.RetentionAllowedHosts, candidate.URL) || allowed(cfg.ProviderRetentionAllowedHosts[candidate.ProviderID], candidate.URL)
+		if candidate.ProviderID == modulewebgather.RegisteredPrimaryProvider {
+			authorized := slices.Contains(cfg.PermittedProviders, candidate.ProviderID) && retained && allowed(cfg.PrimaryHosts, candidate.URL)
+			return authorized, authorized
+		}
 		return retained, allowed(cfg.PrimaryHosts, candidate.URL)
 	}
 }
@@ -70,11 +74,15 @@ type researchSources struct {
 	publisherLinks      researchPublisherLinkFinder
 	publisherPrefixes   map[string]bool
 	movieCreditCatalogs map[string]string
+	registeredPrimary   *registeredPrimaryDiscovery
 }
 
 func (s *researchSources) discoveryEligible(input engine.DiscoveryRequest) bool {
+	if input.Provider.ProviderID == modulewebgather.RegisteredPrimaryProvider {
+		return s.registeredPrimary != nil && s.registeredPrimary.eligible(input.Request)
+	}
 	if input.Provider.ProviderID == provider.MediaWikiID && slices.Equal(input.Request.SourceKinds, []string{"web"}) && input.Request.Provider == "" {
-		return !input.Request.Outputs.Evidence.RequirePrimary && routing.AllowsSecondaryResearchSource(input.Request.Objective)
+		return input.Request.TimeWindow == nil && !input.Request.Outputs.Evidence.RequirePrimary && routing.AllowsSecondaryResearchSource(input.Request.Objective)
 	}
 	if input.Provider.ProviderID == modulewebgather.MovieCreditCatalogProvider {
 		return s.web != nil && movieCreditSource(s.movieCreditCatalogs, input.Request.Objective) != ""
@@ -93,6 +101,9 @@ func (s *researchSources) Discover(ctx context.Context, req engine.DiscoveryRequ
 	if req.Provider.ProviderID == modulewebgather.MovieCreditCatalogProvider {
 		return s.discoverMovieCredits(ctx, req)
 	}
+	if req.Provider.ProviderID == modulewebgather.RegisteredPrimaryProvider {
+		return s.registeredPrimary.discover(ctx, req.Request)
+	}
 	source, ok := s.sources[req.Provider.ProviderID]
 	if !ok {
 		source = s.web
@@ -103,6 +114,22 @@ func (s *researchSources) Discover(ctx context.Context, req engine.DiscoveryRequ
 		req.Request.Limits.Candidates = min(3, req.Request.Limits.Candidates)
 	}
 	result, err := source.Discover(ctx, req)
+	if req.Provider.ProviderID == modulewebgather.GoogleBrowserSearchProvider && s.registeredPrimary != nil {
+		if target := rfcEditorDocument(req.Request.Objective); target != "" {
+			result.Candidates = slices.DeleteFunc(result.Candidates, func(candidate c.Candidate) bool {
+				return candidate.URL != target
+			})
+		} else if len(result.Candidates) > 0 && routing.ExplicitNamedPublisherFeed(req.Request.Objective) {
+			feeds, feedErr := s.registeredPrimary.matchingFeeds(ctx, req.Request.Objective)
+			if feedErr != nil {
+				return engine.DiscoveryResult{Code: "registry_unavailable", Browser: result.Browser}, feedErr
+			}
+			result.Candidates = slices.DeleteFunc(result.Candidates, func(candidate c.Candidate) bool {
+				target := primaryRegisteredURL(candidate.URL)
+				return target == nil || !slices.ContainsFunc(feeds, func(feed *url.URL) bool { return feed.Host == target.Host })
+			})
+		}
+	}
 	if wikiWeb {
 		if title := researchQuotedWorkTitle(req.Request.Objective); title != "" {
 			result.Candidates = slices.DeleteFunc(result.Candidates, func(candidate c.Candidate) bool {
@@ -168,8 +195,17 @@ func (s *researchSources) Acquire(ctx context.Context, candidate c.Candidate) (e
 		return engine.AcquireResult{Code: "unavailable"}, fmt.Errorf("Research acquisition or retention policy is unavailable")
 	}
 	retained, primary := s.policy(ctx, candidate)
-	if !retained || (publisherWork && !primary) {
+	if !retained || ((publisherWork || candidate.ProviderID == modulewebgather.RegisteredPrimaryProvider) && !primary) {
 		return engine.AcquireResult{Code: "blocked_by_policy"}, nil
+	}
+	if candidate.ProviderID == modulewebgather.RegisteredPrimaryProvider {
+		authorized, err := s.registeredPrimary.authorizedCandidate(ctx, candidate)
+		if err != nil {
+			return engine.AcquireResult{Code: "registry_unavailable"}, err
+		}
+		if !authorized {
+			return engine.AcquireResult{Code: "blocked_by_policy"}, nil
+		}
 	}
 	wikiWeb := candidate.ProviderID == provider.MediaWikiID && candidate.SourceKind == "web"
 	sourceCandidate := candidate
@@ -185,6 +221,13 @@ func (s *researchSources) Acquire(ctx context.Context, candidate c.Candidate) (e
 		// The report cites FinalURL. Give it the very revision whose body
 		// was verified by the provider, while preserving the article URL.
 		result.Document.FinalURL = result.Document.SourceRef
+	}
+	if candidate.ProviderID == modulewebgather.RegisteredPrimaryProvider && candidate.QueryRef != candidate.URL {
+		feedTitle := strings.Join(primaryResearchWords(candidate.Title), "")
+		pageTitle := strings.Join(primaryResearchWords(result.Document.Title), "")
+		if feedTitle == "" || !strings.Contains(pageTitle, feedTitle) {
+			return engine.AcquireResult{Code: "document_identity_mismatch"}, nil
+		}
 	}
 	if candidate.ProviderID == modulewebgather.MovieCreditCatalogProvider && !movieCreditDocumentMatches(candidate, result.Document) {
 		return engine.AcquireResult{Code: "document_identity_mismatch"}, nil
@@ -220,7 +263,7 @@ func configureResearchSources(cfg config.ResearchConfig, web *coreresearch.Adapt
 	seen := map[string]bool{}
 	for id := range cfg.ProviderRetentionAllowedHosts {
 		switch id {
-		case "direct", "google_browser_manual", modulewebgather.GoogleBrowserSearchProvider, modulewebgather.MediaWikiPublisherLinksProvider, modulewebgather.MovieCreditCatalogProvider, "bing_rss", "bing_news_rss", "rss_atom", "sitemap", "searxng", "yacy", "local_cache", provider.MediaWikiID, provider.PyPIID, provider.GitHubID, provider.HuggingFaceID, provider.ArxivID:
+		case "direct", "google_browser_manual", modulewebgather.GoogleBrowserSearchProvider, modulewebgather.MediaWikiPublisherLinksProvider, modulewebgather.MovieCreditCatalogProvider, modulewebgather.RegisteredPrimaryProvider, "bing_rss", "bing_news_rss", "rss_atom", "sitemap", "searxng", "yacy", "local_cache", provider.MediaWikiID, provider.PyPIID, provider.GitHubID, provider.HuggingFaceID, provider.ArxivID:
 		default:
 			return nil, nil, fmt.Errorf("Research retention host policy has an unknown provider %q", id)
 		}
@@ -247,6 +290,15 @@ func configureResearchSources(cfg config.ResearchConfig, web *coreresearch.Adapt
 		switch id {
 		case modulewebgather.GoogleBrowserSearchProvider:
 			fetchText = directFetchReady
+		case modulewebgather.RegisteredPrimaryProvider:
+			fetchText = directFetchReady
+			ids := make(map[string]bool)
+			for _, id := range cfg.RegisteredPrimaryFeeds {
+				if id == "" || strings.TrimSpace(id) != id || ids[id] {
+					return nil, nil, fmt.Errorf("Research %q requires canonical unique feed IDs", modulewebgather.RegisteredPrimaryProvider)
+				}
+				ids[id] = true
+			}
 		case modulewebgather.MediaWikiPublisherLinksProvider:
 			routes.publisherPrefixes = make(map[string]bool)
 			for _, prefix := range []string{modulewebgather.ShinchoshaBookLinkPrefix, modulewebgather.EigaMovieLinkPrefix} {

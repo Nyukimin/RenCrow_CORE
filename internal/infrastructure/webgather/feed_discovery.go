@@ -20,6 +20,13 @@ func NewFeedDiscoveryProvider() *FeedDiscoveryProvider {
 	return &FeedDiscoveryProvider{}
 }
 
+func NewPublicFeedDiscoveryProvider() *FeedDiscoveryProvider {
+	return &FeedDiscoveryProvider{client: &http.Client{
+		Transport: publicHTTPTransport(), Timeout: 8 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
+}
+
 func (p *FeedDiscoveryProvider) Search(ctx context.Context, req modulewebgather.SearchRequest) (modulewebgather.SearchResponse, error) {
 	feedURL, err := modulewebgather.NormalizeURL(req.Query, false)
 	if err != nil {
@@ -65,16 +72,18 @@ type rssDocument struct {
 			Title       string `xml:"title"`
 			Link        string `xml:"link"`
 			Description string `xml:"description"`
+			PublishedAt string `xml:"pubDate"`
 		} `xml:"item"`
 	} `xml:"channel"`
 }
 
 type atomDocument struct {
 	Entries []struct {
-		Title   string `xml:"title"`
-		Summary string `xml:"summary"`
-		Content string `xml:"content"`
-		Links   []struct {
+		Title       string `xml:"title"`
+		Summary     string `xml:"summary"`
+		Content     string `xml:"content"`
+		PublishedAt string `xml:"published"`
+		Links       []struct {
 			Href string `xml:"href,attr"`
 			Rel  string `xml:"rel,attr"`
 		} `xml:"link"`
@@ -102,6 +111,7 @@ func parseFeedDiscoveryResults(body []byte, limit int) []modulewebgather.SearchR
 				URL:          strings.TrimSpace(item.Link),
 				Title:        strings.TrimSpace(item.Title),
 				Snippet:      compactSnippet(item.Description),
+				PublishedAt:  feedPublicationTime(item.PublishedAt),
 				Rank:         len(out) + 1,
 				SourceEngine: "rss_atom",
 			})
@@ -121,6 +131,7 @@ func parseFeedDiscoveryResults(body []byte, limit int) []modulewebgather.SearchR
 				URL:          strings.TrimSpace(link),
 				Title:        strings.TrimSpace(entry.Title),
 				Snippet:      compactSnippet(firstNonEmptyString(entry.Summary, entry.Content)),
+				PublishedAt:  feedPublicationTime(entry.PublishedAt),
 				Rank:         len(out) + 1,
 				SourceEngine: "rss_atom",
 			})
@@ -147,6 +158,14 @@ func parseFeedDiscoveryResults(body []byte, limit int) []modulewebgather.SearchR
 		}
 	}
 	return out
+}
+
+func feedPublicationTime(value string) string {
+	published := modulewebgather.ParsePublishedAt(value)
+	if published.IsZero() {
+		return ""
+	}
+	return published.Format(time.RFC3339)
 }
 
 func atomEntryLink(links []struct {

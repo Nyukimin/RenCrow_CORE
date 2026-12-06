@@ -15,6 +15,7 @@ type ResearchConfig struct {
 	Repositories                  []ResearchRepositoryConfig       `yaml:"repositories"`
 	MediaWikiSite                 string                           `yaml:"mediawiki_site"`
 	MovieCreditCatalogs           map[string]string                `yaml:"movie_credit_catalogs"`
+	RegisteredPrimaryFeeds        []string                         `yaml:"registered_primary_feeds"`
 	PyPIAllowedLicenses           []string                         `yaml:"pypi_allowed_licenses"`
 	ProviderAllowedLicenses       map[string][]string              `yaml:"provider_allowed_licenses"`
 	BoardDestinations             []ResearchBoardDestinationConfig `yaml:"board_destinations"`

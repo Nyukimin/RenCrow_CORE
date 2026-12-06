@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	modulewebgather "github.com/Nyukimin/RenCrow_CORE/modules/webgather"
@@ -51,6 +52,7 @@ func extractHTML(artifact modulewebgather.FetchArtifact, requestedExtractor stri
 		return modulewebgather.ExtractedDocument{}, modulewebgather.WrapError(modulewebgather.ErrExtractFailed, "failed to parse HTML", err)
 	}
 	hasPasswordForm := containsPasswordForm(doc)
+	published := htmlPublicationTime(doc)
 	doc.Find("script,style,noscript,svg,canvas,iframe,header,footer,nav,aside,form,button").Each(func(_ int, s *goquery.Selection) {
 		s.Remove()
 	})
@@ -60,7 +62,6 @@ func extractHTML(artifact modulewebgather.FetchArtifact, requestedExtractor stri
 	}
 	excerpt := firstNonEmpty(attrContent(doc, `meta[name="description"]`), attrContent(doc, `meta[property="og:description"]`))
 	canonical := firstNonEmpty(attrHref(doc, `link[rel="canonical"]`), artifact.FinalURL)
-	published := firstNonEmpty(attrContent(doc, `meta[property="article:published_time"]`), attrContent(doc, `meta[name="date"]`))
 	siteName := attrContent(doc, `meta[property="og:site_name"]`)
 	isNHKArticle := strings.HasPrefix(artifact.FinalURL, "https://news.web.nhk/newsweb/na/")
 	isAozoraWorkHTML := isAozoraWorkHTMLURL(artifact.FinalURL)
@@ -111,6 +112,40 @@ func extractHTML(artifact modulewebgather.FetchArtifact, requestedExtractor stri
 			"auth_interstitial":        authInterstitial,
 		},
 	}, nil
+}
+
+// Only publication metadata is eligible. An update timestamp or an
+// arbitrary date in the surrounding page does not establish publication.
+func htmlPublicationTime(doc *goquery.Document) string {
+	if date := firstNonEmpty(attrContent(doc, `meta[property="article:published_time"]`), attrContent(doc, `meta[name="date"]`)); date != "" {
+		return date
+	}
+	var published string
+	doc.Find(`script[type="application/ld+json"]`).EachWithBreak(func(_ int, script *goquery.Selection) bool {
+		var item struct {
+			Type json.RawMessage `json:"@type"`
+			Date string          `json:"datePublished"`
+		}
+		raw := script.Text()
+		if len(raw) > 64*1024 || json.Unmarshal([]byte(raw), &item) != nil || item.Date == "" {
+			return true
+		}
+		var types []string
+		var typeName string
+		if json.Unmarshal(item.Type, &typeName) == nil {
+			types = []string{typeName}
+		} else if json.Unmarshal(item.Type, &types) != nil {
+			return true
+		}
+		if slices.ContainsFunc(types, func(name string) bool {
+			return name == "Article" || name == "BlogPosting" || name == "NewsArticle" || name == "TechArticle"
+		}) {
+			published = item.Date
+			return false
+		}
+		return true
+	})
+	return published
 }
 
 func containsPasswordForm(doc *goquery.Document) bool {

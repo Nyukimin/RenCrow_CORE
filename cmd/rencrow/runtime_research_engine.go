@@ -40,6 +40,7 @@ func buildResearchEngine(cfg *config.Config, searcher coreresearch.Searcher, fet
 		_ = store.Close()
 		return nil, nil, err
 	}
+	attachRegisteredPrimaryDiscovery(routes, caps, cfg.Research.RegisteredPrimaryFeeds, staging)
 	caps = append(caps, c.Capability{ProviderID: "google_browser_manual", SourceKinds: []string{"web"}, Search: true, RequiresInput: true, Enabled: true, Ready: true, FreeAllowed: true})
 	policyJSON, err := json.Marshal(cfg.Research)
 	if err != nil {

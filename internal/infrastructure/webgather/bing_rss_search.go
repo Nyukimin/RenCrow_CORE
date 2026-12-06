@@ -138,7 +138,7 @@ func (p *BingRSSSearchProvider) parseResults(body []byte, req modulewebgather.Se
 		if p.news && !matchesSingleASCIIQuery(req.Query, item.Title+" "+item.Description) {
 			continue
 		}
-		publishedAt := parseBingPublishedAt(item.PubDate)
+		publishedAt := modulewebgather.ParsePublishedAt(item.PubDate)
 		if p.news && !cutoff.IsZero() && !publishedAt.IsZero() && publishedAt.Before(cutoff) {
 			skippedStale++
 			continue
@@ -237,16 +237,6 @@ func bingFreshnessCutoff(now time.Time, freshness string) time.Time {
 	default:
 		return time.Time{}
 	}
-}
-
-func parseBingPublishedAt(value string) time.Time {
-	value = strings.TrimSpace(value)
-	for _, layout := range []string{time.RFC1123Z, time.RFC1123, time.RFC3339} {
-		if parsed, err := time.Parse(layout, value); err == nil {
-			return parsed.UTC()
-		}
-	}
-	return time.Time{}
 }
 
 func bingSourceEngine(news bool) string {

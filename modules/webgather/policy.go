@@ -3,6 +3,7 @@ package webgather
 import "time"
 
 const GoogleBrowserSearchProvider = "google_browser"
+const RegisteredPrimaryProvider = "registered_primary"
 
 const (
 	DefaultNamespace         = "kb:web"

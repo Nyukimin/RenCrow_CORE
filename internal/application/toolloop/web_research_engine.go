@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	domainexecution "github.com/Nyukimin/RenCrow_CORE/internal/domain/execution"
 	"github.com/Nyukimin/RenCrow_CORE/internal/domain/llm"
+	"github.com/Nyukimin/RenCrow_CORE/internal/domain/routing"
 	"github.com/Nyukimin/RenCrow_CORE/internal/domain/tool"
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
 	modulewebgather "github.com/Nyukimin/RenCrow_CORE/modules/webgather"
@@ -23,6 +26,7 @@ var (
 	researchExplicitMode       = regexp.MustCompile(`(?i)(?:^|\s)mode\s*[:=]\s*(search_only|collect|investigate)\b`)
 	researchExplicitURLs       = regexp.MustCompile(`https?://[^\s<>"']+`)
 	researchRequiredConditions = regexp.MustCompile(`(?i)\b(board|db|database|youtube|instagram|tiktok|reddit|github|arxiv|huggingface)\b|Xリサーチ|Xの|直近[0-9０-９]+|過去[0-9０-９]+|[0-9]{4}-[0-9]{2}-[0-9]{2}|今朝|昨日|今日|最新|保存先|登録先`)
+	researchPublicationDay     = regexp.MustCompile(`([0-9]{4})年([0-9]{1,2})月([0-9]{1,2})日(?:付|に)[^。！？!?]{0,100}?(?:公開|発表|掲載|リリース)`)
 )
 
 func researchRunCapabilityRegistered(metadata []tool.ToolMetadata, allowed []string) bool {
@@ -211,7 +215,25 @@ func NormalizeResearchRequest(objective, searchQuery string) (contract.Request, 
 	if researchRequiredConditions.MatchString(raw) {
 		return contract.Request{}, fmt.Errorf("source, time or destination conditions require a structured Research request; no reduced-scope research was started")
 	}
-	return engine.Normalize(contract.Request{SchemaVersion: contract.RequestSchema, Mode: researchMode(raw), Objective: raw, Query: strings.TrimSpace(searchQuery), SourceKinds: []string{"web"}, SeedURLs: researchSeedURLs(raw), CostProfile: "zero_incremental_cost"})
+	request := contract.Request{SchemaVersion: contract.RequestSchema, Mode: researchMode(raw), Objective: raw, Query: strings.TrimSpace(searchQuery), SourceKinds: []string{"web"}, SeedURLs: researchSeedURLs(raw), CostProfile: "zero_incremental_cost"}
+	if request.Mode == "investigate" && (routing.ExplicitGenericPrimaryEvidence(raw) || routing.ExplicitNamedPublisherFeed(raw)) {
+		request.Outputs.Evidence.RequirePrimary = true
+	}
+	if dates := researchPublicationDay.FindAllStringSubmatch(raw, 2); len(dates) > 0 && request.Mode == "investigate" && routing.ExplicitSourceVerification(raw) {
+		if len(dates) != 1 {
+			return contract.Request{}, fmt.Errorf("multiple publication dates require a structured Research request")
+		}
+		year, _ := strconv.Atoi(dates[0][1])
+		month, _ := strconv.Atoi(dates[0][2])
+		day, _ := strconv.Atoi(dates[0][3])
+		start := time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC)
+		if start.Year() != year || int(start.Month()) != month || start.Day() != day {
+			return contract.Request{}, fmt.Errorf("invalid publication date")
+		}
+		request.TimeWindow = &contract.TimeWindow{Since: start, Until: start.AddDate(0, 0, 1)}
+		request.Outputs.Evidence.RequirePrimary = true
+	}
+	return engine.Normalize(request)
 }
 
 func researchMode(objective string) string {
