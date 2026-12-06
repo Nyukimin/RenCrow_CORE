@@ -104,13 +104,13 @@ func (s *researchSources) Discover(ctx context.Context, req engine.DiscoveryRequ
 	}
 	result, err := source.Discover(ctx, req)
 	if wikiWeb {
-		if title := researchQuotedWorkTitle(req.Request.Objective); title != "" && len(result.Candidates) > 0 {
-			best := result.Candidates[0].Title
-			if best == title || strings.HasPrefix(best, title+" (") {
-				// A top result matching the subject title is enough to begin
-				// body verification. Avoid opening incidental lower ranks.
-				result.Candidates = result.Candidates[:1]
-			}
+		if title := researchQuotedWorkTitle(req.Request.Objective); title != "" {
+			result.Candidates = slices.DeleteFunc(result.Candidates, func(candidate c.Candidate) bool {
+				base, _, _ := strings.Cut(candidate.Title, " (")
+				return !strings.EqualFold(candidate.Title, title) && !strings.EqualFold(base, title)
+			})
+			// The first identity match is enough to begin body verification.
+			result.Candidates = result.Candidates[:min(1, len(result.Candidates))]
 		}
 		for i := range result.Candidates {
 			result.Candidates[i].SourceKind = "web"
@@ -138,14 +138,17 @@ func (s *researchSources) Discover(ctx context.Context, req engine.DiscoveryRequ
 
 func researchMediaWikiQuery(objective, query string) string {
 	title := researchQuotedWorkTitle(objective)
-	if title == "" {
+	if title == "" || strings.ContainsAny(title, "\r\n:\"\\") {
 		return query
 	}
+	// CirrusSearch requires prefix: to be last. Apply contextual words as
+	// a search term while keeping the title as the page-identity constraint.
+	titleQuery := "prefix:" + title
 	prefix := strings.TrimSpace(objective[:quotedWorkTitle.FindStringIndex(objective)[0]])
-	if prefix != "" && utf8.RuneCountInString(prefix) <= 12 && !strings.ContainsAny(prefix, " 、。！？?") {
-		return title + " " + prefix
+	if prefix != "" && utf8.RuneCountInString(prefix) <= 12 && !strings.ContainsAny(prefix, " 、。！？?:\"\\") {
+		return prefix + " " + titleQuery
 	}
-	return title
+	return titleQuery
 }
 
 func (s *researchSources) Acquire(ctx context.Context, candidate c.Candidate) (engine.AcquireResult, error) {

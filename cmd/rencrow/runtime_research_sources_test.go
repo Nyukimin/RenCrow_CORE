@@ -57,8 +57,8 @@ func TestGeneralResearchUsesPinnedWikiBodyOnlyAfterGoogle(t *testing.T) {
 				q := r.URL.Query()
 				var body string
 				switch {
-				case q.Get("gsrsearch") == "作品名 ゲーム":
-					body = `{"query":{"pages":[{"pageid":7,"index":1,"title":"作品名","fullurl":"` + canonical + `","lastrevid":99}]}}`
+				case q.Get("gsrsearch") == "ゲーム prefix:作品名":
+					body = `{"query":{"pages":[{"pageid":6,"index":1,"title":"作品名の関連作品","fullurl":"https://ja.wikipedia.org/wiki/Related","lastrevid":98},{"pageid":7,"index":2,"title":"作品名 (ゲーム)","fullurl":"` + canonical + `","lastrevid":99}]}}`
 				case q.Get("oldid") == "99":
 					body = `{"parse":{"pageid":7,"title":"Game","revid":99,"text":"<p>Published for Example Console.</p>"}}`
 				default:

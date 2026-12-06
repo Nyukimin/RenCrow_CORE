@@ -201,6 +201,9 @@ func (p *HTTPAnalysisPort) Analyze(ctx context.Context, request engine.AnalysisR
 		return result, fmt.Errorf("%w: research objective is empty", errAnalysisUnavailable)
 	}
 	question = analysisQuestion(question, paragraphs)
+	if slices.ContainsFunc(request.Collection.Documents, isMediaWikiWebRevision) {
+		question += "\nKeep claims focused on the facts the question requests. Include background only when needed to identify the subject or support the answer."
+	}
 	metadata := analysisWireMetadata{RequestID: request.Envelope.RequestID, TraceID: request.Envelope.TraceID, TaskID: request.Envelope.TaskID, RunID: request.Envelope.RunID}
 	firstInput := documentUnderstandingInput{Question: question, Language: language, Paragraphs: paragraphs}
 	firstRequest, err := p.encodeRequest("document_understanding", firstInput, metadata)
@@ -415,7 +418,7 @@ type paragraphSegment struct {
 }
 
 func analysisDocumentParagraphs(document contract.Document, objective string) ([]paragraphSegment, error) {
-	if document.ProviderID == provider.MediaWikiID && document.SourceKind == "web" && document.ContentScope == "revision_text" {
+	if isMediaWikiWebRevision(document) {
 		return mediaWikiAnalysisPassages(document.Text, objective), nil
 	}
 	if len(document.PDFPages) == 0 {
@@ -435,6 +438,10 @@ func analysisDocumentParagraphs(document contract.Document, objective string) ([
 		}
 	}
 	return segments, nil
+}
+
+func isMediaWikiWebRevision(document contract.Document) bool {
+	return document.ProviderID == provider.MediaWikiID && document.SourceKind == "web" && document.ContentScope == "revision_text"
 }
 
 // Keep the infobox and lead, then select exact article passages using shared
