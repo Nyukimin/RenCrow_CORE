@@ -320,16 +320,29 @@ func buildViewerBridgeHandlers(
 			}
 			return binding.SessionID(), nil
 		}
+		acquireLegacyActor := func(ctx context.Context, recipient modulechat.ViewerRecipient) (func(), error) {
+			if deps == nil || deps.agentAdmission == nil || !isAgentHeartbeatActor(string(recipient)) {
+				return nil, nil
+			}
+			release, err := deps.agentAdmission.Acquire(ctx, string(recipient), domaintask.PriorityHigh)
+			if err != nil {
+				return nil, fmt.Errorf("acquire %s legacy Viewer actor: %w", recipient, err)
+			}
+			if release == nil {
+				return nil, fmt.Errorf("acquire %s legacy Viewer actor: admission returned no release", recipient)
+			}
+			return release, nil
+		}
 		messageHandler := func(ctx context.Context, req viewer.SendRequest) (string, error) {
-			if deps != nil && deps.agentAdmission != nil && isAgentHeartbeatActor(string(req.To)) {
-				release, admissionErr := deps.agentAdmission.Acquire(ctx, string(req.To), domaintask.PriorityHigh)
-				if admissionErr != nil {
-					return "", fmt.Errorf("acquire %s legacy Viewer actor: %w", req.To, admissionErr)
+			// The pre-session hook already holds the actor for RAM-admitted turns.
+			if _, ramAdmitted := persistencequeue.AdmissionFromContext(ctx); !ramAdmitted {
+				release, err := acquireLegacyActor(ctx, req.To)
+				if err != nil {
+					return "", err
 				}
-				if release == nil {
-					return "", fmt.Errorf("acquire %s legacy Viewer actor: admission returned no release", req.To)
+				if release != nil {
+					defer release()
 				}
-				defer release()
 			}
 			// AuthenticatedViewerOwnerID accepts only the HTTP User scope installed
 			// after Viewer ingress validates the configured owner Bearer. Capture
@@ -445,7 +458,13 @@ func buildViewerBridgeHandlers(
 		var legacyPreSessionAdmission viewer.LegacyPreSessionAdmissionHook
 		if deps != nil && deps.combinedChatProcessorEligible {
 			legacyPreSessionAdmission = func(requestContext context.Context, identity viewer.LegacyPreSessionAdmissionIdentity) (context.Context, func(), error) {
-				return admitRuntimeLegacyViewerChat(
+				// Acquire Mio before binding the event relay. The previous actor
+				// may still need to publish canonical events after sending its final.
+				releaseActor, err := acquireLegacyActor(requestContext, identity.Recipient)
+				if err != nil {
+					return nil, nil, err
+				}
+				admittedContext, releaseChat, err := admitRuntimeLegacyViewerChat(
 					requestContext,
 					deps.persistenceQueue,
 					deps.taskStore,
@@ -453,6 +472,15 @@ func buildViewerBridgeHandlers(
 					deps.eventRelay,
 					identity,
 				)
+				if releaseActor == nil {
+					return admittedContext, releaseChat, err
+				}
+				return admittedContext, func() {
+					defer releaseActor()
+					if releaseChat != nil {
+						releaseChat()
+					}
+				}, err
 			}
 		}
 		v2Options = &viewer.V2SendOptions{

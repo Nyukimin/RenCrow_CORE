@@ -664,7 +664,8 @@ ThreadSummarizerは一threadにつき一回のLLM requestとし、64KiB以下の
 raw provider error、invalid LLM output、物理pathをAPI responseやreceiptへ含めません。
 `POST /viewer/send`のうち、`X-RenCrow-Client: RenCrow_CMD`、解決済み`recipient=mio`、既存combined `CHAT` processorが一致する
 routeは、認証／policy／validation後のbounded RAM FIFO admissionを受け付け境界とします。同期受付responseの既存fieldsは維持し、
-その成功はRAM受理を意味します。最初のbodyと完成した利用者向け`agent.response`もdurable DB／file commitを待たずに既存SSE routeから
+その成功はRAM受理を意味します。共有Mio actorの実行枠が必要な場合は、同期受付中にactor枠を確保してからEventStoreのRAM leaseを取得します。
+最初のbodyと完成した利用者向け`agent.response`もdurable DB／file commitを待たずに既存SSE routeから
 公開できます。このrouteの`agent.response`はbody publicationを示し、EventStore durable completionのreceiptではありません。EndTurnのconversation response、memory persistence、trace、archive followerは別typed outcomeであり、
 RAM acceptance／publicationをdurable `completed`へ丸めません。
 他client、recipient、mode、および外部effect routeのAPI status／durability semanticsは変更しません。
