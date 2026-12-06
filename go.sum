@@ -10,6 +10,8 @@ github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine v0.0.0-20261128
 github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine v0.0.0-20261128021017-4dac8a679b7c/go.mod h1:cUIJrzjMElvadkI/LIrPD/CLzOJkBCnUj8R/QXob4+c=
 github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine v0.0.0-20261204144820-098bec5fe5ea h1:xB868idXOAGbOgG7V33Ci3yX9jLmPrqEK75eTFXV7GE=
 github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine v0.0.0-20261204144820-098bec5fe5ea/go.mod h1:cUIJrzjMElvadkI/LIrPD/CLzOJkBCnUj8R/QXob4+c=
+github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine v0.0.0-20261206011931-36cf12fdc33d h1:Ulg9jtTnEF57rteDYnCoroit8CXhN3duySF2iSmbfYo=
+github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine v0.0.0-20261206011931-36cf12fdc33d/go.mod h1:cUIJrzjMElvadkI/LIrPD/CLzOJkBCnUj8R/QXob4+c=
 github.com/PuerkitoBio/goquery v1.12.0 h1:pAcL4g3WRXekcB9AU/y1mbKez2dbY2AajVhtkO8RIBo=
 github.com/PuerkitoBio/goquery v1.12.0/go.mod h1:802ej+gV2y7bbIhOIoPY5sT183ZW0YFofScC4q/hIpQ=
 github.com/alecthomas/assert/v2 v2.10.0 h1:jjRCHsj6hBJhkmhznrCzoNpbA3zqy0fYiUcYZP/GkPY=
