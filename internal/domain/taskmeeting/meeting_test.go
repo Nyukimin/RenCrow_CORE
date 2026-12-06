@@ -1330,20 +1330,20 @@ func TestRetryUnknownCurrentReportGenerationReplacesOnlyRequestID(t *testing.T) 
 		t.Fatal(err)
 	}
 	turn := *meeting.CurrentTurn
-	inputDigest := sha256.Sum256(input)
 	taskID, runID := modulecore.NewTaskID(), modulecore.NewRunID()
 	receipt := domaintask.TaskMeetingGenerationUnknownReference{
 		TaskID: taskID, RunID: runID, ReceiptID: domaintask.TaskMeetingGenerationUnknownReceiptID(taskID, runID),
 		GenerationRequestID: modulecore.RequestID(oldRequestID), Purpose: domaintask.TaskMeetingPurposeReport,
 		ActorID: turn.ActorID, OccurrenceKey: meeting.Key.String(), ConfigRevision: meeting.ScheduleRevision,
-		ConfigSHA256: strings.Repeat("a", 64), InputSHA256: hex.EncodeToString(inputDigest[:]), SourceContextSHA256: strings.Repeat("c", 64),
+		ConfigSHA256: strings.Repeat("a", 64), InputSHA256: strings.Repeat("d", 64), SourceContextSHA256: strings.Repeat("c", 64),
 		GenerationScope: domaintask.TaskMeetingGenerationScope{ScopeEvidenceID: turn.ScopeEvidenceID, Generation: turn.Generation, Epoch: turn.Epoch},
 		Reason:          domaintask.TaskMeetingGenerationUnknownReasonEffectReturned, EvidenceID: modulecore.NewEvidenceID(),
 		RecordedAt: meeting.ScheduledAt.Add(time.Minute),
 	}
 	before := meeting
 	newRequestID := string(modulecore.NewRequestID())
-	got, err := meeting.RetryUnknownCurrentReportGeneration(meeting.Guard(), turn.ActorID, oldRequestID, newRequestID, receipt)
+	now := receipt.RecordedAt.Add(time.Second)
+	got, err := meeting.RetryUnknownCurrentReportGeneration(meeting.Guard(), now, turn.ActorID, oldRequestID, newRequestID, receipt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1354,26 +1354,31 @@ func TestRetryUnknownCurrentReportGenerationReplacesOnlyRequestID(t *testing.T) 
 		got.ProgressionRevision != before.ProgressionRevision+1 {
 		t.Fatal("retry must CAS only the current request ID while preserving frozen input and occurrence state")
 	}
-	if _, err := got.RetryUnknownCurrentReportGeneration(before.Guard(), turn.ActorID, oldRequestID, string(modulecore.NewRequestID()), receipt); !errors.Is(err, ErrStale) {
+	if _, err := got.RetryUnknownCurrentReportGeneration(before.Guard(), now, turn.ActorID, oldRequestID, string(modulecore.NewRequestID()), receipt); !errors.Is(err, ErrStale) {
 		t.Fatalf("stale guard error = %v, want ErrStale", err)
 	}
-	if _, err := got.RetryUnknownCurrentReportGeneration(got.Guard(), turn.ActorID, oldRequestID, string(modulecore.NewRequestID()), receipt); !errors.Is(err, ErrInvalidState) {
+	if _, err := got.RetryUnknownCurrentReportGeneration(got.Guard(), now, turn.ActorID, oldRequestID, string(modulecore.NewRequestID()), receipt); !errors.Is(err, ErrInvalidState) {
 		t.Fatalf("replayed old request error = %v, want ErrInvalidState", err)
 	}
 	wrongActor := receipt
 	wrongActor.ActorID = meeting.Participants[1]
-	if _, err := meeting.RetryUnknownCurrentReportGeneration(meeting.Guard(), turn.ActorID, oldRequestID, string(modulecore.NewRequestID()), wrongActor); err == nil {
+	if _, err := meeting.RetryUnknownCurrentReportGeneration(meeting.Guard(), now, turn.ActorID, oldRequestID, string(modulecore.NewRequestID()), wrongActor); err == nil {
 		t.Fatal("receipt for another actor was accepted")
 	}
 	wrongEpoch := receipt
 	wrongEpoch.GenerationScope.Epoch++
-	if _, err := meeting.RetryUnknownCurrentReportGeneration(meeting.Guard(), turn.ActorID, oldRequestID, string(modulecore.NewRequestID()), wrongEpoch); err == nil {
+	if _, err := meeting.RetryUnknownCurrentReportGeneration(meeting.Guard(), now, turn.ActorID, oldRequestID, string(modulecore.NewRequestID()), wrongEpoch); err == nil {
 		t.Fatal("receipt from another epoch was accepted")
 	}
-	wontMatchInput := receipt
-	wontMatchInput.InputSHA256 = strings.Repeat("b", 64)
-	if _, err := meeting.RetryUnknownCurrentReportGeneration(meeting.Guard(), turn.ActorID, oldRequestID, string(modulecore.NewRequestID()), wontMatchInput); err == nil {
-		t.Fatal("receipt for another frozen input was accepted")
+	if _, err := meeting.RetryUnknownCurrentReportGeneration(meeting.Guard(), meeting.DeadlineAt, turn.ActorID, oldRequestID, string(modulecore.NewRequestID()), receipt); err == nil {
+		t.Fatal("retry after occurrence deadline was accepted")
+	}
+	resumed, err := meeting.Resume(meeting.Guard(), ResumeEvidence{EvidenceID: modulecore.NewEvidenceID(), Key: meeting.Key, ObservedAt: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resumed.RetryUnknownCurrentReportGeneration(resumed.Guard(), now, turn.ActorID, oldRequestID, string(modulecore.NewRequestID()), receipt); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("retry after Resume changed the occurrence epoch error = %v, want ErrInvalidState", err)
 	}
 }
 

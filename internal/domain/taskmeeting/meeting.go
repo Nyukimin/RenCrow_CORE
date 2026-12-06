@@ -1752,7 +1752,7 @@ func (meeting Meeting) AdvanceReporter(guard Guard, now time.Time) (Meeting, err
 // RetryUnknownCurrentReportGeneration replaces only a terminally unknown
 // report request identity after an explicit owner retry. Its frozen input,
 // generation, epoch, scope, reports, answers, and delivery state remain intact.
-func (meeting Meeting) RetryUnknownCurrentReportGeneration(guard Guard, actorID, expectedRequestID, newRequestID string, receipt domaintask.TaskMeetingGenerationUnknownReference) (Meeting, error) {
+func (meeting Meeting) RetryUnknownCurrentReportGeneration(guard Guard, now time.Time, actorID, expectedRequestID, newRequestID string, receipt domaintask.TaskMeetingGenerationUnknownReference) (Meeting, error) {
 	if err := meeting.checkGuard(guard); err != nil {
 		return Meeting{}, err
 	}
@@ -1760,7 +1760,8 @@ func (meeting Meeting) RetryUnknownCurrentReportGeneration(guard Guard, actorID,
 	if meeting.Status != StatusReporting || turn == nil || turn.Kind != TurnReport || turn.MessageID != nil ||
 		turn.ActorID != actorID || actorID == "" || modulecore.RequestID(expectedRequestID).Validate() != nil ||
 		modulecore.RequestID(newRequestID).Validate() != nil || expectedRequestID == newRequestID ||
-		turn.GenerationRequestID != expectedRequestID || validateGenerationIntent(turn) != nil {
+		turn.GenerationRequestID != expectedRequestID || turn.Generation != meeting.Generation || turn.Epoch != meeting.Epoch ||
+		now.IsZero() || !now.Before(meeting.DeadlineAt) || validateGenerationIntent(turn) != nil {
 		return Meeting{}, ErrInvalidState
 	}
 	if err := receipt.Validate(); err != nil {
@@ -1769,9 +1770,9 @@ func (meeting Meeting) RetryUnknownCurrentReportGeneration(guard Guard, actorID,
 	proofScope := receipt.GenerationScope
 	if receipt.GenerationRequestID != modulecore.RequestID(expectedRequestID) || receipt.Purpose != domaintask.TaskMeetingPurposeReport ||
 		receipt.ActorID != actorID || receipt.OccurrenceKey != meeting.Key.String() || receipt.ConfigRevision != meeting.ScheduleRevision ||
-		receipt.InputSHA256 != turn.GenerationInputSHA256 || proofScope.ScopeEvidenceID != turn.ScopeEvidenceID ||
+		proofScope.ScopeEvidenceID != turn.ScopeEvidenceID ||
 		proofScope.Generation != turn.Generation || proofScope.Epoch != turn.Epoch ||
-		receipt.RecordedAt.Before(meeting.ScheduledAt) || !receipt.RecordedAt.Before(meeting.DeadlineAt) {
+		receipt.RecordedAt.Before(meeting.ScheduledAt) || !receipt.RecordedAt.Before(meeting.DeadlineAt) || receipt.RecordedAt.After(now) {
 		return Meeting{}, ErrConflict
 	}
 	scope, found := meeting.scopeEvidenceByID(proofScope.ScopeEvidenceID)

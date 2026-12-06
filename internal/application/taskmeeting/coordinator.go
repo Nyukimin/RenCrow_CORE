@@ -189,7 +189,7 @@ func (c *Coordinator) RetryUnknownReportGeneration(ctx context.Context, input Sc
 		return opened, fmt.Errorf("%w: explicit report retry requires an existing occurrence", ErrUnavailable)
 	}
 	return c.commit(ctx, input, opened, func(meeting domainmeeting.Meeting) (domainmeeting.Meeting, error) {
-		return meeting.RetryUnknownCurrentReportGeneration(meeting.Guard(), actorID, expectedRequestID, newRequestID, receipt)
+		return meeting.RetryUnknownCurrentReportGeneration(meeting.Guard(), c.now(), actorID, expectedRequestID, newRequestID, receipt)
 	})
 }
 
