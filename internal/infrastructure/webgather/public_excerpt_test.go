@@ -3,6 +3,7 @@ package webgather
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	wg "github.com/Nyukimin/RenCrow_CORE/modules/webgather"
@@ -66,4 +67,19 @@ func (f fixtureHTTPStatus) Fetch(ctx context.Context, url string, policy wg.Fetc
 		err = wg.NewError(wg.ErrHTTPStatus, "fixture response")
 	}
 	return response, err
+}
+
+func TestPublicExcerptExtractorKeepsFactualArticleHeaderAndBodyLinks(t *testing.T) {
+	const inside = "Test conditions verified by the authors."
+	const outside = "Unrelated global site banner."
+	raw := "<html><body><header>" + outside + "</header><main><article><header><p>" + inside +
+		"</p></header><p>Read the <a href=\"/method#details\">published methods</a>.</p><p>" +
+		strings.Repeat("A substantive article body. ", 12) + "</p></article></main></body></html>"
+	article, err := NewBasicExtractor().Extract(context.Background(), wg.FetchArtifact{
+		FinalURL: "https://publisher.example/article", ContentType: "text/html", Body: []byte(raw),
+	}, wg.PublicExcerptExtractor)
+	if err != nil || !strings.Contains(article.Text, inside) || strings.Contains(article.Text, outside) ||
+		len(article.BodyLinks) != 1 || article.BodyLinks[0].URL != "https://publisher.example/method" {
+		t.Fatalf("public article structure changed: %+v, %v", article, err)
+	}
 }

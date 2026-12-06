@@ -42,7 +42,7 @@ func (f publicExcerptFetcher) Fetch(ctx context.Context, rawURL string, _ module
 			return robots, modulewebgather.NewError(modulewebgather.ErrBlockedByPolicy, "robots policy did not authorize document fetch")
 		}
 		artifact, fetchErr := f.http.Fetch(ctx, target.String(), modulewebgather.FetchPolicy{
-			RequestTimeout: 6 * time.Second, MaxBodyBytes: 1024 * 1024, MaxRedirects: 0,
+			RequestTimeout: 8 * time.Second, MaxBodyBytes: modulewebgather.DefaultFetchPolicy().MaxBodyBytes, MaxRedirects: 0,
 		})
 		if fetchErr == nil || !anonymousRedirectStatus(artifact.StatusCode) {
 			artifact.OriginalURL, artifact.Redirects = rawURL, redirects

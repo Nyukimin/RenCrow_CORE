@@ -206,9 +206,9 @@ func (p *HTTPAnalysisPort) Analyze(ctx context.Context, request engine.AnalysisR
 		question += "\nKeep claims focused on the facts the question requests. Include background only when needed to identify the subject or support the answer."
 	}
 	if slices.ContainsFunc(request.Collection.Documents, func(document contract.Document) bool {
-		return document.ProviderID == modulewebgather.RegisteredPrimaryProvider
+		return document.ProviderID == modulewebgather.RegisteredPrimaryProvider || document.ContentScope == modulewebgather.VerifiedExcerptScope
 	}) {
-		question = registeredPrimaryQuestion(question, language)
+		question = focusedSourceQuestion(question, language)
 	}
 	metadata := analysisWireMetadata{RequestID: request.Envelope.RequestID, TraceID: request.Envelope.TraceID, TaskID: request.Envelope.TaskID, RunID: request.Envelope.RunID}
 	firstInput := documentUnderstandingInput{Question: question, Language: language, Paragraphs: paragraphs}
@@ -286,7 +286,7 @@ func (p *HTTPAnalysisPort) Analyze(ctx context.Context, request engine.AnalysisR
 	return result, nil
 }
 
-func registeredPrimaryQuestion(question, language string) string {
+func focusedSourceQuestion(question, language string) string {
 	if (strings.EqualFold(language, "ja") || strings.HasPrefix(strings.ToLower(language), "ja-")) &&
 		strings.ContainsFunc(question, func(r rune) bool { return unicode.In(r, unicode.Hiragana, unicode.Katakana) }) {
 		return question + "\n質問で求められた事実に絞り、日本語で記述してください。規格名、識別子、出典URLは原文のまま保持してください。"

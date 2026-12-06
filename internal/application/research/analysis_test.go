@@ -141,13 +141,13 @@ func TestAnalysisQuestionLeavesCitationRequestWithoutFetchedURLs(t *testing.T) {
 	}
 }
 
-func TestRegisteredPrimaryQuestionKeepsJapaneseAndOriginalIdentifiers(t *testing.T) {
+func TestFocusedSourceQuestionKeepsJapaneseAndOriginalIdentifiers(t *testing.T) {
 	const question = "RFC 9457のJSON型を教えて。"
-	if got := registeredPrimaryQuestion(question, "ja"); !strings.HasPrefix(got, question) ||
+	if got := focusedSourceQuestion(question, "ja"); !strings.HasPrefix(got, question) ||
 		!strings.Contains(got, "日本語で") || !strings.Contains(got, "識別子、出典URLは原文") {
 		t.Fatalf("language or source identifiers lost: %q", got)
 	}
-	if got := registeredPrimaryQuestion("What media type does RFC 9457 use?", "ja"); strings.Contains(got, "日本語で") {
+	if got := focusedSourceQuestion("What media type does RFC 9457 use?", "ja"); strings.Contains(got, "日本語で") {
 		t.Fatalf("English objective was localized: %q", got)
 	}
 }

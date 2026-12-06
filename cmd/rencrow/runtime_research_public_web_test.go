@@ -35,6 +35,7 @@ func TestPublicWebFallbackCommitsOnlyBodyExcerptWithExactReadback(t *testing.T) 
 	google := wg.GoogleBrowserSearchProvider
 	const discoveryURL = "https://fresh-example.org/releases/2_6_1"
 	const bodyURL = discoveryURL + ".html"
+	const linkedURL = "https://fresh-example.org/instructions"
 	const fact = "QUASAR instructions now accept orbital values"
 	const question = "ExampleTool 2.6.1ではQUASARの引数がどう変わったの？ 出典も教えて。"
 	cfg := &config.Config{Research: config.ResearchConfig{
@@ -69,10 +70,21 @@ func TestPublicWebFallbackCommitsOnlyBodyExcerptWithExactReadback(t *testing.T) 
 		return []string{discoveryURL}, "", nil
 	})
 	routes.publicWeb.fetcher = publicBodyFixture(func(_ context.Context, req wg.FetchRequest) (wg.FetchResponse, error) {
-		if req.URL != discoveryURL || req.StoreStaging || !req.StoreStagingSet {
+		if req.StoreStaging || !req.StoreStagingSet || req.Extractor != wg.PublicExcerptExtractor {
 			t.Fatalf("unexpected transient fetch: %+v", req)
 		}
-		return wg.FetchResponse{Status: "ok", HTTPStatus: 200, FinalURL: bodyURL, ExtractedText: fullBody, RawHash: wg.SHA256Text(fullBody)}, nil
+		switch req.URL {
+		case discoveryURL:
+			return wg.FetchResponse{Status: "ok", HTTPStatus: 200, FinalURL: bodyURL, ExtractedText: fullBody, RawHash: wg.SHA256Text(fullBody),
+				BodyLinks: []wg.BodyLink{{URL: "https://unapproved.example/instructions", Label: "QUASAR instructions"}, {URL: linkedURL, Label: "QUASAR instructions"}}}, nil
+		case linkedURL:
+			const detail = "Before version 2.6.1 QUASAR did not accept orbital values. Current versions support them."
+			return wg.FetchResponse{Status: "ok", HTTPStatus: 200, FinalURL: linkedURL, ExtractedText: detail, RawHash: wg.SHA256Text(detail),
+				BodyLinks: []wg.BodyLink{{URL: linkedURL + "/recursive", Label: "QUASAR"}}}, nil
+		default:
+			t.Fatalf("unexpected fetch %s", req.URL)
+			return wg.FetchResponse{}, nil
+		}
 	})
 	request := c.Request{SchemaVersion: c.RequestSchema, Objective: question, Query: question, Mode: "collect", SourceKinds: []string{"web"}}
 	env := c.Envelope{
@@ -80,13 +92,16 @@ func TestPublicWebFallbackCommitsOnlyBodyExcerptWithExactReadback(t *testing.T) 
 		Actor: "mio", DataScope: "user", OwnerID: "user:test", PolicyRevision: e.PolicyRevision,
 	}
 	result, err := e.Run(ctx, env, request)
-	if err != nil || result.Status != "succeeded" || len(result.Receipts) != 1 || len(result.SearchPath) != 3 ||
+	if err != nil || result.Status != "succeeded" || len(result.Receipts) != 2 || len(result.SearchPath) != 3 ||
 		result.SearchPath[0].ProviderID != google || result.SearchPath[1].ProviderID != provider.MediaWikiID || result.SearchPath[2].ProviderID != wg.PublicWebSearchProvider {
 		t.Fatalf("research result = %+v, %v", result, err)
 	}
 	record, err := store.Load(ctx, result.RunID)
-	if err != nil || record.Collection == nil || len(record.Collection.Documents) != 1 {
+	if err != nil || record.Collection == nil || len(record.Collection.Documents) != 2 {
 		t.Fatalf("collection receipt = %+v, %v", record.Collection, err)
+	}
+	if len(result.Candidates) != 2 || result.Candidates[1].URL != linkedURL || result.Candidates[1].LinkedFrom != bodyURL {
+		t.Fatalf("body link provenance missing: %+v", result.Candidates)
 	}
 	got := record.Collection.Documents[0]
 	if got.OriginalURL != discoveryURL || got.FinalURL != bodyURL || got.Primary || got.ContentScope != wg.VerifiedExcerptScope ||

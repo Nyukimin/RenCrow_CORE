@@ -103,6 +103,7 @@ type FetchResponse struct {
 	// ExtractedText は同一プロセス内の一次情報処理だけで使う全文であり、
 	// API応答・ツール出力・永続キャッシュには含めない。
 	ExtractedText    string         `json:"-"`
+	BodyLinks        []BodyLink     `json:"-"`
 	RawHash          string         `json:"raw_hash,omitempty"`
 	RawBytes         int64          `json:"raw_bytes,omitempty"`
 	ExtractedChars   int            `json:"extracted_chars,omitempty"`
@@ -142,6 +143,13 @@ type ExtractedDocument struct {
 	Meta         map[string]any
 	Extractor    string
 	PDF          *PDFExtraction
+	BodyLinks    []BodyLink
+}
+
+// BodyLink is an observed hyperlink from the transient document body.
+type BodyLink struct {
+	URL   string
+	Label string
 }
 
 type PDFExtraction struct {

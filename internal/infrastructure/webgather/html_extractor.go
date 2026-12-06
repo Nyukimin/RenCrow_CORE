@@ -42,6 +42,29 @@ func (e *BasicExtractor) Extract(ctx context.Context, artifact modulewebgather.F
 	}
 }
 
+func publicExcerptBodyLinks(doc *goquery.Document, source string) []modulewebgather.BodyLink {
+	base, err := url.Parse(source)
+	if err != nil {
+		return nil
+	}
+	const linkLimit = 128
+	links := make([]modulewebgather.BodyLink, 0)
+	doc.Find("body a[href]").EachWithBreak(func(_ int, selection *goquery.Selection) bool {
+		href, _ := selection.Attr("href")
+		target, err := base.Parse(strings.TrimSpace(href))
+		if err != nil || href == "" || target.Scheme != "https" {
+			return true
+		}
+		normalized := modulewebgather.PublicExcerptURL(target.String())
+		label := normalizeSpace(selection.Text())
+		if normalized != source && modulewebgather.SamePublicExcerptOrigin(source, normalized) && label != "" && len(label) <= 256 {
+			links = append(links, modulewebgather.BodyLink{URL: normalized, Label: label})
+		}
+		return len(links) < linkLimit
+	})
+	return links
+}
+
 func extractHTML(artifact modulewebgather.FetchArtifact, requestedExtractor string) (modulewebgather.ExtractedDocument, error) {
 	reader, err := charset.NewReader(bytes.NewReader(artifact.Body), artifact.ContentType)
 	if err != nil {
@@ -54,6 +77,12 @@ func extractHTML(artifact modulewebgather.FetchArtifact, requestedExtractor stri
 	hasPasswordForm := containsPasswordForm(doc)
 	published := htmlPublicationTime(doc, artifact.FinalURL)
 	doc.Find("script,style,noscript,svg,canvas,iframe,header,footer,nav,aside,form,button").Each(func(_ int, s *goquery.Selection) {
+		// Article headers may contain factual disclosures such as test
+		// methods and publication details. Preserve them in public evidence.
+		if requestedExtractor == modulewebgather.PublicExcerptExtractor && s.Is("header") &&
+			s.Closest("article,main,[role='main']").Length() > 0 {
+			return
+		}
 		s.Remove()
 	})
 	title := strings.TrimSpace(doc.Find("title").First().Text())
@@ -97,6 +126,11 @@ func extractHTML(artifact modulewebgather.FetchArtifact, requestedExtractor stri
 	if requestedExtractor == "go_readability" && !isNHKArticle && !isAozoraWorkHTML {
 		extractor = "html_basic"
 	}
+	var links []modulewebgather.BodyLink
+	if requestedExtractor == modulewebgather.PublicExcerptExtractor {
+		links = publicExcerptBodyLinks(doc, artifact.FinalURL)
+		extractor = requestedExtractor
+	}
 	return modulewebgather.ExtractedDocument{
 		Text:         text,
 		Title:        title,
@@ -105,6 +139,7 @@ func extractHTML(artifact modulewebgather.FetchArtifact, requestedExtractor stri
 		CanonicalURL: canonical,
 		Keywords:     []string{"web_gather", "html"},
 		Extractor:    extractor,
+		BodyLinks:    links,
 		Meta: map[string]any{
 			"html_extractor":           extractor,
 			"requested_html_extractor": requestedExtractor,

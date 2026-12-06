@@ -191,11 +191,11 @@ func researchMediaWikiQuery(objective, query string) string {
 	return titleQuery
 }
 
-func (s *researchSources) AcquireForRequest(ctx context.Context, request c.Request, candidate c.Candidate) (engine.AcquireResult, error) {
-	if candidate.ProviderID == modulewebgather.PublicWebSearchProvider && s.publicWeb != nil {
-		return s.publicWeb.acquire(ctx, request, candidate)
+func (s *researchSources) AcquireForRequest(ctx context.Context, input engine.AcquisitionRequest) (engine.AcquireResult, error) {
+	if input.Candidate.ProviderID == modulewebgather.PublicWebSearchProvider && s.publicWeb != nil {
+		return s.publicWeb.acquire(ctx, input)
 	}
-	return s.Acquire(ctx, candidate)
+	return s.Acquire(ctx, input.Candidate)
 }
 
 func (s *researchSources) Acquire(ctx context.Context, candidate c.Candidate) (engine.AcquireResult, error) {

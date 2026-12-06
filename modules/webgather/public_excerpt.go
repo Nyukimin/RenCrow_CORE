@@ -8,6 +8,7 @@ import (
 
 const PublicWebSearchProvider = "mwmbl"
 const VerifiedExcerptScope = "verified_excerpt"
+const PublicExcerptExtractor = "public_excerpt"
 const MaxVerifiedExcerptRunes = 1200
 
 // PublicExcerptURL constrains anonymous document acquisition to ordinary HTTPS

@@ -85,6 +85,9 @@ func buildResearchEngine(cfg *config.Config, searcher coreresearch.Searcher, fet
 			return nil, nil, err
 		}
 		ports.Analysis = movieCreditAnalysisPort{gateway: analysis, catalogs: routes.movieCreditCatalogs}
+		if routes.publicWeb != nil {
+			routes.publicWeb.selector = analysis
+		}
 	}
 	return &engine.Engine{PolicyRevision: tools.ResearchPolicyRevision + ":" + hex.EncodeToString(policyHash[:]), Ports: ports}, store, nil
 }

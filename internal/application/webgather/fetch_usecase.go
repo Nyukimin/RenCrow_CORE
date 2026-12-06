@@ -205,6 +205,7 @@ func (u *UseCase) FetchURL(ctx context.Context, req modulewebgather.FetchRequest
 		TextExcerpt:      modulewebgather.TextPreview(doc.Text, 4000),
 		TextTruncated:    len([]rune(doc.Text)) > 4000,
 		ExtractedText:    doc.Text,
+		BodyLinks:        doc.BodyLinks,
 		RawHash:          rawHash,
 		RawBytes:         artifact.RawBytes,
 		ExtractedChars:   len([]rune(doc.Text)),

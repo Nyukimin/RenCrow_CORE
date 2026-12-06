@@ -13,6 +13,7 @@ import (
 	coreresearch "github.com/Nyukimin/RenCrow_CORE/internal/application/research"
 	webgatherapp "github.com/Nyukimin/RenCrow_CORE/internal/application/webgather"
 	"github.com/Nyukimin/RenCrow_CORE/internal/domain/routing"
+	domainsecurity "github.com/Nyukimin/RenCrow_CORE/internal/domain/security"
 	modulewebgather "github.com/Nyukimin/RenCrow_CORE/modules/webgather"
 	c "github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/contract"
 	"github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/engine"
@@ -22,9 +23,14 @@ type publicSearchIndex interface {
 	SearchURLs(context.Context, string) ([]string, string, error)
 }
 
+type publicEvidenceSelector interface {
+	SelectPublicEvidence(context.Context, engine.AcquisitionRequest, string, string, int) (string, int, int, error)
+}
+
 type publicWebDiscovery struct {
-	index   publicSearchIndex
-	fetcher coreresearch.Fetcher
+	index    publicSearchIndex
+	fetcher  coreresearch.Fetcher
+	selector publicEvidenceSelector
 }
 
 var publicResearchLatinTerm = regexp.MustCompile(`[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*`)
@@ -78,10 +84,23 @@ func (s *publicWebDiscovery) discover(ctx context.Context, request c.Request) (e
 			return publicSearchVersionScore(b, version) - publicSearchVersionScore(a, version)
 		})
 	}
+	// For versions with a canonical detail page, do not spend extra fetches
+	// on less specific pages from the same publisher.
+	canonicalVersions := make(map[string]bool)
+	for _, target := range urls {
+		if version != "" && publicSearchVersionScore(target, version) == 2 {
+			parsed, _ := url.Parse(target)
+			canonicalVersions[parsed.Host] = true
+		}
+	}
 	var candidates []c.Candidate
 	seen := make(map[string]bool)
 	for _, target := range urls {
 		if modulewebgather.PublicExcerptURL(target) != target || seen[target] {
+			continue
+		}
+		parsed, _ := url.Parse(target)
+		if canonicalVersions[parsed.Host] && publicSearchVersionScore(target, version) < 2 {
 			continue
 		}
 		seen[target] = true
@@ -112,12 +131,14 @@ func publicSearchVersionScore(raw, version string) int {
 	return 2
 }
 
-func (s *publicWebDiscovery) acquire(ctx context.Context, request c.Request, candidate c.Candidate) (engine.AcquireResult, error) {
+func (s *publicWebDiscovery) acquire(ctx context.Context, input engine.AcquisitionRequest) (engine.AcquireResult, error) {
+	request, candidate := input.Request, input.Candidate
 	if !publicWebResearchEligible(request) || candidate.SourceKind != "web" || candidate.ProviderID != modulewebgather.PublicWebSearchProvider ||
-		modulewebgather.PublicExcerptURL(candidate.URL) != candidate.URL || candidate.QueryRef != modulewebgather.SHA256Text(publicWebSearchQuery(request)) {
+		modulewebgather.PublicExcerptURL(candidate.URL) != candidate.URL || candidate.QueryRef != modulewebgather.SHA256Text(publicWebSearchQuery(request)) ||
+		(candidate.LinkedFrom != "" && !modulewebgather.SamePublicExcerptOrigin(candidate.LinkedFrom, candidate.URL)) {
 		return engine.AcquireResult{Code: "blocked_by_policy"}, nil
 	}
-	fetched, err := s.fetcher.FetchURL(ctx, modulewebgather.FetchRequest{URL: candidate.URL, StoreStagingSet: true})
+	fetched, err := s.fetcher.FetchURL(ctx, modulewebgather.FetchRequest{URL: candidate.URL, Extractor: modulewebgather.PublicExcerptExtractor, StoreStagingSet: true})
 	if err != nil || fetched.Status != "ok" {
 		code := string(fetched.ErrorCode)
 		if strings.Contains(fetched.ErrorMessage, "robots policy did not authorize") {
@@ -126,10 +147,13 @@ func (s *publicWebDiscovery) acquire(ctx context.Context, request c.Request, can
 		return engine.AcquireResult{Code: code}, err
 	}
 	authInterstitial, _ := fetched.Diagnostics["auth_interstitial"].(bool)
-	if !modulewebgather.SamePublicExcerptOrigin(candidate.URL, fetched.FinalURL) || fetched.HTTPStatus != 200 || authInterstitial || len(fetched.SecurityWarnings) > 0 {
+	if !modulewebgather.SamePublicExcerptOrigin(candidate.URL, fetched.FinalURL) || fetched.HTTPStatus != 200 || authInterstitial ||
+		len(fetched.SecurityWarnings) > 0 || len(domainsecurity.DetectPromptInjectionWarnings(fetched.Title)) > 0 ||
+		webgatherapp.ContainsCredentialLikeText(fetched.Title) {
 		return engine.AcquireResult{Code: "blocked_by_policy"}, nil
 	}
-	if title := researchQuotedWorkTitle(request.Objective); title != "" {
+	title := researchQuotedWorkTitle(request.Objective)
+	if title != "" && candidate.LinkedFrom == "" {
 		want := strings.Join(primaryResearchWords(title), "")
 		actual := strings.Join(primaryResearchWords(fetched.Title), "")
 		if want == "" || !strings.Contains(actual, want) {
@@ -141,8 +165,42 @@ func (s *publicWebDiscovery) acquire(ctx context.Context, request c.Request, can
 		selector += " " + routing.StripQuotedAndCode(request.Query)
 	}
 	excerpt, start, end := coreresearch.PublicEvidenceExcerpt(fetched.ExtractedText, selector)
+	if s.selector != nil && (title != "" || excerpt == "") {
+		semantic, first, last, selectionErr := s.selector.SelectPublicEvidence(ctx, input, fetched.FinalURL, fetched.ExtractedText, start)
+		if selectionErr != nil {
+			return engine.AcquireResult{Code: "analysis_budget_unavailable"}, selectionErr
+		}
+		if semantic != "" {
+			excerpt, start, end = semantic, first, last
+		}
+	}
 	if excerpt == "" {
 		return engine.AcquireResult{Code: "no_relevant_body_passage"}, nil
 	}
-	return engine.AcquireResult{Document: coreresearch.NewPublicEvidenceDocument(candidate, fetched, excerpt, start, end)}, nil
+	result := engine.AcquireResult{Document: coreresearch.NewPublicEvidenceDocument(candidate, fetched, excerpt, start, end)}
+	if candidate.LinkedFrom == "" {
+		result.LinkedURL = publicResearchRelevantLink(fetched.FinalURL, fetched.BodyLinks, excerpt, selector)
+	}
+	return result, nil
+}
+
+func publicResearchRelevantLink(parent string, links []modulewebgather.BodyLink, excerpt, objective string) string {
+	questionWords := primaryResearchWords(objective)
+	passage := strings.ToLower(excerpt)
+	best, bestScore := "", 0
+	for _, link := range links {
+		if !modulewebgather.SamePublicExcerptOrigin(parent, link.URL) || !strings.Contains(passage, strings.ToLower(link.Label)) {
+			continue
+		}
+		score := 0
+		for _, word := range primaryResearchWords(link.Label) {
+			if utf8.RuneCountInString(word) >= 4 && (slices.Contains(questionWords, word) || strings.Contains(strings.ToLower(objective), word)) {
+				score++
+			}
+		}
+		if score > bestScore {
+			best, bestScore = link.URL, score
+		}
+	}
+	return best
 }

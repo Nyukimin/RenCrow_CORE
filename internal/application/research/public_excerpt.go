@@ -13,6 +13,12 @@ import (
 	c "github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/contract"
 )
 
+var publicExcerptVersion = regexp.MustCompile(`\b[0-9]+(?:\.[0-9]+){2,}(?:[-+][A-Za-z0-9.]+)?\b`)
+var publicExcerptVersionQuestion = regexp.MustCompile(`(?i)\bversion(?:s)?\b|バージョン|版番号`)
+var publicExcerptTimeQuestion = regexp.MustCompile(`(?i)[0-9０-９何数]\s*分|\bmin(?:ute)?s?\b`)
+var publicExcerptTimeValue = regexp.MustCompile(`(?i)\b[0-9]+\s*(?:min(?:ute)?s?)\b|[0-9]+\s*分`)
+var publicExcerptTemperatureQuestion = regexp.MustCompile(`(?i)°\s*[fc]|℃|℉|摂氏|華氏`)
+var publicExcerptTemperatureValue = regexp.MustCompile(`(?i)\b[0-9]{2,3}\s*(?:°\s*[fc]|degrees|℃|℉|[fc]\b)`)
 var excerptIdentityPattern = regexp.MustCompile(`^sha256:([0-9a-f]{64})#runes=([0-9]+)-([0-9]+)$`)
 
 func NewPublicEvidenceDocument(candidate c.Candidate, response modulewebgather.FetchResponse, excerpt string, start, end int) c.Document {
@@ -51,6 +57,10 @@ func validPublicEvidenceDocument(doc c.Document) bool {
 func PublicEvidenceExcerpt(text, objective string) (string, int, int) {
 	body := []rune(text)
 	terms := analysisObjectiveTrigrams(objective)
+	asksVersion := publicExcerptVersionQuestion.MatchString(objective)
+	referencedVersions := publicExcerptVersion.FindAllString(objective, -1)
+	asksMinutes := publicExcerptTimeQuestion.MatchString(objective)
+	asksTemperature := publicExcerptTemperatureQuestion.MatchString(objective)
 	const window = modulewebgather.MaxVerifiedExcerptRunes
 	score, bestStart, bestEnd := 0, 0, 0
 	if len(body) < 2 {
@@ -61,6 +71,20 @@ func PublicEvidenceExcerpt(text, objective string) (string, int, int) {
 		end := min(start+size, len(body))
 		normalized := strings.ToLower(string(body[start:end]))
 		weight := 0
+		for _, version := range referencedVersions {
+			if strings.Contains(normalized, version) {
+				weight += 6
+			}
+		}
+		if asksVersion && publicExcerptVersion.MatchString(normalized) {
+			weight += 6
+		}
+		if asksMinutes && publicExcerptTimeValue.MatchString(normalized) {
+			weight += 5
+		}
+		if asksTemperature && publicExcerptTemperatureValue.MatchString(normalized) {
+			weight += 5
+		}
 		for term := range terms {
 			if strings.Contains(normalized, term) {
 				weight++
@@ -71,6 +95,19 @@ func PublicEvidenceExcerpt(text, objective string) (string, int, int) {
 		}
 		if end == len(body) {
 			break
+		}
+	}
+	// Keep an identified version near the center of the excerpt. A window
+	// boundary can otherwise cut the sentence immediately after its version.
+	if bestEnd > bestStart {
+		windowText := string(body[bestStart:bestEnd])
+		for _, version := range referencedVersions {
+			if position := strings.Index(windowText, version); position >= 0 {
+				anchor := bestStart + utf8.RuneCountInString(windowText[:position])
+				bestStart = min(max(0, anchor-size/2), len(body)-size)
+				bestEnd = bestStart + size
+				break
+			}
 		}
 	}
 	return string(body[bestStart:bestEnd]), bestStart, bestEnd
