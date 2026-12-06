@@ -627,13 +627,6 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode bool) {
 		t.Fatalf("missed occurrence unexpectedly repeated LLM work: calls=%d", provider.calls)
 	}
 	t.Setenv("WORLD_READ_TOKEN", "fixture-world-read-credential")
-	missedMeetingSeats, err := domainmeeting.NewOccurrence(missedResolved.Config, missedResolved.Key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	missedWorld := runtimeTaskMeetingFakeWorld{declaration: missedResolved.Declaration, seats: missedMeetingSeats.WorldSeatAssignments}
-	executor.worldSnapshotReader = missedWorld
-	setRuntimeTaskMeetingFakeGather(executor, missedWorld)
 
 	unknownDueAt := due.ScheduledAt.AddDate(0, 0, 2)
 	unknownSchedule := schedule
@@ -647,6 +640,10 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode bool) {
 	if err != nil {
 		t.Fatalf("pin unknown occurrence: %v", err)
 	}
+	unknownWorld := runtimeTaskMeetingFakeWorld{declaration: unknownResolved.Declaration,
+		seats: domainmeeting.WorldSeatAssignmentsForOccurrence(unknownResolved.Key, unknownResolved.Declaration.Audience)}
+	executor.worldSnapshotReader = unknownWorld
+	setRuntimeTaskMeetingFakeGather(executor, unknownWorld)
 	now = unknownDueAt.Add(2 * time.Minute)
 	provider.failNext = true
 	if _, err := executor.ExecuteScheduledOccurrence(ctx, unknownSchedule, unknownOccurrence); !errors.Is(err, domaintask.ErrTaskMeetingExecutionUnknown) {
