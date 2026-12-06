@@ -43,7 +43,7 @@ type TaskMeetingGenerationIntent struct {
 	OccurrenceKey          string                                `json:"occurrence_key"`
 	Purpose                domaintask.TaskMeetingPurpose         `json:"purpose"`
 	RosterID               domaintask.TaskMeetingRosterID        `json:"roster_id,omitempty"`
-	BookDiscussion         *domaintask.TaskMeetingBookDiscussion  `json:"book_discussion,omitempty"`
+	BookDiscussion         *domaintask.TaskMeetingBookDiscussion `json:"book_discussion,omitempty"`
 	CoordinatorActorID     string                                `json:"coordinator_actor_id"`
 	ActorID                string                                `json:"actor_id"`
 	RequestID              core.RequestID                        `json:"generation_request_id"`
@@ -66,7 +66,7 @@ type TaskMeetingPrepareIntent struct {
 	OccurrenceKey          string                                `json:"occurrence_key"`
 	Purpose                domaintask.TaskMeetingPurpose         `json:"purpose"`
 	RosterID               domaintask.TaskMeetingRosterID        `json:"roster_id,omitempty"`
-	BookDiscussion         *domaintask.TaskMeetingBookDiscussion  `json:"book_discussion,omitempty"`
+	BookDiscussion         *domaintask.TaskMeetingBookDiscussion `json:"book_discussion,omitempty"`
 	CoordinatorActorID     string                                `json:"coordinator_actor_id"`
 	ActorID                string                                `json:"actor_id"`
 	Topic                  string                                `json:"topic,omitempty"`
@@ -457,7 +457,11 @@ func prepareTaskMeeting(ctx context.Context, boundActorID, persona string, reque
 	}
 	systemPrompt := buildTaskMeetingSystemPrompt(persona, intent.Purpose, intent.Topic != "")
 	if intent.BookDiscussion != nil {
-		systemPrompt = appendTaskMeetingBookDiscussionPrompt(systemPrompt, intent.BookDiscussion, intent.ActorID, intent.Audience, intent.Purpose)
+		if intent.Purpose == domaintask.TaskMeetingPurposeReport {
+			systemPrompt = buildTaskMeetingBookReportSystemPrompt(persona, intent.BookDiscussion, intent.ActorID, intent.Audience)
+		} else {
+			systemPrompt = appendTaskMeetingBookDiscussionPrompt(systemPrompt, intent.BookDiscussion, intent.ActorID, intent.Audience, intent.Purpose)
+		}
 	}
 	prompt := taskMeetingPromptPayload{
 		Schema:             TaskMeetingPromptSchema,
@@ -467,7 +471,9 @@ func prepareTaskMeeting(ctx context.Context, boundActorID, persona string, reque
 		Topic:              intent.Topic,
 		ConcernDescription: strings.TrimSpace(request.ConcernDescription),
 		AcceptedMessages:   make([]taskMeetingPromptSourceMessage, 0, len(request.SourceMessages)),
-		ShareableStatuses:  cloneTaskMeetingShareableStatuses(request.ShareableStatuses),
+	}
+	if intent.BookDiscussion == nil || intent.Purpose != domaintask.TaskMeetingPurposeReport {
+		prompt.ShareableStatuses = cloneTaskMeetingShareableStatuses(request.ShareableStatuses)
 	}
 	for _, source := range request.SourceMessages {
 		prompt.AcceptedMessages = append(prompt.AcceptedMessages, taskMeetingPromptSourceMessage{
@@ -666,7 +672,10 @@ func generateTaskMeeting(ctx context.Context, boundActorID string, provider llm.
 	if err := decodeTaskMeetingJSON([]byte(request.Messages[0].Content), &prompt); err != nil {
 		return TaskMeetingGeneratedResponse{}, ErrTaskMeetingActorReplay
 	}
-	return parseTaskMeetingGeneratedResponse(restored.intent.Purpose, response.Content, prompt.ShareableStatuses)
+	return parseTaskMeetingGeneratedResponseForIntentWithBookSchema(
+		restored.intent, response.Content, prompt.ShareableStatuses,
+		strings.Contains(request.SystemPrompt, taskMeetingBookReportSchemaMarker),
+	)
 }
 
 func prepareTaskMeetingReceive(ctx context.Context, boundActorID string, request TaskMeetingReceiveRequest) (TaskMeetingPreparedReceive, error) {
@@ -818,6 +827,15 @@ func validateRestoredTaskMeetingPrompt(request taskMeetingProviderRequest, invoc
 }
 
 func parseTaskMeetingGeneratedResponse(purpose domaintask.TaskMeetingPurpose, content string, statuses []TaskMeetingShareableStatus) (TaskMeetingGeneratedResponse, error) {
+	return parseTaskMeetingGeneratedResponseForIntent(TaskMeetingGenerationIntent{Purpose: purpose}, content, statuses)
+}
+
+func parseTaskMeetingGeneratedResponseForIntent(intent TaskMeetingGenerationIntent, content string, statuses []TaskMeetingShareableStatus) (TaskMeetingGeneratedResponse, error) {
+	return parseTaskMeetingGeneratedResponseForIntentWithBookSchema(intent, content, statuses, true)
+}
+
+func parseTaskMeetingGeneratedResponseForIntentWithBookSchema(intent TaskMeetingGenerationIntent, content string, statuses []TaskMeetingShareableStatus, bookReportSchema bool) (TaskMeetingGeneratedResponse, error) {
+	purpose := intent.Purpose
 	allowedTaskRefs := make(map[core.TaskID]struct{}, len(statuses))
 	for _, status := range statuses {
 		allowedTaskRefs[status.TaskRef] = struct{}{}
@@ -826,6 +844,9 @@ func parseTaskMeetingGeneratedResponse(purpose domaintask.TaskMeetingPurpose, co
 		return TaskMeetingGeneratedResponse{}, ErrTaskMeetingActorOutput
 	}
 	if purpose == domaintask.TaskMeetingPurposeReport {
+		if intent.BookDiscussion != nil {
+			return parseTaskMeetingBookReport(intent, content, !bookReportSchema)
+		}
 		var raw struct {
 			Body    string `json:"body"`
 			Current struct {
@@ -884,6 +905,80 @@ func parseTaskMeetingGeneratedResponse(purpose domaintask.TaskMeetingPurpose, co
 		return TaskMeetingGeneratedResponse{}, ErrTaskMeetingActorOutput
 	}
 	return TaskMeetingGeneratedResponse{Answer: &TaskMeetingGeneratedAnswer{Body: strings.TrimSpace(raw.Body), Kind: raw.Kind}}, nil
+}
+
+func parseTaskMeetingBookReport(intent TaskMeetingGenerationIntent, content string, legacy bool) (TaskMeetingGeneratedResponse, error) {
+	if len(content) == 0 || len(content) > TaskMeetingMaxReportBytes+4096 || intent.BookDiscussion == nil {
+		return TaskMeetingGeneratedResponse{}, ErrTaskMeetingActorOutput
+	}
+	var body string
+	var concerns *[]struct {
+		Description string `json:"description"`
+	}
+	if legacy {
+		var raw struct {
+			Body    string `json:"body"`
+			Current struct {
+				State   string       `json:"state"`
+				Text    string       `json:"text,omitempty"`
+				TaskRef *core.TaskID `json:"task_ref,omitempty"`
+			} `json:"current"`
+			Next struct {
+				State   string       `json:"state"`
+				Text    string       `json:"text,omitempty"`
+				TaskRef *core.TaskID `json:"task_ref,omitempty"`
+			} `json:"next"`
+			ConcernDeclaration *string `json:"concern_declaration"`
+			Concerns           *[]struct {
+				Description string `json:"description"`
+			} `json:"concerns"`
+		}
+		if decodeTaskMeetingJSON([]byte(content), &raw) != nil {
+			return TaskMeetingGeneratedResponse{}, ErrTaskMeetingActorOutput
+		}
+		body, concerns = raw.Body, raw.Concerns
+	} else {
+		var raw struct {
+			Body     string `json:"body"`
+			Concerns *[]struct {
+				Description string `json:"description"`
+			} `json:"concerns"`
+		}
+		if decodeTaskMeetingJSON([]byte(content), &raw) != nil {
+			return TaskMeetingGeneratedResponse{}, ErrTaskMeetingActorOutput
+		}
+		body, concerns = raw.Body, raw.Concerns
+	}
+	if !validGeneratedBody(body, TaskMeetingMaxReportBytes) || concerns == nil || len(*concerns) > 1 {
+		return TaskMeetingGeneratedResponse{}, ErrTaskMeetingActorOutput
+	}
+	audience := domaintask.TaskMeetingBookClubAudienceFor(intent.BookDiscussion.FacilitatorID)
+	if len(audience) != domaintask.TaskMeetingBookClubAudienceSize || !containsTaskMeetingActor(audience, intent.ActorID) {
+		return TaskMeetingGeneratedResponse{}, ErrTaskMeetingActorOutput
+	}
+	lastSpeaker := audience[len(audience)-1]
+	isFinal := intent.ActorID == lastSpeaker
+	if isFinal && len(*concerns) != 1 || !isFinal && len(*concerns) != 0 {
+		return TaskMeetingGeneratedResponse{}, ErrTaskMeetingActorOutput
+	}
+	validatedConcerns := make([]string, 0, len(*concerns))
+	for _, concern := range *concerns {
+		value := strings.TrimSpace(concern.Description)
+		if value == "" || len(value) > 512 {
+			return TaskMeetingGeneratedResponse{}, ErrTaskMeetingActorOutput
+		}
+		validatedConcerns = append(validatedConcerns, value)
+	}
+	declaration := domainmeeting.ConcernsNone
+	if isFinal {
+		declaration = domainmeeting.ConcernsListed
+	}
+	return TaskMeetingGeneratedResponse{Report: &TaskMeetingGeneratedReport{
+		Body:               strings.TrimSpace(body),
+		Current:            TaskMeetingGeneratedReportField{State: domainmeeting.ReportFieldNone},
+		Next:               TaskMeetingGeneratedReportField{State: domainmeeting.ReportFieldUndecided},
+		ConcernDeclaration: declaration, Concerns: validatedConcerns,
+	}}, nil
 }
 
 func taskMeetingGenerationIntentFromPrepare(source TaskMeetingPrepareIntent, inputSHA256 string) TaskMeetingGenerationIntent {
