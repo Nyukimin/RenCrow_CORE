@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/config"
 	coreresearch "github.com/Nyukimin/RenCrow_CORE/internal/application/research"
@@ -72,6 +73,9 @@ type researchSources struct {
 }
 
 func (s *researchSources) discoveryEligible(input engine.DiscoveryRequest) bool {
+	if input.Provider.ProviderID == provider.MediaWikiID && slices.Equal(input.Request.SourceKinds, []string{"web"}) && input.Request.Provider == "" {
+		return !input.Request.Outputs.Evidence.RequirePrimary && routing.AllowsSecondaryResearchSource(input.Request.Objective)
+	}
 	if input.Provider.ProviderID == modulewebgather.MovieCreditCatalogProvider {
 		return s.web != nil && movieCreditSource(s.movieCreditCatalogs, input.Request.Objective) != ""
 	}
@@ -93,7 +97,25 @@ func (s *researchSources) Discover(ctx context.Context, req engine.DiscoveryRequ
 	if !ok {
 		source = s.web
 	}
+	wikiWeb := req.Provider.ProviderID == provider.MediaWikiID && slices.Equal(req.Request.SourceKinds, []string{"web"})
+	if wikiWeb {
+		req.Request.Query = researchMediaWikiQuery(req.Request.Objective, req.Request.Query)
+	}
 	result, err := source.Discover(ctx, req)
+	if wikiWeb {
+		result.Candidates = result.Candidates[:min(3, len(result.Candidates))]
+		for i := range result.Candidates {
+			result.Candidates[i].SourceKind = "web"
+		}
+	}
+	if req.Provider.ProviderID == modulewebgather.GoogleBrowserSearchProvider && req.Request.Mode != "search_only" && s.policy != nil && routing.AllowsSecondaryResearchSource(req.Request.Objective) {
+		// An unauthorized URL cannot yield body evidence. Keep the fetch
+		// budget available for results the owner can retain or a bounded retry.
+		result.Candidates = slices.DeleteFunc(result.Candidates, func(candidate c.Candidate) bool {
+			retained, _ := s.policy(ctx, candidate)
+			return !retained
+		})
+	}
 	if routing.ExplicitEigaWorkPageVerification(req.Request.Objective) {
 		result.Candidates = slices.DeleteFunc(result.Candidates, func(candidate c.Candidate) bool {
 			if !modulewebgather.IsEigaMovieURL(candidate.URL) || s.policy == nil {
@@ -104,6 +126,18 @@ func (s *researchSources) Discover(ctx context.Context, req engine.DiscoveryRequ
 		})
 	}
 	return result, err
+}
+
+func researchMediaWikiQuery(objective, query string) string {
+	title := researchQuotedWorkTitle(objective)
+	if title == "" {
+		return query
+	}
+	prefix := strings.TrimSpace(objective[:quotedWorkTitle.FindStringIndex(objective)[0]])
+	if prefix != "" && utf8.RuneCountInString(prefix) <= 12 && !strings.ContainsAny(prefix, " 、。！？?") {
+		return title + " " + prefix
+	}
+	return title
 }
 
 func (s *researchSources) Acquire(ctx context.Context, candidate c.Candidate) (engine.AcquireResult, error) {
@@ -126,9 +160,20 @@ func (s *researchSources) Acquire(ctx context.Context, candidate c.Candidate) (e
 	if !retained || (publisherWork && !primary) {
 		return engine.AcquireResult{Code: "blocked_by_policy"}, nil
 	}
-	result, err := source.Acquire(ctx, candidate)
+	wikiWeb := candidate.ProviderID == provider.MediaWikiID && candidate.SourceKind == "web"
+	sourceCandidate := candidate
+	if wikiWeb {
+		sourceCandidate.SourceKind = provider.MediaWikiID
+	}
+	result, err := source.Acquire(ctx, sourceCandidate)
 	if err != nil || result.Code != "" {
 		return result, err
+	}
+	if wikiWeb {
+		result.Document.SourceKind = candidate.SourceKind
+		// The report cites FinalURL. Give it the very revision whose body
+		// was verified by the provider, while preserving the article URL.
+		result.Document.FinalURL = result.Document.SourceRef
 	}
 	if candidate.ProviderID == modulewebgather.MovieCreditCatalogProvider && !movieCreditDocumentMatches(candidate, result.Document) {
 		return engine.AcquireResult{Code: "document_identity_mismatch"}, nil
@@ -230,7 +275,7 @@ func configureResearchSources(cfg config.ResearchConfig, web *coreresearch.Adapt
 				return nil, nil, err
 			}
 			routes.sources[id] = source
-			kinds = []string{provider.MediaWikiID}
+			kinds = []string{provider.MediaWikiID, "web"}
 		case provider.PyPIID:
 			if len(cfg.PyPIAllowedLicenses) == 0 {
 				return nil, nil, fmt.Errorf("PyPI requires an explicit retention license allowlist")

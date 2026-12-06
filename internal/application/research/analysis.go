@@ -22,6 +22,7 @@ import (
 
 	"github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/contract"
 	"github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/engine"
+	"github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/provider"
 )
 
 const (
@@ -35,6 +36,9 @@ const (
 	analysisMaxClaimTextRunes     = 600
 	analysisMaxParagraphIDs       = 3
 	analysisMaxUnresolved         = 8
+	analysisWikiLeadRunes         = 1600
+	analysisWikiWindowRunes       = 600
+	analysisWikiRelevantWindows   = 3
 )
 
 var errAnalysisUnavailable = errors.New("research analysis: unavailable")
@@ -181,7 +185,7 @@ func (p *HTTPAnalysisPort) Analyze(ctx context.Context, request engine.AnalysisR
 	if request.MaxCalls < 2 {
 		return result, fmt.Errorf("%w: two analysis calls are required", errAnalysisUnavailable)
 	}
-	paragraphs, sources, err := buildAnalysisParagraphs(ctx, request.Collection)
+	paragraphs, sources, err := buildAnalysisParagraphs(ctx, request.Collection, request.Objective)
 	if err != nil {
 		return result, fmt.Errorf("%w: %v", errAnalysisUnavailable, err)
 	}
@@ -355,7 +359,7 @@ func decodeStrictAnalysisJSON(data []byte, target any) error {
 	return nil
 }
 
-func buildAnalysisParagraphs(ctx context.Context, collection contract.Collection) ([]analysisParagraph, map[string]paragraphSource, error) {
+func buildAnalysisParagraphs(ctx context.Context, collection contract.Collection, objective string) ([]analysisParagraph, map[string]paragraphSource, error) {
 	if len(collection.Documents) == 0 {
 		return nil, nil, errors.New("collection has no documents")
 	}
@@ -370,10 +374,6 @@ func buildAnalysisParagraphs(ctx context.Context, collection contract.Collection
 		if strings.TrimSpace(document.ID) == "" || strings.TrimSpace(document.Text) == "" {
 			return nil, nil, errors.New("collection contains a document without ID or complete text")
 		}
-		if len(document.Text) > analysisMaxRequestBytes-inputBytes {
-			return nil, nil, errors.New("complete collection text exceeds Gateway 128 KiB request limit")
-		}
-		inputBytes += len(document.Text)
 		if _, duplicate := documentIDs[document.ID]; duplicate {
 			return nil, nil, fmt.Errorf("collection repeats document %q", document.ID)
 		}
@@ -382,7 +382,7 @@ func buildAnalysisParagraphs(ctx context.Context, collection contract.Collection
 		if document.ExtractedHash != hex.EncodeToString(digest[:]) {
 			return nil, nil, fmt.Errorf("document %q text does not match its extracted hash", document.ID)
 		}
-		segments, err := analysisDocumentParagraphs(document)
+		segments, err := analysisDocumentParagraphs(document, objective)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -396,6 +396,10 @@ func buildAnalysisParagraphs(ctx context.Context, collection contract.Collection
 			sourceURL, _ = canonicalHTTPURL(document.FinalURL)
 		}
 		for _, segment := range segments {
+			if len(segment.text) > analysisMaxRequestBytes-inputBytes {
+				return nil, nil, errors.New("collection passages exceed Gateway 128 KiB request limit")
+			}
+			inputBytes += len(segment.text)
 			id := fmt.Sprintf("p%06d", len(paragraphs)+1)
 			paragraphs = append(paragraphs, analysisParagraph{ID: id, DocumentID: document.ID, SourceURL: sourceURL, Text: segment.text})
 			sources[id] = paragraphSource{documentID: document.ID, hash: document.ExtractedHash, start: segment.start, end: segment.end, page: segment.page}
@@ -410,7 +414,10 @@ type paragraphSegment struct {
 	page       int
 }
 
-func analysisDocumentParagraphs(document contract.Document) ([]paragraphSegment, error) {
+func analysisDocumentParagraphs(document contract.Document, objective string) ([]paragraphSegment, error) {
+	if document.ProviderID == provider.MediaWikiID && document.SourceKind == "web" && document.ContentScope == "revision_text" {
+		return mediaWikiAnalysisPassages(document.Text, objective), nil
+	}
 	if len(document.PDFPages) == 0 {
 		return splitAnalysisParagraphs(document.Text), nil
 	}
@@ -428,6 +435,47 @@ func analysisDocumentParagraphs(document contract.Document) ([]paragraphSegment,
 		}
 	}
 	return segments, nil
+}
+
+// Keep the infobox and lead, then select exact article passages using shared
+// character trigrams so Japanese questions do not require word boundaries.
+func mediaWikiAnalysisPassages(text, objective string) []paragraphSegment {
+	textRunes := []rune(text)
+	leadEnd := min(len(textRunes), analysisWikiLeadRunes)
+	passages := splitAnalysisParagraphs(string(textRunes[:leadEnd]))
+	objectiveRunes := []rune(strings.ToLower(objective))
+	terms := make(map[string]bool)
+	for start := 0; start+3 <= len(objectiveRunes); start++ {
+		term := string(objectiveRunes[start : start+3])
+		if !strings.ContainsFunc(term, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) }) {
+			terms[term] = true
+		}
+	}
+	type rankedPassage struct {
+		paragraphSegment
+		score int
+	}
+	var matches []rankedPassage
+	for start := leadEnd; start < len(textRunes); start += analysisWikiWindowRunes {
+		end := min(start+analysisWikiWindowRunes, len(textRunes))
+		body := string(textRunes[start:end])
+		normalized := strings.ToLower(body)
+		score := 0
+		for term := range terms {
+			if strings.Contains(normalized, term) {
+				score++
+			}
+		}
+		if score > 0 {
+			matches = append(matches, rankedPassage{paragraphSegment{text: body, start: start, end: end}, score})
+		}
+	}
+	slices.SortStableFunc(matches, func(a, b rankedPassage) int { return b.score - a.score })
+	for _, match := range matches[:min(len(matches), analysisWikiRelevantWindows)] {
+		passages = append(passages, match.paragraphSegment)
+	}
+	slices.SortFunc(passages, func(a, b paragraphSegment) int { return a.start - b.start })
+	return passages
 }
 
 func splitAnalysisParagraphs(text string) []paragraphSegment {

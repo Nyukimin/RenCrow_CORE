@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"io"
+	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -10,6 +13,7 @@ import (
 	coreresearch "github.com/Nyukimin/RenCrow_CORE/internal/application/research"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/toolloop"
 	webgatherapp "github.com/Nyukimin/RenCrow_CORE/internal/application/webgather"
+	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation/l1sqlite"
 	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/webgather"
 	"github.com/Nyukimin/RenCrow_CORE/modules/browseractor"
 	"github.com/Nyukimin/RenCrow_CORE/modules/core"
@@ -18,6 +22,82 @@ import (
 	"github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/engine"
 	"github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/provider"
 )
+
+type wikiResearchTransport func(*http.Request) (*http.Response, error)
+
+func (f wikiResearchTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestGeneralResearchUsesPinnedWikiBodyOnlyAfterGoogle(t *testing.T) {
+	const google = modulewebgather.GoogleBrowserSearchProvider
+	const objective = "ゲーム『作品名』が最初に発売された機種を調べて。出典も教えて。"
+	const canonical = "https://ja.wikipedia.org/wiki/Game"
+	const pinned = "https://ja.wikipedia.org/w/index.php?oldid=99"
+	for _, blocked := range []bool{false, true} {
+		t.Run(map[bool]string{false: "google_body", true: "secondary_body"}[blocked], func(t *testing.T) {
+			cfg := &config.Config{Research: config.ResearchConfig{
+				Enabled: true, ArtifactRoot: t.TempDir(), MediaWikiSite: "ja",
+				PermittedProviders:            []string{google, provider.MediaWikiID},
+				ProviderRetentionAllowedHosts: map[string][]string{google: {"example.org"}, provider.MediaWikiID: {"ja.wikipedia.org"}},
+			}}
+			browser := &researchBrowserSearchFixture{empty: blocked}
+			search := webgatherapp.NewSearchUseCase(nil, map[string]modulewebgather.SearchProvider{google: webgather.NewGoogleBrowserSearchProvider(browser)})
+			l1, err := l1sqlite.NewL1SQLiteStore(filepath.Join(t.TempDir(), "l1.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = l1.Close() })
+			e, store, err := buildResearchEngine(cfg, search, researchTestFetcher{}, l1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			var wikiCalls int
+			wiki, err := provider.NewMediaWiki("ja", provider.Policy{Retain: true}, wikiResearchTransport(func(r *http.Request) (*http.Response, error) {
+				wikiCalls++
+				q := r.URL.Query()
+				var body string
+				switch {
+				case q.Get("srsearch") == "作品名 ゲーム":
+					body = `{"query":{"search":[{"pageid":7,"title":"Game"}]}}`
+				case q.Get("pageids") == "7":
+					body = `{"query":{"pages":[{"pageid":7,"title":"Game","fullurl":"` + canonical + `","revisions":[{"revid":99}]}]}}`
+				case q.Get("oldid") == "99":
+					body = `{"parse":{"pageid":7,"title":"Game","revid":99,"text":"<p>Published for Example Console.</p>"}}`
+				default:
+					t.Fatalf("unexpected MediaWiki request: %v", q)
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			routes := e.Ports.Discovery.(*researchSources)
+			routes.sources[provider.MediaWikiID] = wiki
+			for _, objective := range []string{"作品を公式サイトの資料で調べて。出典も教えて。", "資料は一次情報だけで調べて。出典も教えて。"} {
+				if routes.discoveryEligible(engine.DiscoveryRequest{Request: c.Request{Objective: objective, SourceKinds: []string{"web"}}, Provider: c.Capability{ProviderID: provider.MediaWikiID}}) {
+					t.Fatalf("secondary source allowed for %q", objective)
+				}
+			}
+			env := c.Envelope{TaskID: string(core.NewTaskID()), RunID: string(core.NewRunID()), TraceID: string(core.NewTraceID()), RequestID: string(core.NewRequestID()), Actor: "mio", DataScope: "user", OwnerID: "user:test", PolicyRevision: e.PolicyRevision}
+			request := c.Request{SchemaVersion: c.RequestSchema, Objective: objective, Query: "作品名 発売 機種", Mode: "collect", SourceKinds: []string{"web"}}
+			request.Outputs.Report = c.ReportRequirement{Required: true, Format: "markdown"}
+			result, err := e.Run(context.Background(), env, request)
+			if err != nil || result.Status != "succeeded" || len(result.SearchPath) == 0 || result.SearchPath[0].ProviderID != google || result.VerifiedEvidence == nil || result.VerifiedEvidence.Documents != 1 || result.Counts.RecordsSaved != 1 || len(result.Receipts) != 1 {
+				t.Fatalf("unexpected search outcome = %+v, %v", result, err)
+			}
+			if _, err := e.Ports.Owner.Verify(context.Background(), env, result.Receipts[0]); err != nil {
+				t.Fatal(err)
+			}
+			if blocked {
+				if wikiCalls != 3 || len(result.SearchPath) != 2 || result.SearchPath[1].ProviderID != provider.MediaWikiID || !strings.Contains(result.Report, pinned) || result.Candidates[0].URL != canonical {
+					t.Fatalf("pinned secondary source missing: calls=%d result=%+v", wikiCalls, result)
+				}
+			} else if wikiCalls != 0 || len(result.SearchPath) != 1 || !strings.Contains(result.Report, "https://example.org/evidence") {
+				t.Fatalf("Google body acquisition should suffice: calls=%d result=%+v", wikiCalls, result)
+			}
+		})
+	}
+}
 
 type researchSourceSpy struct {
 	searched, acquired int

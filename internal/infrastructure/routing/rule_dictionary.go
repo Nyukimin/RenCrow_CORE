@@ -181,6 +181,10 @@ func (d *RuleDictionary) MatchWithSourceVerification(t conversation.TurnInput) (
 		return routing.RouteCODE2, 0.9, true, false
 	}
 
+	if !hasRuleFileReference(message) && routing.ExplicitSourcedFactRequest(message) {
+		return routing.RouteRESEARCH, 0.95, true, true
+	}
+
 	// ルールを順番にチェック
 	for _, rule := range d.rules {
 		for _, keyword := range rule.keywords {

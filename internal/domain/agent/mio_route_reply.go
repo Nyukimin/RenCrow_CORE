@@ -80,13 +80,14 @@ type MioRetrievalResult struct {
 // MioResearchTerminal is the source-owned terminal status and receipts. It is
 // carried on the fenced draft and never passed back to an LLM continuation.
 type MioResearchTerminal struct {
-	RunID             string               `json:"run_id"`
-	Status            string               `json:"status"`
-	Missing           []string             `json:"missing,omitempty"`
-	Receipts          []string             `json:"receipts,omitempty"`
-	Report            string               `json:"report,omitempty"`
-	SearchTermination string               `json:"search_termination,omitempty"`
-	Evidence          *MioResearchEvidence `json:"verified_evidence,omitempty"`
+	RunID                    string               `json:"run_id"`
+	Status                   string               `json:"status"`
+	Missing                  []string             `json:"missing,omitempty"`
+	Receipts                 []string             `json:"receipts,omitempty"`
+	Report                   string               `json:"report,omitempty"`
+	SearchTermination        string               `json:"search_termination,omitempty"`
+	SecondarySearchAttempted bool                 `json:"secondary_search_attempted,omitempty"`
+	Evidence                 *MioResearchEvidence `json:"verified_evidence,omitempty"`
 }
 
 type MioResearchEvidence struct {
@@ -296,6 +297,9 @@ func mioResearchTerminalResponse(result MioResearchTerminal) string {
 	receiptText := ""
 	if len(result.Receipts) > 0 {
 		receiptText = " Verified receipt digests: " + strings.Join(result.Receipts, ", ") + "."
+	}
+	if result.SecondarySearchAttempted {
+		receiptText += "\n\n補完検索にMediaWikiを使用しました。Wikipediaの記事は二次資料です。"
 	}
 	if result.Status == "succeeded" && strings.TrimSpace(result.Report) != "" {
 		return strings.TrimSpace(result.Report) + "\n\nResearch receipt: run " + result.RunID + ", status " + result.Status + "." + receiptText

@@ -228,7 +228,7 @@ func validResearchStagingEvidence(item l1sqlite.L1StagingItem, envelope c.Envelo
 	}
 	doc := researchDocumentFromStagingMeta(item)
 	metaScope, _ := item.Meta["research_scope"].(string)
-	if policyBoundResearchSource(doc.SourceKind) && metaString(item.Meta, "research_policy_revision") != envelope.PolicyRevision {
+	if policyBoundResearchSource(doc.SourceKind, doc.ProviderID) && metaString(item.Meta, "research_policy_revision") != envelope.PolicyRevision {
 		return false
 	}
 	metaNamespace, _ := item.Meta["research_namespace"].(string)

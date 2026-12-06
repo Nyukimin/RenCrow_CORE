@@ -141,6 +141,23 @@ func TestAnalysisQuestionLeavesCitationRequestWithoutFetchedURLs(t *testing.T) {
 	}
 }
 
+func TestMediaWikiAnalysisPassagesPreserveOffsetsBeyondLead(t *testing.T) {
+	const fact = "探査機が試料を持ち帰った小惑星の名前はリュウグウ。"
+	text := "冒頭の解説。" + strings.Repeat("その他情報。", 1500) + fact + strings.Repeat("末尾の参考資料。", 1000)
+	runes := []rune(text)
+	passages := mediaWikiAnalysisPassages(text, "探査機が試料を持ち帰った小惑星の名前を調べて")
+	var found bool
+	for _, passage := range passages {
+		if passage.text != string(runes[passage.start:passage.end]) {
+			t.Fatalf("passage offset does not match the frozen revision: %+v", passage)
+		}
+		found = found || strings.Contains(passage.text, fact)
+	}
+	if !found || len(passages) > 1+analysisWikiRelevantWindows || passages[0].start != 0 {
+		t.Fatalf("expected bounded lead and supporting article text, got %d passages, found=%v", len(passages), found)
+	}
+}
+
 func TestHTTPAnalysisPortProducesPhysicalPDFPageLocators(t *testing.T) {
 	request := testAnalysisRequest()
 	document := &request.Collection.Documents[0]

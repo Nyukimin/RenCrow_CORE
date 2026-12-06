@@ -144,6 +144,11 @@ func (r *runtimeMioRetrieval) retrieveResearch(ctx context.Context, input domain
 		RunID: result.RunID, Status: result.Status, Missing: append([]string(nil), result.Missing...),
 		Report: result.Report, SearchTermination: result.SearchTermination,
 	}
+	for _, attempt := range result.SearchPath {
+		if attempt.SourceKind == "web" && attempt.ProviderID == "mediawiki" && attempt.Trigger != "" {
+			terminal.SecondarySearchAttempted = true
+		}
+	}
 	if result.VerifiedEvidence != nil {
 		terminal.Evidence = &domainagent.MioResearchEvidence{
 			Documents: result.VerifiedEvidence.Documents, IndependentSources: result.VerifiedEvidence.IndependentSources,

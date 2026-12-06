@@ -112,13 +112,15 @@ llm_gateway:
 research:
   enabled: false
   # artifact_root: "/absolute/path/to/RenCrow_Tools/research"
-  # permitted_providers: ["google_browser", "bing_rss"]  # 先頭の適格な provider を選択
+  # permitted_providers: ["google_browser", "mediawiki"]  # 先頭の適格な provider を選択
+  # mediawiki_site: ja
   # For a named official schema.org Movie catalog serving director credits,
   # enable movie_credit_catalog and approve its host for that provider and primary_hosts.
   # movie_credit_catalogs:
   #   スタジオジブリ: https://www.ghibli.jp/works/
   # provider_retention_allowed_hosts:
   #   google_browser: ["example.org"]  # 検索で見つけた本文の取得・保存を許可するホスト
+  #   mediawiki: ["ja.wikipedia.org"]  # 二次資料として対象記事の版を取得する場合
   # mediawiki_publisher_links を使う場合は permitted_providers に mediawiki と
   # mediawiki_publisher_links を指定し、後者の provider_retention_allowed_hosts と
   # primary_hosts の両方に、使う出典のホストを指定する。

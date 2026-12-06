@@ -575,7 +575,7 @@ func (a *Adapters) Verify(ctx context.Context, envelope c.Envelope, receipt c.Re
 	finalURL, finalErr := canonicalHTTPURL(metaString(meta, "final_url"))
 	sourceID := modulewebgather.SourceIDFromURL(finalURL)
 	doc := researchDocumentFromStagingMeta(item)
-	if policyBoundResearchSource(doc.SourceKind) && metaString(meta, "research_policy_revision") != envelope.PolicyRevision {
+	if policyBoundResearchSource(doc.SourceKind, doc.ProviderID) && metaString(meta, "research_policy_revision") != envelope.PolicyRevision {
 		return c.Receipt{}, errors.New("research source retention policy must be revalidated")
 	}
 	if originalErr != nil || finalErr != nil || item.SourceURL != finalURL || item.SourceID != sourceID || researchEventID(sourceID, finalURL, receipt.Digest, doc) != receipt.AuditRef ||
@@ -644,6 +644,18 @@ func validResearchDocumentIdentity(doc c.Document) bool {
 		}
 	case doc.SourceKind == "mediawiki" && doc.ProviderID == "mediawiki" && doc.ContentScope == "revision_text":
 		return doc.Revision != ""
+	case doc.SourceKind == "web" && doc.ProviderID == "mediawiki" && doc.ContentScope == "revision_text":
+		article, articleErr := url.Parse(doc.OriginalURL)
+		if articleErr != nil || article.Scheme != "https" || article.User != nil ||
+			(article.Host != "ja.wikipedia.org" && article.Host != "en.wikipedia.org") ||
+			!strings.HasPrefix(article.Path, "/wiki/") || article.RawQuery != "" || article.Fragment != "" {
+			return false
+		}
+		if doc.Revision == "" || strings.ContainsFunc(doc.Revision, func(r rune) bool { return r < '0' || r > '9' }) {
+			return false
+		}
+		pinned := article.Scheme + "://" + article.Host + "/w/index.php?oldid=" + doc.Revision
+		return doc.SourceRef == pinned && doc.FinalURL == pinned
 	case doc.SourceKind == "pypi" && doc.ProviderID == "pypi" && doc.ContentScope == "package_description":
 		return doc.Revision != ""
 	case doc.SourceKind == "github" && doc.ProviderID == "github" && doc.ContentScope == "repository_readme":
@@ -664,12 +676,12 @@ func validResearchDocumentIdentity(doc c.Document) bool {
 	return false
 }
 
-func policyBoundResearchSource(kind string) bool {
+func policyBoundResearchSource(kind, providerID string) bool {
 	switch kind {
 	case "mediawiki", "pypi", "github", "huggingface", "arxiv":
 		return true
 	default:
-		return false
+		return kind == "web" && providerID == "mediawiki"
 	}
 }
 
