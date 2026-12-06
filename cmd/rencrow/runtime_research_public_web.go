@@ -33,6 +33,9 @@ type publicWebDiscovery struct {
 	selector publicEvidenceSelector
 }
 
+// Indexes may distinguish typeset apostrophes from their plain-text forms.
+var publicResearchApostrophes = strings.NewReplacer("‘", "'", "’", "'", "ʼ", "'")
+
 var publicResearchLatinTerm = regexp.MustCompile(`[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*`)
 var publicResearchVersion = regexp.MustCompile(`\b[0-9]+(?:\.[0-9]+)+\b`)
 var publicResearchCitationSuffix = regexp.MustCompile(`[。！？?！、, \t]*(?:出典(?:の)?(?:URL)?|根拠)(?:も|を)(?:教えて|示して)(?:ください)?[。！？?！ \t]*$`)
@@ -46,12 +49,13 @@ func publicWebResearchEligible(request c.Request) bool {
 
 func publicWebSearchQuery(request c.Request) string {
 	if title := researchQuotedWorkTitle(request.Objective); title != "" {
-		return title
+		return publicResearchApostrophes.Replace(title)
 	}
 	query := strings.TrimSpace(publicResearchCitationSuffix.ReplaceAllString(request.Query, ""))
 	if query == "" {
 		query = strings.TrimSpace(publicResearchCitationSuffix.ReplaceAllString(request.Objective, ""))
 	}
+	query = publicResearchApostrophes.Replace(query)
 	latin := publicResearchLatinTerm.FindAllString(query, -1)
 	if strings.ContainsFunc(query, func(r rune) bool { return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana) }) &&
 		len(latin) >= 2 && publicResearchVersion.MatchString(query) {

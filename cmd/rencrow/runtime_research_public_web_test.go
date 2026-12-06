@@ -118,3 +118,12 @@ func TestPublicWebFallbackCommitsOnlyBodyExcerptWithExactReadback(t *testing.T) 
 		t.Fatal("blocked promotion changed the run receipt", err)
 	}
 }
+
+func TestPublicWebSearchNormalizesTypographicApostrophes(t *testing.T) {
+	for _, title := range []string{"An Editor’s Notes", "An Editor‘s Notes", "An Editor's Notes"} {
+		request := c.Request{Objective: "「" + title + "」で紹介している事例は何？ 出典も教えて。"}
+		if got := publicWebSearchQuery(request); got != "An Editor's Notes" {
+			t.Fatalf("index query %q from title %q", got, title)
+		}
+	}
+}
