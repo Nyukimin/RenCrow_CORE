@@ -156,6 +156,7 @@ func TestCurrentRoutineActivityProjectsSleepAndRequiresFreshSameRoomForRest(t *t
 	runtime.cfg = &config.Config{Heartbeat: config.HeartbeatConfig{Routine: config.RoutineHeartbeatConfig{SharedRooms: []string{"living"}}}}
 	runtime.worldActorIDs = map[string]string{"mio-world": "mio"}
 	worldRoom := "living"
+	worldSlot := ""
 	worldActivityID := ""
 	worldActivityKind := ""
 	var requests int
@@ -165,7 +166,7 @@ func TestCurrentRoutineActivityProjectsSleepAndRequiresFreshSameRoomForRest(t *t
 			"schema_version": 1, "world_id": "world", "timeline_id": "timeline", "timeline_epoch": "epoch",
 			"state_seq": requests, "state_hash": strings.Repeat("0", 64),
 			"state": map[string]any{"actors": map[string]any{"mio-world": map[string]any{
-				"room_id": worldRoom, "activity_id": worldActivityID, "activity_kind": worldActivityKind,
+				"room_id": worldRoom, "slot_id": worldSlot, "activity_id": worldActivityID, "activity_kind": worldActivityKind,
 			}}},
 			"home_move_points": map[string]any{},
 		})
@@ -189,9 +190,14 @@ func TestCurrentRoutineActivityProjectsSleepAndRequiresFreshSameRoomForRest(t *t
 	if err != nil || got.OngoingActivity != "waiting" || requests != 3 {
 		t.Fatalf("same-room active WORLD projection = %+v, %v requests=%d; want waiting", got, err, requests)
 	}
+	worldRoom, worldSlot, worldActivityID, worldActivityKind = "dining", "dining-window-north", "", ""
+	got, err = runtime.CurrentRoutineActivity(ctx, "mio")
+	if err != nil || got.OngoingActivity != "rest" || requests != 4 {
+		t.Fatalf("dining rest seat projection = %+v, %v requests=%d", got, err, requests)
+	}
 	clock = clock.Add(time.Hour)
 	got, err = runtime.CurrentRoutineActivity(ctx, "mio")
-	if err != nil || got.OngoingActivity != "waiting" || requests != 3 {
+	if err != nil || got.OngoingActivity != "waiting" || requests != 4 {
 		t.Fatalf("expired rest projection = %+v, %v requests=%d; expired window must skip WORLD read", got, err, requests)
 	}
 	afterProjection := readTaskState()

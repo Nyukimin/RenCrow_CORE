@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/viewer"
@@ -12,7 +13,7 @@ import (
 )
 
 // CurrentRoutineActivity reads durable routine state and, for relaxation,
-// verifies that WORLD still places the actor in the exact confirmed room.
+// verifies that WORLD places the actor in the confirmed room or a HOUSE rest seat.
 // It never creates tasks or writes routine state.
 func (r *agentRoutineRuntime) CurrentRoutineActivity(ctx context.Context, actorID string) (viewer.RoutineActivity, error) {
 	values, err := r.CurrentRoutineActivities(ctx, []string{actorID})
@@ -123,7 +124,8 @@ func (r *agentRoutineRuntime) CurrentRoutineActivities(ctx context.Context, acto
 		}
 		if _, isMoveCandidate := moveCandidates[actorID]; !isMoveCandidate {
 			window := restCandidates[actorID]
-			if actor.Present && actor.RoomID == window.RoomID && actor.ActivityID == "" && actor.ActivityKind == "" {
+			inRestSeat := slices.Contains(livingRestSlots, actor.SlotID) && livingSeatRoom(actor.SlotID) == actor.RoomID
+			if actor.Present && (actor.RoomID == window.RoomID || inRestSeat) && actor.ActivityID == "" && actor.ActivityKind == "" {
 				result[actorID] = viewer.RoutineActivity{Availability: "available", OngoingActivity: "rest"}
 			} else {
 				result[actorID] = viewer.RoutineActivity{Availability: "available", OngoingActivity: "waiting"}
