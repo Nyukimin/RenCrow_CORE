@@ -169,6 +169,36 @@ func (s *Service) RunDueSchedule(ctx context.Context, scheduleID string) (domain
 	return log, true, err
 }
 
+// RunPendingSchedule resumes only the exact due occurrence already persisted
+// as pending. It uses the same owner executor and run persistence as normal
+// due delivery while allowing an explicit owner wake to skip the retry timer.
+func (s *Service) RunPendingSchedule(ctx context.Context, scheduleID, expectedOccurrenceKey string) (domainscheduler.RunLog, bool, error) {
+	if s == nil || s.store == nil || strings.TrimSpace(expectedOccurrenceKey) == "" {
+		return domainscheduler.RunLog{}, false, fmt.Errorf("pending scheduler occurrence is unavailable")
+	}
+	schedule, err := s.findSchedule(ctx, scheduleID)
+	if err != nil {
+		return domainscheduler.RunLog{}, false, err
+	}
+	if !schedule.Enabled || schedule.PendingOccurrenceAt == nil || schedule.PendingOccurrenceAt.IsZero() || !timingAllowsStart(schedule, s.now().UTC()) {
+		return domainscheduler.RunLog{}, false, nil
+	}
+	scheduled := *schedule.PendingOccurrenceAt
+	zone := "UTC"
+	if schedule.Timing != nil && schedule.Timing.Timezone != "" {
+		zone = schedule.Timing.Timezone
+	}
+	occurrenceKey, err := domainscheduler.OccurrenceKey(schedule, scheduled, zone)
+	if err != nil {
+		return domainscheduler.RunLog{}, false, err
+	}
+	if occurrenceKey != expectedOccurrenceKey {
+		return domainscheduler.RunLog{}, false, nil
+	}
+	log, err := s.runOccurrence(ctx, schedule, scheduled, occurrenceKey, "due")
+	return log, true, err
+}
+
 func (s *Service) RunSchedule(ctx context.Context, scheduleID string, trigger string) (domainscheduler.RunLog, error) {
 	if s == nil || s.store == nil {
 		return domainscheduler.RunLog{}, fmt.Errorf("scheduler store unavailable")

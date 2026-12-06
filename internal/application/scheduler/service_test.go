@@ -49,6 +49,22 @@ type occurrenceRecordingExecutor struct {
 	occurrences []domainscheduler.ScheduledOccurrence
 }
 
+type deferredOnceOccurrenceExecutor struct {
+	calls int
+}
+
+func (e *deferredOnceOccurrenceExecutor) ExecuteSchedule(context.Context, domainscheduler.Schedule) (string, error) {
+	return "unexpected legacy call", nil
+}
+
+func (e *deferredOnceOccurrenceExecutor) ExecuteScheduledOccurrence(_ context.Context, _ domainscheduler.Schedule, occurrence domainscheduler.ScheduledOccurrence) (string, error) {
+	e.calls++
+	if e.calls == 1 {
+		return "", NewDeferredError(30*time.Second, errors.New("waiting for acknowledgement"))
+	}
+	return "resumed " + occurrence.OccurrenceKey, nil
+}
+
 func (e *occurrenceRecordingExecutor) ExecuteSchedule(context.Context, domainscheduler.Schedule) (string, error) {
 	return "legacy fallback called", nil
 }
@@ -138,6 +154,38 @@ func TestServiceRunsOnlyRequestedDueSchedule(t *testing.T) {
 	}
 	if len(store.logs) != 1 {
 		t.Fatalf("logs=%+v", store.logs)
+	}
+}
+
+func TestRunPendingScheduleResumesOnlyExactPersistedOccurrenceBeforeRetryTime(t *testing.T) {
+	now := time.Date(2026, 7, 19, 19, 30, 0, 0, time.UTC)
+	due := now.Add(-time.Minute)
+	scheduleID := modulecore.NewScheduleID()
+	store := &memoryStore{schedules: []domainscheduler.Schedule{{
+		ScheduleID: scheduleID, Name: "book meeting", Schedule: "every 24h", Target: "task_meeting", Enabled: true,
+		CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour), NextRunAt: due,
+	}}}
+	executor := &deferredOnceOccurrenceExecutor{}
+	service := NewService(store, executor).WithNow(func() time.Time { return now })
+	if _, ran, err := service.RunDueSchedule(context.Background(), string(scheduleID)); err != nil || !ran {
+		t.Fatalf("initial due run: ran=%v err=%v", ran, err)
+	}
+	if executor.calls != 1 || store.schedules[0].PendingOccurrenceAt == nil || !store.schedules[0].NextRunAt.Equal(now.Add(30*time.Second)) {
+		t.Fatalf("deferred occurrence was not persisted: calls=%d schedule=%+v", executor.calls, store.schedules[0])
+	}
+	key, err := domainscheduler.OccurrenceKey(store.schedules[0], due, "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ran, err := service.RunPendingSchedule(context.Background(), string(scheduleID), "another-occurrence"); err != nil || ran || executor.calls != 1 {
+		t.Fatalf("mismatched wake advanced occurrence: ran=%v calls=%d err=%v", ran, executor.calls, err)
+	}
+	log, ran, err := service.RunPendingSchedule(context.Background(), string(scheduleID), key)
+	if err != nil || !ran || log.Status != "completed" || executor.calls != 2 {
+		t.Fatalf("exact pending wake did not resume: log=%+v ran=%v calls=%d err=%v", log, ran, executor.calls, err)
+	}
+	if store.schedules[0].PendingOccurrenceAt != nil {
+		t.Fatalf("successful resumed occurrence remained pending: %+v", store.schedules[0])
 	}
 }
 

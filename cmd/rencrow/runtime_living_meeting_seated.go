@@ -10,9 +10,12 @@ import (
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/config"
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/worldread"
+	taskmeetingapp "github.com/Nyukimin/RenCrow_CORE/internal/application/taskmeeting"
+	domainscheduler "github.com/Nyukimin/RenCrow_CORE/internal/domain/scheduler"
 	"github.com/Nyukimin/RenCrow_CORE/internal/domain/taskmeeting"
 	"github.com/Nyukimin/RenCrow_CORE/internal/domain/tool"
 	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/eventstore"
+	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
 )
 
 const runtimeLivingMeetingConfirmLivingSeatedAction = "confirm_living_seated"
@@ -116,6 +119,22 @@ func runtimeLivingMeetingConfirmLivingSeated(w http.ResponseWriter, r *http.Requ
 			StateSeq: snapshot.StateSeq, StateHash: snapshot.StateHash},
 		ObservedAt: observedAt, Assignments: append([]taskmeeting.WorldSeatAssignment(nil), meeting.WorldSeatAssignments...),
 	}
+	var wakeScheduleID modulecore.ScheduleID
+	var wakeOccurrenceID string
+	if deps.schedulerRuntimeWake != nil {
+		manualSchedule, found, lookupErr := findRuntimeLivingMeetingManualSchedule(r.Context(), deps.schedulerStore, key.RequestID)
+		if lookupErr == nil && found && manualSchedule.TaskMeetingManual != nil && manualSchedule.TaskMeetingManual.OwnerScheduleID == key.ScheduleID && manualSchedule.Timing != nil {
+			due := domainscheduler.ScheduledOccurrence{ScheduledAt: meeting.ScheduledAt, Timing: *cloneRuntimeTaskTiming(manualSchedule.Timing)}
+			due.OccurrenceKey, lookupErr = domainscheduler.OccurrenceKey(manualSchedule, due.ScheduledAt, taskmeeting.TimezoneJST)
+			if lookupErr == nil {
+				validatedKey, validateErr := taskmeetingapp.OccurrenceKeyFromScheduled(manualSchedule, due)
+				if validateErr == nil && validatedKey == key {
+					wakeScheduleID = manualSchedule.ScheduleID
+					wakeOccurrenceID = due.OccurrenceKey
+				}
+			}
+		}
+	}
 	if err := runtimeLivingMeetingPersistSeatedAcknowledgement(r, cfg, deps, executor, owner, pin, declaration, meeting, acknowledgement); err != nil {
 		if errors.Is(err, taskmeeting.ErrConflict) {
 			http.Error(w, "living seating acknowledgement changed concurrently", http.StatusConflict)
@@ -124,7 +143,24 @@ func runtimeLivingMeetingConfirmLivingSeated(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "living seating confirmation unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	if deps.schedulerRuntimeWake != nil && wakeScheduleID != "" && wakeOccurrenceID != "" {
+		deps.schedulerRuntimeWake(wakeScheduleID, wakeOccurrenceID, func(ctx context.Context) bool {
+			return runtimeLivingMeetingSeatedWakeReady(ctx, executor, owner, pin, key)
+		})
+	}
 	writeRuntimeLivingMeetingSeatedAccepted(w, request.OccurrenceID)
+}
+
+func runtimeLivingMeetingSeatedWakeReady(ctx context.Context, executor *runtimeTaskMeetingOccurrenceExecutor,
+	owner taskMeetingOccurrenceRegistrationOwner,
+	pin eventstore.TaskMeetingOccurrenceRegistrationReceipt, key taskmeeting.OccurrenceKey) bool {
+	if ctx == nil || key.Validate() != nil || pin.OccurrenceKey != key.String() {
+		return false
+	}
+	meeting, _, err := runtimeLivingMeetingReadOccurrenceFromPin(ctx, executor, owner, key, pin)
+	return err == nil && meeting.BookDiscussion != nil && meeting.Status == taskmeeting.StatusGathering &&
+		meeting.LivingSeatedAcknowledgement != nil && meeting.LivingSeatedAcknowledgement.OccurrenceKey == key &&
+		meeting.CurrentTurn == nil && len(meeting.Reports) == 0 && len(meeting.Answers) == 0
 }
 
 func runtimeLivingMeetingSeatedRequestMatchesAssignments(seats map[string]string, assignments []taskmeeting.WorldSeatAssignment) bool {

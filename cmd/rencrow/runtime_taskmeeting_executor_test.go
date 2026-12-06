@@ -19,6 +19,7 @@ import (
 	worldmeeting "github.com/Nyukimin/RenCrow_CORE/internal/adapter/taskmeeting"
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/worldread"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/actionmanager"
+	schedulerapp "github.com/Nyukimin/RenCrow_CORE/internal/application/scheduler"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/taskmanager"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/transportmanager"
 	domainaction "github.com/Nyukimin/RenCrow_CORE/internal/domain/action"
@@ -320,8 +321,12 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode, recoverKu
 	fakeWorld := runtimeTaskMeetingFakeWorld{declaration: resolved.Declaration, seats: bookOccurrence.WorldSeatAssignments}
 	executor.worldSnapshotReader = fakeWorld
 	setRuntimeTaskMeetingFakeGather(executor, fakeWorld)
+	wakeupTest := bookMode && !recoverKuro
 	if bookMode {
 		deps.taskMeetingOccurrenceExecutor = executor
+	}
+	if wakeupTest {
+		provider.firstGenerate = make(chan time.Time, 1)
 	}
 	executor.minutesPublisher = runtimeTaskMeetingBoardPublisher{client: boardClient}
 	statuses, err := executor.taskMeetingShareableStatuses(ctx, statusActor)
@@ -338,7 +343,26 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode, recoverKu
 	}
 	var deliveredBeforeRetry []domainmeeting.Report
 	if bookMode {
-		if _, err := executor.ExecuteScheduledOccurrence(ctx, schedule, due); !errors.Is(err, errTaskMeetingCheckpointPending) {
+		var ackCommittedAt time.Time
+		if wakeupTest {
+			service := schedulerapp.NewService(deps.schedulerStore, schedulerTargetRouter{taskMeeting: executor}).WithNow(clock)
+			if _, ran, err := service.RunDueSchedule(ctx, string(schedule.ScheduleID)); err != nil || !ran {
+				t.Fatalf("scheduler did not persist its initial pending book occurrence: ran=%v err=%v", ran, err)
+			}
+			cancelWake, doneWake, wake := startSharedSchedulerLoop(ctx, service, []modulecore.ScheduleID{schedule.ScheduleID})
+			defer func() {
+				cancelWake()
+				select {
+				case <-doneWake:
+				case <-time.After(3 * time.Second):
+					t.Error("LIVING acknowledgement scheduler worker did not stop")
+				}
+			}()
+			deps.schedulerRuntimeWake = func(scheduleID modulecore.ScheduleID, occurrenceID string, ready schedulerOccurrenceWakeReadiness) {
+				ackCommittedAt = time.Now()
+				wake(scheduleID, occurrenceID, ready)
+			}
+		} else if _, err := executor.ExecuteScheduledOccurrence(ctx, schedule, due); !errors.Is(err, errTaskMeetingCheckpointPending) {
 			t.Fatalf("book-club occurrence without actual LIVING acknowledgement was not left pending: %v", err)
 		}
 		pendingView, err := runtimeLivingMeetingProject(ctx, executor, now)
@@ -365,6 +389,35 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode, recoverKu
 		handler.ServeHTTP(response, req)
 		if response.Code != http.StatusAccepted || !strings.Contains(response.Body.String(), `"acknowledged":true`) {
 			t.Fatalf("living seating acknowledgement returned %d: %s", response.Code, response.Body.String())
+		}
+		if wakeupTest {
+			select {
+			case firstGenerationAt := <-provider.firstGenerate:
+				if ackCommittedAt.IsZero() || firstGenerationAt.Sub(ackCommittedAt) > 5*time.Second {
+					t.Fatalf("first native generation did not follow durable LIVING acknowledgement promptly: ack=%s generation=%s", ackCommittedAt, firstGenerationAt)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("durable LIVING acknowledgement did not promptly wake the exact pending occurrence")
+			}
+			completed := false
+			for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+				rows, err := deps.schedulerStore.ListSchedules(ctx, 10)
+				if err != nil {
+					t.Fatalf("read scheduler result after wake: %v", err)
+				}
+				for _, row := range rows {
+					if row.ScheduleID == schedule.ScheduleID && row.PendingOccurrenceAt == nil {
+						completed = true
+					}
+				}
+				if completed {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if !completed {
+				t.Fatal("woken meeting did not settle its persisted scheduler occurrence")
+			}
 		}
 	}
 	if recoverKuro {
@@ -918,6 +971,7 @@ type runtimeTaskMeetingFakeProvider struct {
 	foreignTaskRef modulecore.TaskID
 	privateTaskRef modulecore.TaskID
 	lineage        []runtimeTaskMeetingProviderLineage
+	firstGenerate  chan time.Time
 }
 
 type runtimeTaskMeetingProviderLineage struct {
@@ -930,6 +984,12 @@ type runtimeTaskMeetingProviderLineage struct {
 
 func (p *runtimeTaskMeetingFakeProvider) Name() string { return "taskmeeting-runtime-fixture" }
 func (p *runtimeTaskMeetingFakeProvider) Generate(ctx context.Context, request llm.GenerateRequest) (llm.GenerateResponse, error) {
+	if p.firstGenerate != nil {
+		select {
+		case p.firstGenerate <- time.Now():
+		default:
+		}
+	}
 	if p.expectedTopic != "" {
 		var input struct {
 			Topic string `json:"topic"`

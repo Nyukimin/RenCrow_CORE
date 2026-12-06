@@ -261,7 +261,7 @@ func TestSharedDueLoopDoesNotLetPronunciationBlockMeeting(t *testing.T) {
 	meeting := &recordingTaskMeetingOccurrenceExecutor{called: make(chan struct{}, 1)}
 	router := schedulerTargetRouter{pronunciation: pnc, taskMeeting: meeting}
 	service := schedulerapp.NewService(store, router).WithNow(func() time.Time { return current })
-	cancel, done := startSharedSchedulerLoop(context.Background(), service, []modulecore.ScheduleID{pncID, meetingID})
+	cancel, done, _ := startSharedSchedulerLoop(context.Background(), service, []modulecore.ScheduleID{pncID, meetingID})
 	defer func() {
 		cancel()
 		select {
@@ -280,6 +280,109 @@ func TestSharedDueLoopDoesNotLetPronunciationBlockMeeting(t *testing.T) {
 	case <-meeting.called:
 	case <-time.After(2 * time.Second):
 		t.Fatal("meeting due occurrence was blocked by PronunciationCheck")
+	}
+}
+
+type blockingDeferredWakeExecutor struct {
+	mu      sync.Mutex
+	calls   int
+	started chan struct{}
+	release chan struct{}
+	resumed chan struct{}
+}
+
+func (e *blockingDeferredWakeExecutor) ExecuteSchedule(context.Context, domainscheduler.Schedule) (string, error) {
+	return "unexpected legacy call", nil
+}
+
+func (e *blockingDeferredWakeExecutor) ExecuteScheduledOccurrence(ctx context.Context, _ domainscheduler.Schedule, _ domainscheduler.ScheduledOccurrence) (string, error) {
+	e.mu.Lock()
+	e.calls++
+	call := e.calls
+	e.mu.Unlock()
+	if call == 1 {
+		close(e.started)
+		select {
+		case <-e.release:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		return "", schedulerapp.NewDeferredError(30*time.Second, errors.New("waiting for durable acknowledgement"))
+	}
+	if call == 2 {
+		close(e.resumed)
+	}
+	return "resumed", nil
+}
+
+func TestSharedSchedulerWakeQueuedDuringInflightResumesPersistedOccurrence(t *testing.T) {
+	store := schedulerpersistence.NewJSONLStore(t.TempDir())
+	now := time.Date(2026, time.December, 6, 10, 0, 0, 0, time.UTC)
+	due := now.Add(-time.Minute)
+	scheduleID := modulecore.NewScheduleID()
+	schedule := domainscheduler.Schedule{ScheduleID: scheduleID, Name: "meeting", Schedule: "every 1h",
+		Target: pronunciationapp.ScheduledTarget, Enabled: true, CreatedAt: due.Add(-time.Hour), UpdatedAt: due,
+		NextRunAt: due}
+	if err := store.SaveSchedule(context.Background(), schedule); err != nil {
+		t.Fatal(err)
+	}
+	executor := &blockingDeferredWakeExecutor{started: make(chan struct{}), release: make(chan struct{}), resumed: make(chan struct{})}
+	service := schedulerapp.NewService(store, executor).WithNow(func() time.Time { return now })
+	cancel, done, wake := startSharedSchedulerLoop(context.Background(), service, []modulecore.ScheduleID{scheduleID})
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Error("shared scheduler did not stop after wake race test")
+		}
+	}()
+	select {
+	case <-executor.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial native scheduler worker did not start")
+	}
+	occurrenceID, err := domainscheduler.OccurrenceKey(schedule, due, "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	wake(scheduleID, occurrenceID, func(context.Context) bool {
+		close(ready)
+		return true
+	})
+	close(executor.release)
+	select {
+	case <-executor.resumed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("wake received while the original worker was inflight did not resume its persisted occurrence")
+	}
+	select {
+	case <-ready:
+	case <-time.After(2 * time.Second):
+		t.Fatal("post-inflight wake did not recheck canonical readiness")
+	}
+	executor.mu.Lock()
+	calls := executor.calls
+	executor.mu.Unlock()
+	if calls != 2 {
+		t.Fatalf("native scheduler calls=%d want exactly initial defer plus one exact wake", calls)
+	}
+	closedOccurrenceChecked := make(chan struct{})
+	wake(scheduleID, occurrenceID, func(context.Context) bool {
+		close(closedOccurrenceChecked)
+		return false
+	})
+	select {
+	case <-closedOccurrenceChecked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("duplicate wake did not recheck the closed occurrence readiness")
+	}
+	executor.mu.Lock()
+	calls = executor.calls
+	executor.mu.Unlock()
+	if calls != 2 {
+		t.Fatalf("closed occurrence wake caused a later generation: calls=%d", calls)
 	}
 }
 

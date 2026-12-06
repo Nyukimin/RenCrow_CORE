@@ -141,9 +141,10 @@ func buildPronunciationCheckRuntime(cfg *config.Config, deps *Dependencies, agen
 				})
 			}
 		}
-		cancel, done := startSharedSchedulerLoop(context.Background(), schedulerService, targets, providers...)
+		cancel, done, wake := startSharedSchedulerLoop(context.Background(), schedulerService, targets, providers...)
 		deps.schedulerRuntimeCancel = cancel
 		deps.schedulerRuntimeDone = done
+		deps.schedulerRuntimeWake = wake
 		if pronunciationScheduleID != "" {
 			deps.pronunciationCheckCancel = cancel
 		}

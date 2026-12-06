@@ -330,6 +330,7 @@ type Dependencies struct {
 	schedulerStore                      viewer.SchedulerStore                       // in-app scheduler persistent store
 	schedulerRuntimeCancel              context.CancelFunc                          // shared Scheduler due loop
 	schedulerRuntimeDone                <-chan struct{}                             // joined before persistence owners close
+	schedulerRuntimeWake                schedulerRuntimeWaker                       // resume a confirmed book meeting
 	pronunciationCheckCancel            context.CancelFunc                          // TTS pronunciation CORE task
 	taskMeetingOccurrenceExecutor       taskMeetingOccurrenceExecutor               // typed scheduler-only meeting execution
 	taskMeetingBindingsReady            bool                                        // exact configured roster resolves to registered runtime actors

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/config"
@@ -395,13 +396,63 @@ func cloneRuntimeTaskTiming(timing *modulecore.TaskTiming) *modulecore.TaskTimin
 
 type schedulerScheduleIDProvider func(context.Context) ([]modulecore.ScheduleID, error)
 
-func startSharedSchedulerLoop(ctx context.Context, service *schedulerapp.Service, scheduleIDs []modulecore.ScheduleID, providers ...schedulerScheduleIDProvider) (context.CancelFunc, <-chan struct{}) {
+type schedulerOccurrenceWakeReadiness func(context.Context) bool
+type schedulerRuntimeWaker func(modulecore.ScheduleID, string, schedulerOccurrenceWakeReadiness)
+
+type schedulerOccurrenceWakeRequest struct {
+	scheduleID   modulecore.ScheduleID
+	occurrenceID string
+	ready        schedulerOccurrenceWakeReadiness
+}
+
+type schedulerOccurrenceWakeQueue struct {
+	mu      sync.Mutex
+	pending map[modulecore.ScheduleID]schedulerOccurrenceWakeRequest
+	notify  chan struct{}
+}
+
+func newSchedulerOccurrenceWakeQueue() *schedulerOccurrenceWakeQueue {
+	return &schedulerOccurrenceWakeQueue{pending: make(map[modulecore.ScheduleID]schedulerOccurrenceWakeRequest), notify: make(chan struct{}, 1)}
+}
+
+func (q *schedulerOccurrenceWakeQueue) Wake(scheduleID modulecore.ScheduleID, occurrenceID string, ready schedulerOccurrenceWakeReadiness) {
+	if q == nil || scheduleID == "" || occurrenceID == "" || ready == nil {
+		return
+	}
+	q.mu.Lock()
+	q.pending[scheduleID] = schedulerOccurrenceWakeRequest{scheduleID: scheduleID, occurrenceID: occurrenceID, ready: ready}
+	q.mu.Unlock()
+	select {
+	case q.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (q *schedulerOccurrenceWakeQueue) takePending() []schedulerOccurrenceWakeRequest {
+	if q == nil {
+		return nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	requests := make([]schedulerOccurrenceWakeRequest, 0, len(q.pending))
+	for _, request := range q.pending {
+		requests = append(requests, request)
+		delete(q.pending, request.scheduleID)
+	}
+	return requests
+}
+
+func startSharedSchedulerLoop(ctx context.Context, service *schedulerapp.Service, scheduleIDs []modulecore.ScheduleID, providers ...schedulerScheduleIDProvider) (context.CancelFunc, <-chan struct{}, schedulerRuntimeWaker) {
 	runtimeCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
+	wakeQueue := newSchedulerOccurrenceWakeQueue()
+	wake := func(scheduleID modulecore.ScheduleID, occurrenceID string, ready schedulerOccurrenceWakeReadiness) {
+		wakeQueue.Wake(scheduleID, occurrenceID, ready)
+	}
 	if service == nil || len(scheduleIDs) == 0 && len(providers) == 0 {
 		cancel()
 		close(done)
-		return func() {}, done
+		return func() {}, done, schedulerRuntimeWaker(func(modulecore.ScheduleID, string, schedulerOccurrenceWakeReadiness) {})
 	}
 	ids := append([]modulecore.ScheduleID(nil), scheduleIDs...)
 	go func() {
@@ -409,7 +460,19 @@ func startSharedSchedulerLoop(ctx context.Context, service *schedulerapp.Service
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 		inflight := make(map[modulecore.ScheduleID]bool, len(ids))
+		wakeAfterInflight := make(map[modulecore.ScheduleID]schedulerOccurrenceWakeRequest)
 		completed := make(chan modulecore.ScheduleID, len(ids)+32)
+		launchPending := func(request schedulerOccurrenceWakeRequest) {
+			if runtimeCtx.Err() != nil || request.scheduleID == "" || request.occurrenceID == "" || request.ready == nil {
+				return
+			}
+			if inflight[request.scheduleID] {
+				wakeAfterInflight[request.scheduleID] = request
+				return
+			}
+			inflight[request.scheduleID] = true
+			go runPendingScheduleWorker(runtimeCtx, service, request, completed)
+		}
 		launchOwnedSchedules := func() {
 			if runtimeCtx.Err() != nil {
 				return
@@ -453,12 +516,20 @@ func startSharedSchedulerLoop(ctx context.Context, service *schedulerapp.Service
 				return
 			case scheduleID := <-completed:
 				delete(inflight, scheduleID)
+				if request, found := wakeAfterInflight[scheduleID]; found {
+					delete(wakeAfterInflight, scheduleID)
+					launchPending(request)
+				}
+			case <-wakeQueue.notify:
+				for _, request := range wakeQueue.takePending() {
+					launchPending(request)
+				}
 			case <-ticker.C:
 				launchOwnedSchedules()
 			}
 		}
 	}()
-	return cancel, done
+	return cancel, done, wake
 }
 
 func runDueScheduleWorker(ctx context.Context, service *schedulerapp.Service, scheduleID modulecore.ScheduleID, completed chan<- modulecore.ScheduleID) {
@@ -473,6 +544,21 @@ func runDueScheduleWorker(ctx context.Context, service *schedulerapp.Service, sc
 	}
 	if ran {
 		log.Printf("[Scheduler] registered owner schedule processed (status=%s)", entry.Status)
+	}
+}
+
+func runPendingScheduleWorker(ctx context.Context, service *schedulerapp.Service, request schedulerOccurrenceWakeRequest, completed chan<- modulecore.ScheduleID) {
+	defer func() { completed <- request.scheduleID }()
+	if service == nil || ctx.Err() != nil || request.ready == nil || !request.ready(ctx) || ctx.Err() != nil {
+		return
+	}
+	entry, ran, err := service.RunPendingSchedule(ctx, string(request.scheduleID), request.occurrenceID)
+	if err != nil {
+		log.Printf("[Scheduler] a registered owner pending occurrence could not be advanced")
+		return
+	}
+	if ran {
+		log.Printf("[Scheduler] registered owner occurrence resumed after durable acknowledgement (status=%s)", entry.Status)
 	}
 }
 
