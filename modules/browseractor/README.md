@@ -29,9 +29,9 @@ Boundary note:
 
 ## Structured capture action
 
-`browser.run` supports the existing action shape `{ "type": "capture", "selector": "...", "value": "text" | "links" }`. The selector is required and the capture kind is restricted to `text` or `links`. Capture is classified as `read_only`, like other read-only browser actions.
+`browser.run` supports the action shape `{ "type": "capture", "selector": "...", "value": "text" | "links" }`. The selector is required and the capture kind is restricted to `text` or `links`. Link capture can set `capture_text: true` to return the same scope's bounded text in the same observation. Capture is classified as `read_only`, like other read-only browser actions.
 
-The corresponding action result may include typed `capture` data: `kind`, `source_url`, and `truncated`, plus `text` for text capture or `links` for link capture. Each link contains its resolved `url` and visible `title`. The module defines this result contract; browser execution remains with the configured runner.
+The corresponding action result may include typed `capture` data: `kind`, `source_url`, and `truncated`, plus `text` for text capture or `links` for link capture. Each link contains its resolved `url` and visible `title`. When available, `in_viewport` records whether a rendered link rectangle intersects the viewport at capture time. The run response includes `document_http_status` when the latest top-frame document request returned a response matching `final_url`. Browser execution remains with the configured runner.
 
 Design references:
 

@@ -109,8 +109,10 @@ func (a *Adapters) Discover(ctx context.Context, input engine.DiscoveryRequest) 
 		Refresh: engine.FreshAcquisition(ctx),
 	}
 	resp, err := a.searchWithAcquisitionLease(ctx, provider, input.Request.Query, searchRequest)
+	result := engine.DiscoveryResult{Browser: researchBrowserObservation(resp.Browser)}
 	if err != nil {
-		return engine.DiscoveryResult{Code: "search_failed"}, err
+		result.Code = "search_failed"
+		return result, err
 	}
 	candidates := make([]c.Candidate, 0, len(resp.Results))
 	queryRef := digestBytes([]byte(strings.TrimSpace(input.Request.Query)))
@@ -127,7 +129,19 @@ func (a *Adapters) Discover(ctx context.Context, input engine.DiscoveryRequest) 
 			QueryRef: queryRef, Rank: result.Rank, Title: result.Title, Snippet: result.Snippet,
 		})
 	}
-	return engine.DiscoveryResult{Candidates: candidates}, nil
+	result.Candidates = candidates
+	return result, nil
+}
+
+func researchBrowserObservation(src *modulewebgather.BrowserSearchObservation) *c.BrowserSearchObservation {
+	if src == nil {
+		return nil
+	}
+	dst := &c.BrowserSearchObservation{PageState: src.PageState, HTTPStatus: src.HTTPStatus, ErrorCode: src.ErrorCode, CaptureTruncated: src.CaptureTruncated}
+	for _, link := range src.Links {
+		dst.Links = append(dst.Links, c.BrowserSearchLinkObservation(link))
+	}
+	return dst
 }
 
 func (a *Adapters) searchWithAcquisitionLease(ctx context.Context, provider, query string, request modulewebgather.SearchRequest) (modulewebgather.SearchResponse, error) {
@@ -275,6 +289,15 @@ func (a *Adapters) Acquire(ctx context.Context, candidate c.Candidate) (result e
 		RetentionAllowed: retentionAllowed, Primary: primary,
 		IndependentSource: independentSource(finalURL), Warnings: append([]string(nil), resp.SecurityWarnings...),
 	}
+	if strings.EqualFold(resp.ContentType, "application/pdf") {
+		if resp.PDF == nil || !isSHA256(resp.PDF.OriginalHash) || len(resp.PDF.Pages) == 0 {
+			return engine.AcquireResult{Code: "pdf_unreadable"}, errors.New("PDF provenance is unavailable")
+		}
+		bindPDFProvenance(&doc, resp.PDF)
+		if err := c.ValidatePDFTextRanges(doc); err != nil {
+			return engine.AcquireResult{Code: "pdf_unreadable"}, err
+		}
+	}
 	if !doc.Complete {
 		doc.ContentState = "partial"
 		doc.Text = ""
@@ -283,6 +306,14 @@ func (a *Adapters) Acquire(ctx context.Context, candidate c.Candidate) (result e
 		return engine.AcquireResult{Document: doc, Code: "incomplete"}, nil
 	}
 	return engine.AcquireResult{Document: doc}, nil
+}
+
+func bindPDFProvenance(doc *c.Document, pdf *modulewebgather.PDFExtraction) {
+	doc.ContentKind = "application/pdf"
+	doc.OriginalHash = pdf.OriginalHash
+	for _, page := range pdf.Pages {
+		doc.PDFPages = append(doc.PDFPages, c.PDFPageTextRange{Page: page.Page, Start: page.Start, End: page.End})
+	}
 }
 
 func paceResearchFetch(ctx context.Context, fetcher Fetcher, request *modulewebgather.FetchRequest) error {
@@ -325,8 +356,11 @@ func researchAcquireFailureCode(err error) string {
 		return "timeout"
 	}
 	var fetchErr *modulewebgather.Error
-	if errors.As(err, &fetchErr) && fetchErr.Code == modulewebgather.ErrRateLimited {
-		return string(modulewebgather.ErrRateLimited)
+	if errors.As(err, &fetchErr) {
+		switch fetchErr.Code {
+		case modulewebgather.ErrRateLimited, modulewebgather.ErrPDFUnreadable, modulewebgather.ErrPDFNoText, modulewebgather.ErrPDFLimit:
+			return string(fetchErr.Code)
+		}
 	}
 	return "fetch_failed"
 }
@@ -360,6 +394,9 @@ func (a *Adapters) Commit(ctx context.Context, req engine.CommitRequest) (c.Rece
 	if !validResearchDocumentIdentity(doc) {
 		return c.Receipt{}, errors.New("research document source identity or content scope is unsupported")
 	}
+	if err := c.ValidatePDFTextRanges(doc); err != nil {
+		return c.Receipt{}, err
+	}
 	if strings.TrimSpace(req.Envelope.RunID) == "" || req.IdempotencyKey != IdempotencyKey(firstNonEmpty(req.ResearchRunID, req.Envelope.RunID), req.Target.Target, req.Target.DestinationRef, contentHash) {
 		return c.Receipt{}, errors.New("research idempotency key does not match the engine run and commit input")
 	}
@@ -385,7 +422,7 @@ func (a *Adapters) Commit(ctx context.Context, req engine.CommitRequest) (c.Rece
 	eventID := researchEventID(sourceID, finalURL, contentHash, doc)
 	stagingHash := contentHash
 	fetchedAt := a.currentTime()
-	item, err := a.staging.SaveStagingItem(ctx, l1sqlite.L1StagingItem{
+	entry := l1sqlite.L1StagingItem{
 		Kind: l1sqlite.L1StagingKindExternalFetch, Namespace: namespace, EventID: eventID,
 		SourceID: sourceID, SourceURL: finalURL, FetchedAt: fetchedAt, PublishedAt: researchPublishedAt(doc),
 		RawText: doc.Text, RawHash: stagingHash, SummaryDraft: modulewebgather.TextPreview(doc.Text, 240),
@@ -402,7 +439,12 @@ func (a *Adapters) Commit(ctx context.Context, req engine.CommitRequest) (c.Rece
 			"research_policy_revision":  req.Envelope.PolicyRevision,
 			"research_identity_version": "v1",
 		},
-	})
+	}
+	if len(doc.PDFPages) > 0 {
+		entry.Meta["pdf_pages_v1"] = persistedPDFPages(doc)
+		entry.Meta["content_kind"] = doc.ContentKind
+	}
+	item, err := a.staging.SaveStagingItem(ctx, entry)
 	if err != nil {
 		return c.Receipt{}, err
 	}
@@ -431,6 +473,11 @@ func (a *Adapters) stagedBodyForCacheHit(ctx context.Context, envelope c.Envelop
 	if a == nil || a.staging == nil || ctx == nil || cacheHash == "" {
 		return stagedCacheBody{}, false
 	}
+	// A legacy cache entry cannot safely reconstruct a PDF from body text
+	// alone. A fresh acquisition can establish its text and page map together.
+	if strings.EqualFold(response.ContentType, "application/pdf") && response.PDF == nil {
+		return stagedCacheBody{}, false
+	}
 	namespace, err := stagingNamespace(envelope)
 	if err != nil {
 		return stagedCacheBody{}, false
@@ -440,7 +487,11 @@ func (a *Adapters) stagedBodyForCacheHit(ctx context.Context, envelope c.Envelop
 		return stagedCacheBody{}, false
 	}
 	sourceID := modulewebgather.SourceIDFromURL(finalURL)
-	eventID := modulewebgather.EventID(sourceID, finalURL, cacheHash)
+	var cached c.Document
+	if response.PDF != nil {
+		bindPDFProvenance(&cached, response.PDF)
+	}
+	eventID := researchEventID(sourceID, finalURL, cacheHash, cached)
 	item, found, err := a.staging.FindStagingItemByNamespaceEventID(ctx, namespace, eventID)
 	if err != nil || !found || item.Namespace != namespace || item.EventID != eventID || item.SourceURL != finalURL || item.SourceID != sourceID || item.RawText == "" || digestBytes([]byte(item.RawText)) != cacheHash || item.RawHash != cacheHash {
 		return stagedCacheBody{}, false
@@ -454,6 +505,10 @@ func (a *Adapters) stagedBodyForCacheHit(ctx context.Context, envelope c.Envelop
 	metaExtractedHash, _ := meta["extracted_hash"].(string)
 	metaContentScope, _ := meta["content_scope"].(string)
 	doc := researchDocumentFromStagingMeta(item)
+	if strings.EqualFold(response.ContentType, "application/pdf") &&
+		(cached.OriginalHash != doc.OriginalHash || persistedPDFPages(cached) != persistedPDFPages(doc) || c.ValidatePDFTextRanges(doc) != nil) {
+		return stagedCacheBody{}, false
+	}
 	complete, _ := meta["content_complete"].(bool)
 	retention, _ := meta["retention_allowed"].(bool)
 	if metaScope != envelope.DataScope || metaNamespace != namespace || metaFinalURL != finalURL || metaOriginalURL != originalURL || metaDigest != cacheHash || metaExtractedHash != cacheHash || !complete || !retention || item.LicenseNote != "retention explicitly authorized by research request" || metaContentScope != "extracted_text" || doc.Revision != "" || !validResearchDocumentIdentity(doc) {
@@ -538,6 +593,11 @@ func researchStagingItemMatches(item l1sqlite.L1StagingItem, namespace, eventID,
 	storedSourceKind := metaString(item.Meta, "source_kind")
 	storedProviderID := metaString(item.Meta, "provider_id")
 	storedExtractedHash := metaString(item.Meta, "extracted_hash")
+	if len(doc.PDFPages) > 0 &&
+		(metaString(item.Meta, "original_hash") != doc.OriginalHash || metaString(item.Meta, "content_kind") != doc.ContentKind ||
+			metaString(item.Meta, "pdf_pages_v1") != persistedPDFPages(doc) || c.ValidatePDFTextRanges(doc) != nil) {
+		return false
+	}
 	complete, _ := item.Meta["content_complete"].(bool)
 	retentionAllowed, _ := item.Meta["retention_allowed"].(bool)
 	return item.Kind == l1sqlite.L1StagingKindExternalFetch && item.Namespace == namespace && item.EventID == eventID &&
@@ -608,11 +668,25 @@ func researchDocumentFromStagingMeta(item l1sqlite.L1StagingItem) c.Document {
 			sourceRef = canonical
 		}
 	}
-	return c.Document{
+	doc := c.Document{
 		SourceKind: metaString(item.Meta, "source_kind"), ProviderID: metaString(item.Meta, "provider_id"),
 		SourceRef: sourceRef, Revision: metaString(item.Meta, "revision"),
 		ContentScope: metaString(item.Meta, "content_scope"), PublishedAt: published,
 	}
+	if strings.EqualFold(metaString(item.Meta, "content_kind"), "application/pdf") || strings.HasPrefix(item.EventID, "research:pdf:") {
+		doc.ContentKind = "application/pdf"
+		doc.OriginalHash = metaString(item.Meta, "original_hash")
+		doc.Text = item.RawText
+		if json.Unmarshal([]byte(metaString(item.Meta, "pdf_pages_v1")), &doc.PDFPages) != nil {
+			doc.PDFPages = nil
+		}
+	}
+	return doc
+}
+
+func persistedPDFPages(doc c.Document) string {
+	encoded, _ := json.Marshal(doc.PDFPages)
+	return string(encoded)
 }
 
 func researchPublishedAt(doc c.Document) time.Time {
@@ -630,6 +704,9 @@ func publishedAtMetadata(value *time.Time) string {
 }
 
 func researchEventID(sourceID, finalURL, contentHash string, doc c.Document) string {
+	if strings.EqualFold(doc.ContentKind, "application/pdf") {
+		return "research:pdf:" + digestBytes([]byte(sourceID+"\x00"+finalURL+"\x00"+contentHash+"\x00"+doc.OriginalHash+"\x00"+persistedPDFPages(doc)))
+	}
 	if doc.Revision == "" {
 		return modulewebgather.EventID(sourceID, finalURL, contentHash)
 	}

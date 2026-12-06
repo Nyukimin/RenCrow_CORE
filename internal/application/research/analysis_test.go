@@ -117,6 +117,30 @@ func TestHTTPAnalysisPortVerifiesBatchParagraphEvidence(t *testing.T) {
 	}
 }
 
+func TestHTTPAnalysisPortProducesPhysicalPDFPageLocators(t *testing.T) {
+	request := testAnalysisRequest()
+	document := &request.Collection.Documents[0]
+	document.ContentKind = "application/pdf"
+	document.OriginalHash = strings.Repeat("a", 64)
+	document.PDFPages = []c.PDFPageTextRange{{Page: 1, Start: 0, End: 16}, {Page: 3, Start: 18, End: len([]rune(document.Text))}}
+	calls := 0
+	server := analysisServer(t, func(call int) string {
+		if call == 1 {
+			return `{"claims":[{"id":"c1","text":"第二段の内容です。","paragraph_ids":["p000002"]}],"unresolved":[]}`
+		}
+		return `{"checks":[{"claim_id":"c1","verdict":"supported","paragraph_ids":["p000002"]}]}`
+	}, &calls)
+	defer server.Close()
+	result, err := newTestAnalysisPort(t, server.URL, nil).Analyze(context.Background(), request)
+	if err != nil || len(result.Claims) != 1 || len(result.Claims[0].Evidence) != 1 {
+		t.Fatalf("PDF analysis = %+v, error = %v", result, err)
+	}
+	evidence := result.Claims[0].Evidence[0]
+	if evidence.Locator != c.PDFPageLocator(3, 18, len([]rune(document.Text))) {
+		t.Fatalf("physical third page was lost after the blank second page: %+v", evidence)
+	}
+}
+
 func TestHTTPAnalysisPortReturnsIncompleteForInsufficientEvidence(t *testing.T) {
 	calls := 0
 	server := analysisServer(t, func(call int) string {

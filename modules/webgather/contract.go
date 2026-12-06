@@ -39,10 +39,25 @@ type SearchResult struct {
 }
 
 type SearchResponse struct {
-	Query       string         `json:"query"`
-	Provider    string         `json:"provider"`
-	Results     []SearchResult `json:"results"`
-	Diagnostics map[string]any `json:"diagnostics"`
+	Query       string                    `json:"query"`
+	Provider    string                    `json:"provider"`
+	Results     []SearchResult            `json:"results"`
+	Diagnostics map[string]any            `json:"diagnostics"`
+	Browser     *BrowserSearchObservation `json:"browser,omitempty"`
+}
+
+type BrowserSearchObservation struct {
+	PageState        string                         `json:"page_state"`
+	HTTPStatus       int                            `json:"http_status,omitempty"`
+	ErrorCode        string                         `json:"error_code,omitempty"`
+	CaptureTruncated bool                           `json:"capture_truncated,omitempty"`
+	Links            []BrowserSearchLinkObservation `json:"links,omitempty"`
+}
+
+type BrowserSearchLinkObservation struct {
+	URLSHA256  string `json:"url_sha256"`
+	InViewport *bool  `json:"in_viewport,omitempty"`
+	Candidate  bool   `json:"candidate"`
 }
 
 type SearchAndFetchRequest struct {
@@ -91,6 +106,7 @@ type FetchResponse struct {
 	RawHash          string         `json:"raw_hash,omitempty"`
 	RawBytes         int64          `json:"raw_bytes,omitempty"`
 	ExtractedChars   int            `json:"extracted_chars,omitempty"`
+	PDF              *PDFExtraction `json:"pdf,omitempty"`
 	StagingID        string         `json:"staging_id,omitempty"`
 	ValidationStatus string         `json:"validation_status,omitempty"`
 	SecurityWarnings []string       `json:"security_warnings,omitempty"`
@@ -124,6 +140,18 @@ type ExtractedDocument struct {
 	Keywords     []string
 	Meta         map[string]any
 	Extractor    string
+	PDF          *PDFExtraction
+}
+
+type PDFExtraction struct {
+	OriginalHash string         `json:"original_sha256"`
+	Pages        []PDFTextRange `json:"pages"`
+}
+
+type PDFTextRange struct {
+	Page  int `json:"page"`
+	Start int `json:"start"`
+	End   int `json:"end"`
 }
 
 type StagingRecord struct {

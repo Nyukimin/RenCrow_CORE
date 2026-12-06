@@ -2,8 +2,12 @@ package webgather
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/Nyukimin/RenCrow_CORE/modules/browseractor"
@@ -14,6 +18,8 @@ const (
 	GoogleBrowserSearchOrigin = "https://www.google.com"
 	googleResultScope         = "#search"
 )
+
+var chromiumNavigationCode = regexp.MustCompile(`net::(ERR_[A-Z0-9_]{1,64})\b`)
 
 type searchBrowserRunner interface {
 	Run(context.Context, browseractor.RunRequest) (browseractor.RunResponse, error)
@@ -56,28 +62,90 @@ func (p *GoogleBrowserSearchProvider) Search(ctx context.Context, req modulewebg
 		MaskSecrets:    true,
 		Actions: []browseractor.Action{
 			{Type: "open"},
-			{Type: "capture", Selector: googleResultScope, Value: "links"},
+			{Type: "capture", Selector: googleResultScope, Value: "links", CaptureText: true},
 		},
 	})
 	if ctx.Err() != nil {
 		return modulewebgather.SearchResponse{}, ctx.Err()
 	}
-	if err != nil || response.Status != browseractor.StatusCompleted || !googleFirstResultsPage(response.FinalURL, query) {
-		return modulewebgather.SearchResponse{}, modulewebgather.NewError(modulewebgather.ErrFetchFailed, "Google browser did not complete the first results page")
+	observation := &modulewebgather.BrowserSearchObservation{HTTPStatus: response.DocumentHTTPStatus}
+	search := modulewebgather.SearchResponse{Query: query, Provider: modulewebgather.GoogleBrowserSearchProvider, Browser: observation}
+	fail := func(state string) (modulewebgather.SearchResponse, error) {
+		observation.PageState = state
+		return search, modulewebgather.NewError(modulewebgather.ErrFetchFailed, "Google browser search: "+state)
 	}
+	var links *browseractor.Capture
+	openFailed := false
 	for _, action := range response.Actions {
-		capture := action.Capture
-		if action.Type == "capture" && action.Status == browseractor.StatusCompleted &&
-			capture != nil && capture.Kind == "links" && googleFirstResultsPage(capture.SourceURL, query) {
-			return modulewebgather.SearchResponse{
-				Query:       query,
-				Provider:    modulewebgather.GoogleBrowserSearchProvider,
-				Results:     googleSearchResults(capture.Links, req.Limit),
-				Diagnostics: map[string]any{"capture_truncated": capture.Truncated},
-			}, nil
+		if action.Type == "open" && action.Status == browseractor.StatusFailed {
+			openFailed = true
+			observation.ErrorCode = googleBrowserErrorCode(action.Error)
+		}
+		if action.Type == "capture" && action.Status == browseractor.StatusFailed {
+			observation.ErrorCode = googleBrowserErrorCode(action.Error)
+		}
+		if action.Status != browseractor.StatusCompleted {
+			continue
+		}
+		if capture := action.Capture; action.Type == "capture" && capture != nil && capture.Kind == "links" && googleFirstResultsPage(capture.SourceURL, query) {
+			links = capture
 		}
 	}
-	return modulewebgather.SearchResponse{}, modulewebgather.NewError(modulewebgather.ErrFetchFailed, "Google browser did not return a first-page links capture")
+	if page, parseErr := url.Parse(response.FinalURL); parseErr == nil && page.User == nil && page.Scheme == "https" {
+		switch {
+		case strings.EqualFold(page.Host, "consent.google.com"):
+			return fail("consent")
+		case strings.EqualFold(page.Host, "www.google.com") && strings.HasPrefix(page.Path, "/sorry/"):
+			return fail("challenge")
+		}
+	}
+	if observation.HTTPStatus == http.StatusTooManyRequests {
+		return fail("rate_limited")
+	}
+	if observation.HTTPStatus >= http.StatusBadRequest {
+		return fail("http_error")
+	}
+	if openFailed {
+		return fail("navigation_error")
+	}
+	if err != nil || response.Status != browseractor.StatusCompleted {
+		return fail("capture_failed")
+	}
+	if !googleFirstResultsPage(response.FinalURL, query) {
+		return fail("unexpected_page")
+	}
+	if links == nil {
+		return fail("capture_failed")
+	}
+	observation.CaptureTruncated = links.Truncated
+	search.Results, observation.Links = googleSearchResults(links.Links, req.Limit)
+	switch {
+	case len(search.Results) > 0:
+		observation.PageState = "results"
+	case len(observation.Links) == 0 && !links.Truncated && observation.HTTPStatus == http.StatusOK && googleExplicitNoResults(links.Text):
+		observation.PageState = "no_results"
+	case len(links.Links) > 0 || links.Truncated:
+		return fail("filtered")
+	default:
+		return fail("unverified_empty")
+	}
+	search.Diagnostics = map[string]any{"capture_truncated": links.Truncated}
+	return search, nil
+}
+
+func googleBrowserErrorCode(message string) string {
+	if match := chromiumNavigationCode.FindStringSubmatch(message); len(match) == 2 {
+		return match[1]
+	}
+	if strings.Contains(message, "Timeout ") && strings.Contains(message, "exceeded") {
+		return "timeout"
+	}
+	return ""
+}
+
+func googleExplicitNoResults(text string) bool {
+	return strings.Contains(text, "did not match any documents") ||
+		strings.Contains(text, "に一致する情報は見つかりませんでした")
 }
 
 func googleFirstResultsPage(raw, query string) bool {
@@ -89,27 +157,33 @@ func googleFirstResultsPage(raw, query string) bool {
 	return params.Get("q") == query && (params.Get("start") == "" || params.Get("start") == "0")
 }
 
-func googleSearchResults(links []browseractor.CaptureLink, limit int) []modulewebgather.SearchResult {
+func googleSearchResults(links []browseractor.CaptureLink, limit int) ([]modulewebgather.SearchResult, []modulewebgather.BrowserSearchLinkObservation) {
 	if limit <= 0 {
 		limit = modulewebgather.DefaultSearchLimit
 	}
 	results := make([]modulewebgather.SearchResult, 0, len(links))
+	observed := make([]modulewebgather.BrowserSearchLinkObservation, 0, len(links))
 	seen := make(map[string]bool, len(links))
 	for _, link := range links {
 		destination := googleResultURL(link.URL)
 		title := strings.TrimSpace(link.Title)
-		if destination == "" || title == "" || seen[destination] {
+		if destination == "" {
+			continue
+		}
+		candidate := title != "" && !seen[destination] && len(results) < limit
+		observed = append(observed, modulewebgather.BrowserSearchLinkObservation{
+			URLSHA256:  fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(destination))),
+			InViewport: link.InViewport, Candidate: candidate,
+		})
+		if !candidate {
 			continue
 		}
 		seen[destination] = true
 		results = append(results, modulewebgather.SearchResult{
 			URL: destination, Title: title, Rank: len(results) + 1, SourceEngine: modulewebgather.GoogleBrowserSearchProvider,
 		})
-		if len(results) >= limit {
-			break
-		}
 	}
-	return results
+	return results, observed
 }
 
 func googleResultURL(raw string) string {
