@@ -277,6 +277,12 @@ func (r *agentRoutineRuntime) performRoutineWorldAction(
 			return state, progress, routineWorldOperation{}, errors.New("persisted WORLD operation scope changed")
 		}
 	}
+	if action == worldread.HomeActionMove && (!found || progress.World.Operations[index].ReceiptID == "") {
+		blocked, admissionErr := r.routineTaskMeetingAdmissionBlocked(ctx, payload.ActorID)
+		if admissionErr != nil || blocked {
+			return state, progress, routineWorldOperation{}, errRoutineTaskMeetingAdmission
+		}
+	}
 	if !routineWorldActionIsRecovery(state.Pending, progress, action, payload, found) {
 		blocked, admissionErr := r.routineGameAdmissionBlocked(ctx, routineGameActors(state.Pending.ActorID, state.Pending, nil, nil)...)
 		if admissionErr != nil || blocked {

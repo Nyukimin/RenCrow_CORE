@@ -12,6 +12,7 @@ import (
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/viewer"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/taskcenter"
 	domainscheduler "github.com/Nyukimin/RenCrow_CORE/internal/domain/scheduler"
+	domaintask "github.com/Nyukimin/RenCrow_CORE/internal/domain/task"
 	domainmeeting "github.com/Nyukimin/RenCrow_CORE/internal/domain/taskmeeting"
 	"github.com/Nyukimin/RenCrow_CORE/internal/domain/tool"
 	domainworkstream "github.com/Nyukimin/RenCrow_CORE/internal/domain/workstream"
@@ -181,6 +182,30 @@ type taskMeetingOccurrenceSummarySnapshot struct {
 	err          error
 }
 
+func taskMeetingOccurrenceOwnsActor(occurrence workstreampersistence.TaskMeetingOccurrenceSummary, actorID string) bool {
+	if !taskMeetingOccurrenceIsActiveAt(occurrence, time.Now().UTC()) {
+		return false
+	}
+	for _, participantID := range occurrence.Audience {
+		if participantID == actorID {
+			return true
+		}
+	}
+	return false
+}
+
+func taskMeetingOccurrenceIsActiveAt(occurrence workstreampersistence.TaskMeetingOccurrenceSummary, now time.Time) bool {
+	if now.IsZero() || occurrence.DeadlineAt.IsZero() || !now.Before(occurrence.DeadlineAt) {
+		return false
+	}
+	switch occurrence.Status {
+	case domainmeeting.StatusGathering, domainmeeting.StatusReporting, domainmeeting.StatusAnswering, domainmeeting.StatusFinishing:
+		return true
+	default:
+		return false
+	}
+}
+
 func readTaskMeetingOccurrenceSummaries(
 	ctx context.Context,
 	deps *Dependencies,
@@ -301,7 +326,8 @@ func authorizeTaskMeetingDailyActor(scope tool.ToolExecutionScope, summary works
 func validateTaskMeetingDailySummary(summary workstreampersistence.TaskMeetingOccurrenceSummary, workstreamID modulecore.WorkstreamID, ownerUserID string, scheduleID modulecore.ScheduleID) error {
 	if summary.WorkstreamID != workstreamID || summary.OwnerUserID != ownerUserID || summary.Key.ScheduleID != scheduleID || summary.Key.Validate() != nil ||
 		summary.CoordinatorActorID == "" || summary.ScheduleRevision == 0 || summary.RegistrationEvidenceID.Validate() != nil ||
-		summary.ScheduledAt.IsZero() || summary.DeadlineAt.IsZero() || summary.LastCheckpointAt.IsZero() || len(summary.Audience) != 8 ||
+		summary.ScheduledAt.IsZero() || summary.DeadlineAt.IsZero() || summary.LastCheckpointAt.IsZero() ||
+		!domaintask.TaskMeetingRosterAllows(domaintask.TaskMeetingRosterForAudience(summary.Audience), summary.Audience) ||
 		summary.ReportCount < 0 || summary.ReportCount > len(summary.Audience) || summary.AnswerCount < 0 || summary.DeliveredMessageCount < 0 ||
 		summary.DeliveredReportCount < 0 || summary.DeliveredReportCount > summary.ReportCount ||
 		summary.ReportedConcernCount < 0 || summary.AnsweredConcernCount < 0 || summary.AnsweredConcernCount > summary.ReportedConcernCount ||

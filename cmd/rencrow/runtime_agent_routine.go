@@ -49,6 +49,7 @@ const (
 
 var errAgentRoutineStopped = errors.New("agent routine stopped")
 var errRoutineGameAdmission = errors.New("routine work is deferred while a GAMES session owns an actor")
+var errRoutineTaskMeetingAdmission = errors.New("routine movement is deferred while a TaskMeeting owns an actor")
 
 type agentRoutineRuntime struct {
 	cfg              *config.Config
@@ -781,6 +782,64 @@ func (r *agentRoutineRuntime) routineGameAdmissionBlocked(ctx context.Context, a
 	return false, nil
 }
 
+func (r *agentRoutineRuntime) routineTaskMeetingAdmissionBlocked(ctx context.Context, actorID string) (bool, error) {
+	audience, active, err := r.activeTaskMeetingAudience(ctx)
+	if err != nil || !active {
+		return active, err
+	}
+	if coreActorID, ok := r.worldActorIDs[actorID]; ok {
+		actorID = coreActorID
+	} else if _, configuredCoreActor := audience[actorID]; !configuredCoreActor {
+		return true, fmt.Errorf("%w: WORLD actor has no meeting roster binding", errRoutineTaskMeetingAdmission)
+	}
+	_, blocked := audience[actorID]
+	return blocked, nil
+}
+
+func (r *agentRoutineRuntime) activeTaskMeetingAudience(ctx context.Context) (map[string]struct{}, bool, error) {
+	if r == nil || r.cfg == nil || !r.cfg.Heartbeat.Routine.DailyReportMeetings.Enabled {
+		return nil, false, nil
+	}
+	if r.deps == nil {
+		return nil, true, fmt.Errorf("%w: meeting dependencies are unavailable", errRoutineTaskMeetingAdmission)
+	}
+	meetingCfg := r.cfg.Heartbeat.Routine.DailyReportMeetings
+	ownerID := meetingCfg.OwnerUserID
+	if ownerID == "" || !r.deps.taskMeetingBindingsReady || r.deps.taskMeetingScheduleID == "" || r.deps.taskMeetingScheduleID.Validate() != nil {
+		return nil, true, fmt.Errorf("%w: meeting owner, roster, or schedule is unavailable", errRoutineTaskMeetingAdmission)
+	}
+	registeredActors := taskMeetingDailyRegisteredActors(meetingCfg)
+	if len(registeredActors) != 8 {
+		return nil, true, fmt.Errorf("%w: meeting roster is invalid", errRoutineTaskMeetingAdmission)
+	}
+	scope, err := domaintool.NewToolExecutionScope(string(modulecore.NewTraceID()), domaintool.ActorKindAgent,
+		meetingCfg.CoordinatorActorID, ownerID, []string{domaintool.DataScopeUser}, domaintool.AuthenticationSourceAgentOrchestrator)
+	if err != nil {
+		return nil, true, fmt.Errorf("%w: create meeting read scope: %v", errRoutineTaskMeetingAdmission, err)
+	}
+	ctx = domaintool.WithToolExecutionScope(ctx, scope)
+	snapshot := readTaskMeetingOccurrenceSummaries(ctx, r.deps, scope, ownerID, r.deps.taskMeetingScheduleID, registeredActors, true)
+	if snapshot.err != nil {
+		return nil, true, fmt.Errorf("%w: read meeting progress: %v", errRoutineTaskMeetingAdmission, snapshot.err)
+	}
+	if snapshot.hasMore {
+		return nil, true, fmt.Errorf("%w: bounded meeting history is incomplete", errRoutineTaskMeetingAdmission)
+	}
+	audience := make(map[string]struct{}, len(registeredActors))
+	now := time.Now().UTC()
+	if r.now != nil {
+		now = r.now().UTC()
+	}
+	for _, occurrence := range snapshot.occurrences {
+		if taskMeetingOccurrenceIsActiveAt(occurrence, now) {
+			for _, actorID := range occurrence.Audience {
+				audience[actorID] = struct{}{}
+			}
+		}
+	}
+	return audience, len(audience) > 0, nil
+}
+
 func routineGameActors(actorID string, intent *agentroutine.Intent, discovered, planned []string) []string {
 	actors := []string{actorID}
 	if intent != nil && intent.Kind == agentroutine.ActivityMorningChat {
@@ -1406,6 +1465,10 @@ func (r *agentRoutineRuntime) run(ctx context.Context, stop <-chan struct{}, act
 				pauseErr := r.pauseRuns(activityCtx, prepared, "WORLD choice deferred while an active game owns an involved actor")
 				return errors.Join(pauseErr)
 			}
+			if errors.Is(err, errRoutineTaskMeetingAdmission) {
+				pauseErr := r.pauseRuns(activityCtx, prepared, "WORLD choice deferred while a TaskMeeting owns an involved actor")
+				return errors.Join(pauseErr)
+			}
 			if routineStopRequested(activityCtx, stop) || errors.Is(err, errAgentRoutineStopped) {
 				_, _, settleErr := r.routineWorldStopActiveOperations(context.Background(), state, progress)
 				pauseErr := r.pauseRuns(activityCtx, prepared, "routine stopped before WORLD choice confirmation")
@@ -1485,6 +1548,10 @@ func (r *agentRoutineRuntime) run(ctx context.Context, stop <-chan struct{}, act
 		if err != nil {
 			if errors.Is(err, errRoutineGameAdmission) {
 				pauseErr := r.pauseRuns(activityCtx, prepared, "routine effect deferred while an active game owns an involved actor")
+				return errors.Join(pauseErr)
+			}
+			if errors.Is(err, errRoutineTaskMeetingAdmission) {
+				pauseErr := r.pauseRuns(activityCtx, prepared, "routine movement deferred while a TaskMeeting owns an involved actor")
 				return errors.Join(pauseErr)
 			}
 			pauseErr := r.pauseRuns(activityCtx, prepared, "routine step failed; checkpoint retained")

@@ -190,6 +190,36 @@ func TestTaskMeetingDailySuccessRequiresFinalProofAndActualMinutes(t *testing.T)
 	}
 }
 
+func TestTaskMeetingOccurrenceOwnsActorOnlyWhileMeetingIsActive(t *testing.T) {
+	now := time.Now().UTC()
+	base := workstreampersistence.TaskMeetingOccurrenceSummary{
+		Audience: []string{"mio", "shiro"}, DeadlineAt: now.Add(time.Hour),
+	}
+	for _, status := range []string{
+		domainmeeting.StatusGathering, domainmeeting.StatusReporting, domainmeeting.StatusAnswering, domainmeeting.StatusFinishing,
+	} {
+		base.Status = status
+		if !taskMeetingOccurrenceIsActiveAt(base, now) || !taskMeetingOccurrenceOwnsActor(base, "mio") {
+			t.Errorf("status %q did not retain an in-audience actor", status)
+		}
+		if taskMeetingOccurrenceOwnsActor(base, "other") {
+			t.Errorf("status %q retained an actor outside the audience", status)
+		}
+	}
+	base.Status = domainmeeting.StatusGathering
+	base.DeadlineAt = now
+	if taskMeetingOccurrenceIsActiveAt(base, now) {
+		t.Fatal("expired meeting continued to own routine movement")
+	}
+	for _, status := range []string{domainmeeting.StatusScheduled, domainmeeting.StatusCompleted, domainmeeting.StatusPartial, domainmeeting.StatusMissed} {
+		base.DeadlineAt = now.Add(time.Hour)
+		base.Status = status
+		if taskMeetingOccurrenceOwnsActor(base, "mio") {
+			t.Errorf("status %q incorrectly retained routine movement", status)
+		}
+	}
+}
+
 func containsDailyNativeRef(refs []taskcenter.DailyResourceRef, nativeID string) bool {
 	for _, ref := range refs {
 		if ref.NativeID == nativeID {

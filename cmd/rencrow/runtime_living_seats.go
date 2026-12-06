@@ -220,6 +220,10 @@ func (r *agentRoutineRuntime) reconcileLivingSeats(ctx context.Context) {
 	if err != nil || !ready {
 		return
 	}
+	meetingAudience, meetingActive, meetingErr := r.activeTaskMeetingAudience(ctx)
+	if meetingErr != nil {
+		return
+	}
 	read, err := r.readSnapshotFresh(ctx)
 	if err != nil {
 		return
@@ -228,6 +232,11 @@ func (r *agentRoutineRuntime) reconcileLivingSeats(ctx context.Context) {
 		coreID, ok := r.worldActorIDs[actor.ActorID]
 		if !ok || !actor.Present || !actor.HasPosition {
 			continue
+		}
+		if meetingActive {
+			if _, ownsActor := meetingAudience[coreID]; ownsActor {
+				continue
+			}
 		}
 		target := desired[coreID]
 		sourceRoom := livingSeatRoom(actor.SlotID)
