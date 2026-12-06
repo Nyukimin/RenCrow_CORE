@@ -366,8 +366,28 @@ func selectionText(sel *goquery.Selection) string {
 		return ""
 	}
 	parts := []string{}
-	sel.Find("h1,h2,h3,h4,h5,h6,p,li,blockquote,pre").Each(func(_ int, child *goquery.Selection) {
-		if text := normalizeSpace(child.Text()); text != "" {
+	hasRows := sel.Find("tr").Length() > 0
+	var renderedTableBlock *htmlnode.Node
+	sel.Find("h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,tr").Each(func(_ int, child *goquery.Selection) {
+		node := child.Nodes[0]
+		if renderedTableBlock != nil {
+			for parent := node.Parent; parent != nil; parent = parent.Parent {
+				if parent == renderedTableBlock {
+					return
+				}
+			}
+			renderedTableBlock = nil
+		}
+		var text string
+		if hasRows && (node.Data == "tr" || child.Find("tr").Length() > 0) {
+			var block strings.Builder
+			appendTableBlockText(node, &block)
+			text = block.String()
+			renderedTableBlock = node
+		} else {
+			text = child.Text()
+		}
+		if text = normalizeSpace(text); text != "" {
 			parts = append(parts, text)
 		}
 	})
@@ -375,6 +395,24 @@ func selectionText(sel *goquery.Selection) string {
 		return strings.Join(parts, " ")
 	}
 	return normalizeSpace(sel.Text())
+}
+
+func appendTableBlockText(node *htmlnode.Node, text *strings.Builder) {
+	if node.Type == htmlnode.TextNode {
+		text.WriteString(node.Data)
+		return
+	}
+	switch node.Data {
+	case "br":
+		text.WriteByte(' ')
+		return
+	case "table", "tr", "th", "td", "div", "p", "li", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6":
+		text.WriteByte(' ')
+		defer text.WriteByte(' ')
+	}
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		appendTableBlockText(child, text)
+	}
 }
 
 func normalizeSpace(text string) string {
