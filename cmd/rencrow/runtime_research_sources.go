@@ -10,6 +10,7 @@ import (
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/config"
 	coreresearch "github.com/Nyukimin/RenCrow_CORE/internal/application/research"
+	webgatherapp "github.com/Nyukimin/RenCrow_CORE/internal/application/webgather"
 	"github.com/Nyukimin/RenCrow_CORE/internal/domain/routing"
 	browseractorinfra "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/browseractor"
 	webgatherinfra "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/webgather"
@@ -60,6 +61,10 @@ func configuredResearchSourcePolicy(cfg config.ResearchConfig) coreresearch.Sour
 			return false, false
 		}
 		retained := allowed(cfg.RetentionAllowedHosts, candidate.URL) || allowed(cfg.ProviderRetentionAllowedHosts[candidate.ProviderID], candidate.URL)
+		if candidate.ProviderID == modulewebgather.GoogleCustomSearchProvider {
+			authorized := slices.Contains(cfg.PermittedProviders, candidate.ProviderID) && validateGoogleCustomSearchProjectLimit(cfg) == nil
+			return authorized && retained, authorized && allowed(cfg.PrimaryHosts, candidate.URL)
+		}
 		if candidate.ProviderID == modulewebgather.RegisteredPrimaryProvider {
 			authorized := slices.Contains(cfg.PermittedProviders, candidate.ProviderID) && retained && allowed(cfg.PrimaryHosts, candidate.URL)
 			return authorized, authorized
@@ -71,14 +76,16 @@ func configuredResearchSourcePolicy(cfg config.ResearchConfig) coreresearch.Sour
 // This composition adapter selects only administrator-enabled implementations;
 // Tool metadata and provider eligibility remain owned by CORE and the Engine.
 type researchSources struct {
-	web                 researchSourcePort
-	sources             map[string]researchSourcePort
-	policy              coreresearch.SourcePolicy
-	publisherLinks      researchPublisherLinkFinder
-	publisherPrefixes   map[string]bool
-	movieCreditCatalogs map[string]string
-	registeredPrimary   *registeredPrimaryDiscovery
-	publicWeb           *publicWebDiscovery
+	web                       researchSourcePort
+	sources                   map[string]researchSourcePort
+	policy                    coreresearch.SourcePolicy
+	publisherLinks            researchPublisherLinkFinder
+	googleResultLinks         researchGoogleResultLinks
+	googleCustomSearchEnabled bool
+	publisherPrefixes         map[string]bool
+	movieCreditCatalogs       map[string]string
+	registeredPrimary         *registeredPrimaryDiscovery
+	publicWeb                 *publicWebDiscovery
 }
 
 func (s *researchSources) discoveryEligible(input engine.DiscoveryRequest) bool {
@@ -126,8 +133,27 @@ func (s *researchSources) Discover(ctx context.Context, req engine.DiscoveryRequ
 		req.Request.Query = researchMediaWikiQuery(req.Request.Objective, req.Request.Query)
 		req.Request.Limits.Candidates = min(3, req.Request.Limits.Candidates)
 	}
+	officialGoogle := req.Provider.ProviderID == modulewebgather.GoogleCustomSearchProvider
+	if officialGoogle && (webgatherapp.ContainsCredentialLikeText(req.Request.Objective) || webgatherapp.ContainsCredentialLikeText(req.Request.Query)) {
+		return engine.DiscoveryResult{Code: "blocked_by_policy"}, nil
+	}
+	var title, prefix string
+	if officialGoogle && req.Request.Mode != "search_only" {
+		title, prefix = researchPublisherWork(req.Request)
+		if title != "" {
+			req.Request.Query = googlePublisherSearchQuery(req.Request, title, prefix)
+		}
+	}
 	result, err := source.Discover(ctx, req)
-	if req.Provider.ProviderID == modulewebgather.GoogleBrowserSearchProvider && s.registeredPrimary != nil {
+	if officialGoogle && err == nil && result.Code == "" && title != "" {
+		result.Candidates, err = s.googlePublisherCandidates(ctx, req, result.Candidates, title, prefix)
+		if err != nil {
+			result.Code = "publisher_links_failed"
+			return result, err
+		}
+	}
+	googleSearch := officialGoogle || req.Provider.ProviderID == modulewebgather.GoogleBrowserSearchProvider
+	if googleSearch && s.registeredPrimary != nil {
 		if target := rfcEditorDocument(req.Request.Objective); target != "" {
 			result.Candidates = slices.DeleteFunc(result.Candidates, func(candidate c.Candidate) bool {
 				return candidate.URL != target
@@ -156,7 +182,7 @@ func (s *researchSources) Discover(ctx context.Context, req engine.DiscoveryRequ
 			result.Candidates[i].SourceKind = "web"
 		}
 	}
-	if req.Provider.ProviderID == modulewebgather.GoogleBrowserSearchProvider && req.Request.Mode != "search_only" && s.policy != nil && routing.AllowsSecondaryResearchSource(req.Request.Objective) {
+	if googleSearch && req.Request.Mode != "search_only" && s.policy != nil && routing.AllowsSecondaryResearchSource(req.Request.Objective) {
 		// An unauthorized URL cannot yield body evidence. Keep the fetch
 		// budget available for results the owner can retain or a bounded retry.
 		result.Candidates = slices.DeleteFunc(result.Candidates, func(candidate c.Candidate) bool {
@@ -202,7 +228,11 @@ func (s *researchSources) Acquire(ctx context.Context, candidate c.Candidate) (e
 	if candidate.ProviderID == modulewebgather.PublicWebSearchProvider {
 		return engine.AcquireResult{Code: "blocked_by_policy"}, nil
 	}
-	publisherWork := candidate.ProviderID == modulewebgather.MediaWikiPublisherLinksProvider
+	if candidate.ProviderID == modulewebgather.GoogleCustomSearchProvider && !s.googleCustomSearchEnabled {
+		return engine.AcquireResult{Code: "unavailable"}, nil
+	}
+	linkedGoogle := candidate.ProviderID == modulewebgather.GoogleCustomSearchProvider && candidate.LinkedFrom != ""
+	publisherWork := candidate.ProviderID == modulewebgather.MediaWikiPublisherLinksProvider || linkedGoogle
 	if publisherWork && (s.publisherLinks == nil || !modulewebgather.IsPublisherWorkURL(candidate.URL)) {
 		return engine.AcquireResult{Code: "blocked_by_policy"}, nil
 	}
@@ -286,7 +316,7 @@ func configureResearchSources(cfg config.ResearchConfig, web *coreresearch.Adapt
 	seen := map[string]bool{}
 	for id := range cfg.ProviderRetentionAllowedHosts {
 		switch id {
-		case "direct", "google_browser_manual", modulewebgather.GoogleBrowserSearchProvider, modulewebgather.MediaWikiPublisherLinksProvider, modulewebgather.MovieCreditCatalogProvider, modulewebgather.RegisteredPrimaryProvider, "bing_rss", "bing_news_rss", "rss_atom", "sitemap", "searxng", "yacy", "local_cache", provider.MediaWikiID, provider.PyPIID, provider.GitHubID, provider.HuggingFaceID, provider.ArxivID:
+		case "direct", "google_browser_manual", modulewebgather.GoogleBrowserSearchProvider, modulewebgather.GoogleCustomSearchProvider, modulewebgather.MediaWikiPublisherLinksProvider, modulewebgather.MovieCreditCatalogProvider, modulewebgather.RegisteredPrimaryProvider, "bing_rss", "bing_news_rss", "rss_atom", "sitemap", "searxng", "yacy", "local_cache", provider.MediaWikiID, provider.PyPIID, provider.GitHubID, provider.HuggingFaceID, provider.ArxivID:
 		default:
 			return nil, nil, fmt.Errorf("Research retention host policy has an unknown provider %q", id)
 		}
@@ -311,6 +341,15 @@ func configureResearchSources(cfg config.ResearchConfig, web *coreresearch.Adapt
 		kinds := []string{"web"}
 		fetchText := true
 		switch id {
+		case modulewebgather.GoogleCustomSearchProvider:
+			if err := validateGoogleCustomSearchProjectLimit(cfg); err != nil {
+				return nil, nil, err
+			}
+			routes.googleCustomSearchEnabled = true
+			if links := webgatherinfra.NewMediaWikiResultLinks(cfg.MediaWikiSite); links != nil {
+				routes.googleResultLinks = links
+			}
+			fetchText = directFetchReady
 		case modulewebgather.GoogleBrowserSearchProvider:
 			fetchText = directFetchReady
 		case modulewebgather.PublicWebSearchProvider:
@@ -403,17 +442,41 @@ func configureResearchSources(cfg config.ResearchConfig, web *coreresearch.Adapt
 // administrator-owned. Give Research its own map so the worker's existing
 // web_gather search catalog retains its independent provider policy.
 func configureResearchSearchProviders(cfg *config.Config, webProviders map[string]modulewebgather.SearchProvider) (map[string]modulewebgather.SearchProvider, error) {
-	if !slices.Contains(cfg.Research.PermittedProviders, modulewebgather.GoogleBrowserSearchProvider) {
+	browser := slices.Contains(cfg.Research.PermittedProviders, modulewebgather.GoogleBrowserSearchProvider)
+	official := slices.Contains(cfg.Research.PermittedProviders, modulewebgather.GoogleCustomSearchProvider)
+	if !browser && !official {
 		return webProviders, nil
 	}
-	if !cfg.BrowserActor.Enabled || !slices.Contains(cfg.BrowserActor.AllowedOrigins, webgatherinfra.GoogleBrowserSearchOrigin) {
+	if browser && (!cfg.BrowserActor.Enabled || !slices.Contains(cfg.BrowserActor.AllowedOrigins, webgatherinfra.GoogleBrowserSearchOrigin)) {
 		return nil, fmt.Errorf("Research google_browser requires browser_actor.enabled and %s in browser_actor.allowed_origins", webgatherinfra.GoogleBrowserSearchOrigin)
 	}
-	providers := make(map[string]modulewebgather.SearchProvider, len(webProviders)+1)
+	providers := make(map[string]modulewebgather.SearchProvider, len(webProviders)+2)
 	for id, provider := range webProviders {
 		providers[id] = provider
 	}
-	runner := browseractorinfra.NewRunner(browserActorConfigFromRuntime(cfg.BrowserActor))
-	providers[modulewebgather.GoogleBrowserSearchProvider] = webgatherinfra.NewGoogleBrowserSearchProvider(runner)
+	if browser {
+		runner := browseractorinfra.NewRunner(browserActorConfigFromRuntime(cfg.BrowserActor))
+		providers[modulewebgather.GoogleBrowserSearchProvider] = webgatherinfra.NewGoogleBrowserSearchProvider(runner)
+	}
+	if official {
+		if err := validateGoogleCustomSearchProjectLimit(cfg.Research); err != nil {
+			return nil, err
+		}
+		key := googleSearchValue(cfg.GoogleSearchChat.APIKey, "GOOGLE_API_KEY_CHAT")
+		engineID := googleSearchValue(cfg.GoogleSearchChat.SearchEngineID, "GOOGLE_SEARCH_ENGINE_ID_CHAT")
+		if key == "" || engineID == "" {
+			return nil, fmt.Errorf("Research google_custom_search requires the existing Chat Google search credentials")
+		}
+		providers[modulewebgather.GoogleCustomSearchProvider] = webgatherinfra.NewGoogleCustomSearchProvider(key, engineID)
+	}
 	return providers, nil
+}
+
+// The setting records an independently verified limit on the Google Cloud
+// project containing the Chat API key. It does not configure Google's quota.
+func validateGoogleCustomSearchProjectLimit(cfg config.ResearchConfig) error {
+	if cfg.GoogleCustomSearchProjectDailyLimit < 1 || cfg.GoogleCustomSearchProjectDailyLimit > 100 {
+		return fmt.Errorf("Research google_custom_search requires a verified Google project daily query limit of 1 to 100")
+	}
+	return nil
 }

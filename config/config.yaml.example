@@ -113,6 +113,11 @@ research:
   enabled: false
   # artifact_root: "/absolute/path/to/RenCrow_Tools/research"
   # permitted_providers: ["google_browser", "mediawiki"]  # 先頭の適格な provider を選択
+  # Google公式APIの有償枠を使わない場合、既存Chatのキーが属するCloud projectで
+  # 全利用者に適用される日次上限を1〜100に設定し、実際の上限値を確認してから有効にする。
+  # permitted_providers: ["google_custom_search", "mediawiki_publisher_links", "mediawiki"]
+  # google_custom_search_project_daily_limit: 100
+  # 取得先は google_custom_search の保存許可ホストにも指定する。
   # mediawiki_site: ja
   # Googleで本文候補を得られないとき、登録済み一次資料を照会する場合:
   # permitted_providers: ["google_browser", "registered_primary", "mediawiki"]

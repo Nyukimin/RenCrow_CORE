@@ -660,7 +660,7 @@ func validResearchDocumentIdentity(doc c.Document) bool {
 		return validPublicEvidenceDocument(doc)
 	case doc.ContentScope == "extracted_text" && (doc.SourceKind == "web" || doc.SourceKind == "rss"):
 		switch doc.ProviderID {
-		case "direct", "google_browser_manual", modulewebgather.GoogleBrowserSearchProvider, "bing_rss", "bing_news_rss", "rss_atom", "sitemap", "searxng", "yacy", "local_cache":
+		case "direct", "google_browser_manual", modulewebgather.GoogleBrowserSearchProvider, modulewebgather.GoogleCustomSearchProvider, "bing_rss", "bing_news_rss", "rss_atom", "sitemap", "searxng", "yacy", "local_cache":
 			return doc.Revision == ""
 		case modulewebgather.RegisteredPrimaryProvider:
 			return doc.Revision == "" && doc.OriginalURL == doc.FinalURL
@@ -709,7 +709,7 @@ func policyBoundResearchSource(kind, providerID string) bool {
 	case "mediawiki", "pypi", "github", "huggingface", "arxiv":
 		return true
 	default:
-		return kind == "web" && (providerID == "mediawiki" || providerID == modulewebgather.RegisteredPrimaryProvider || providerID == modulewebgather.PublicWebSearchProvider)
+		return kind == "web" && (providerID == "mediawiki" || providerID == modulewebgather.RegisteredPrimaryProvider || providerID == modulewebgather.PublicWebSearchProvider || providerID == modulewebgather.GoogleCustomSearchProvider)
 	}
 }
 

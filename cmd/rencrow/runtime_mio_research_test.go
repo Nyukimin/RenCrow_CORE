@@ -315,11 +315,12 @@ func TestRuntimeMioResearchUsesFocusedQueryForNaturalLanguage(t *testing.T) {
 	}
 	runner := &mioWebQueryStub{response: tool.NewSuccess(contract.Result{
 		SchemaVersion: contract.ResultSchema, RunID: "run_01a21c1b-cc68-7361-808f-6e7e79d80625", Status: "succeeded",
+		SearchPath: []contract.SearchAttempt{{ProviderID: modulewebgather.GoogleCustomSearchProvider, SourceKind: "web", State: "completed"}},
 	})}
 	result, err := newRuntimeMioRetrieval(nil, nil).withWebQueries(runner).Retrieve(authenticatedMioRetrievalContext(t, "ren"), input, domainagent.MioRetrievalRequest{
 		SourceKind: domainagent.MioRetrievalSourceResearch, Query: "パラサイト 半地下の家族 制作背景", References: []string{}, InformationNeeded: "映画情報",
 	})
-	if err != nil || result.Status != domainagent.MioRetrievalStatusFound {
+	if err != nil || result.Status != domainagent.MioRetrievalStatusFound || result.Research == nil || !result.Research.GoogleCustomSearchCompleted {
 		t.Fatalf("Research result = %#v, err=%v", result, err)
 	}
 	request, ok := runner.args[0]["request"].(map[string]any)

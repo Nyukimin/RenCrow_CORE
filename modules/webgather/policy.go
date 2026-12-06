@@ -3,6 +3,7 @@ package webgather
 import "time"
 
 const GoogleBrowserSearchProvider = "google_browser"
+const GoogleCustomSearchProvider = "google_custom_search"
 const RegisteredPrimaryProvider = "registered_primary"
 
 const (

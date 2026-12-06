@@ -2,10 +2,12 @@ package webgather
 
 import (
 	"context"
-	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation/l1sqlite"
-	modulewebgather "github.com/Nyukimin/RenCrow_CORE/modules/webgather"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation/l1sqlite"
+	modulewebgather "github.com/Nyukimin/RenCrow_CORE/modules/webgather"
 )
 
 type fakeSearchProvider struct {
@@ -60,5 +62,35 @@ func TestSearchUseCaseUnconfiguredProviderFails(t *testing.T) {
 	}
 	if resp.Diagnostics["error"] == "" {
 		t.Fatalf("expected diagnostic error: %+v", resp)
+	}
+}
+
+func TestGoogleCustomSearchUsesLiveResultsInsteadOfCachedCandidates(t *testing.T) {
+	ctx := t.Context()
+	store, err := l1sqlite.NewL1SQLiteStore(filepath.Join(t.TempDir(), "l1.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	cache := NewL1SearchCache(store)
+	provider := modulewebgather.GoogleCustomSearchProvider
+	const cachedURL = "https://example.org/old"
+	const liveURL = "https://example.org/live"
+	const query = "same query"
+	if err := cache.Save(ctx, provider, query, []modulewebgather.SearchResult{{URL: cachedURL, Rank: 1}}, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	usecase := NewSearchUseCase(cache, map[string]modulewebgather.SearchProvider{
+		provider: fakeSearchProvider{resp: modulewebgather.SearchResponse{
+			Results: []modulewebgather.SearchResult{{URL: liveURL, Rank: 1}},
+		}},
+	})
+	got, err := usecase.Search(ctx, modulewebgather.SearchRequest{Provider: provider, Query: query})
+	if err != nil || len(got.Results) != 1 || got.Results[0].URL != liveURL || got.Diagnostics["cache_hit"] != false {
+		t.Fatalf("Google attempt did not return current provider results: %+v, err=%v", got, err)
+	}
+	results, hit, err := cache.Get(ctx, provider, query, time.Now().UTC())
+	if err != nil || !hit || len(results) != 1 || results[0].URL != cachedURL {
+		t.Fatalf("Google results unexpectedly changed cache: %+v, hit=%v, err=%v", results, hit, err)
 	}
 }

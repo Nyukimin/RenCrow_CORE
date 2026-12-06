@@ -216,6 +216,11 @@ func (p *HTTPAnalysisPort) Analyze(ctx context.Context, request engine.AnalysisR
 	if hasVerifiedExcerpt {
 		question += "\nEach claim should answer one explicitly requested fact. Omit qualifiers and background details that were not requested. Preserve exact numbers, ranges, and units as written. Check each requested value against the original passage separately."
 	}
+	if slices.ContainsFunc(request.Collection.Documents, func(document contract.Document) bool {
+		return document.ProviderID == modulewebgather.GoogleCustomSearchProvider
+	}) {
+		question += "\nThe collection metadata records that Google Custom Search discovered a source used for verification in this run. The report attaches its verified source URL. Assess the requested subject facts against the supplied paragraphs. Search activity and citation formatting are handled by the runtime."
+	}
 	metadata := analysisWireMetadata{RequestID: request.Envelope.RequestID, TraceID: request.Envelope.TraceID, TaskID: request.Envelope.TaskID, RunID: request.Envelope.RunID}
 	firstInput := documentUnderstandingInput{Question: question, Language: language, Paragraphs: paragraphs}
 	firstRequest, err := p.encodeRequest("document_understanding", firstInput, metadata)

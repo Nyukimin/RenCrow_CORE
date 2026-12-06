@@ -69,7 +69,10 @@ func (u *SearchUseCase) Search(ctx context.Context, req modulewebgather.SearchRe
 		log.Printf("web_gather.search_completed provider=%s result_count=%d elapsed_ms=%d cache_hit=%t", req.Provider, len(resp.Results), time.Since(start).Milliseconds(), hit)
 		return resp, nil
 	}
-	if u.cache != nil && !req.Refresh {
+	// A Google API search attempt in the Research trace records a provider
+	// call in this run. Cached candidates cannot establish that provenance.
+	useCache := u.cache != nil && req.Provider != modulewebgather.GoogleCustomSearchProvider
+	if useCache && !req.Refresh {
 		results, hit, err := u.cache.Get(ctx, req.Provider, req.Query, now)
 		if err != nil {
 			wrapped := modulewebgather.WrapError(modulewebgather.ErrCacheError, "failed to read search cache", err)
@@ -116,7 +119,7 @@ func (u *SearchUseCase) Search(ctx context.Context, req modulewebgather.SearchRe
 	if _, ok := resp.Diagnostics["error"]; !ok {
 		resp.Diagnostics["error"] = ""
 	}
-	if u.cache != nil && len(resp.Results) > 0 {
+	if useCache && len(resp.Results) > 0 {
 		if err := u.cache.Save(ctx, req.Provider, req.Query, resp.Results, 6*time.Hour); err != nil {
 			wrapped := modulewebgather.WrapError(modulewebgather.ErrCacheError, "failed to save search cache", err)
 			failure := searchFailure(req, wrapped, start)

@@ -146,6 +146,9 @@ func (r *runtimeMioRetrieval) retrieveResearch(ctx context.Context, input domain
 		Report: result.Report, SearchTermination: result.SearchTermination,
 	}
 	for _, attempt := range result.SearchPath {
+		if attempt.SourceKind == "web" && attempt.ProviderID == modulewebgather.GoogleCustomSearchProvider && attempt.State == "completed" {
+			terminal.GoogleCustomSearchCompleted = true
+		}
 		if attempt.SourceKind != "web" || attempt.Trigger == "" {
 			continue
 		}
