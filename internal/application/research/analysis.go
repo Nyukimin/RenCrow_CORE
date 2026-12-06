@@ -20,6 +20,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	modulewebgather "github.com/Nyukimin/RenCrow_CORE/modules/webgather"
 	"github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/contract"
 	"github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/engine"
 	"github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/provider"
@@ -204,6 +205,11 @@ func (p *HTTPAnalysisPort) Analyze(ctx context.Context, request engine.AnalysisR
 	if slices.ContainsFunc(request.Collection.Documents, isMediaWikiWebRevision) {
 		question += "\nKeep claims focused on the facts the question requests. Include background only when needed to identify the subject or support the answer."
 	}
+	if slices.ContainsFunc(request.Collection.Documents, func(document contract.Document) bool {
+		return document.ProviderID == modulewebgather.RegisteredPrimaryProvider
+	}) {
+		question = registeredPrimaryQuestion(question, language)
+	}
 	metadata := analysisWireMetadata{RequestID: request.Envelope.RequestID, TraceID: request.Envelope.TraceID, TaskID: request.Envelope.TaskID, RunID: request.Envelope.RunID}
 	firstInput := documentUnderstandingInput{Question: question, Language: language, Paragraphs: paragraphs}
 	firstRequest, err := p.encodeRequest("document_understanding", firstInput, metadata)
@@ -278,6 +284,14 @@ func (p *HTTPAnalysisPort) Analyze(ctx context.Context, request engine.AnalysisR
 	}
 	result.Coverage = "complete"
 	return result, nil
+}
+
+func registeredPrimaryQuestion(question, language string) string {
+	if (strings.EqualFold(language, "ja") || strings.HasPrefix(strings.ToLower(language), "ja-")) &&
+		strings.ContainsFunc(question, func(r rune) bool { return unicode.In(r, unicode.Hiragana, unicode.Katakana) }) {
+		return question + "\n質問で求められた事実に絞り、日本語で記述してください。規格名、識別子、出典URLは原文のまま保持してください。"
+	}
+	return question + "\nReport only the facts asked for. Keep standard names, identifiers, and source URLs verbatim."
 }
 
 // The report renderer attaches the verified source URL for each cited paragraph.

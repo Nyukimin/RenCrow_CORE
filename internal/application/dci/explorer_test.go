@@ -1087,6 +1087,27 @@ func TestExplorerShouldTriggerOnlyExplicitKeywords(t *testing.T) {
 	}
 }
 
+func TestExplorerDistinguishesOfficialBlogFromExecutionLog(t *testing.T) {
+	explorer := newTestExplorer(Config{
+		Enabled:          true,
+		ExplicitKeywords: []string{"ログ", "原文", "grep"},
+	}, nil)
+	for _, tc := range []struct {
+		query string
+		want  bool
+	}{
+		{"2026年11月24日にExample Publisherの公式ブログで公開された「Raven Release」の上限は何？ 出典も教えて。", false},
+		{"Example Publisherの公式ブログで「Raven Release」の上限を調べて。出典も教えて。", false},
+		{"Example Publisherの公式ブログを取得したときの実行ログを調べて", true},
+		{"Example Publisherの公式ブログで紹介された実行ログの設定値を調べて。出典も教えて。", true},
+		{"ワークスペースで稼働ログをgrepして", true},
+	} {
+		if got := explorer.ShouldTrigger(tc.query); got != tc.want {
+			t.Errorf("ShouldTrigger(%q)=%t, want %t", tc.query, got, tc.want)
+		}
+	}
+}
+
 type dciBootstrapStore struct {
 	manifests []domainskill.SkillManifest
 	logs      []domainskill.SkillTriggerLog

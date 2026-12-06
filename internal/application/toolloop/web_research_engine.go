@@ -27,6 +27,7 @@ var (
 	researchExplicitURLs       = regexp.MustCompile(`https?://[^\s<>"']+`)
 	researchRequiredConditions = regexp.MustCompile(`(?i)\b(board|db|database|youtube|instagram|tiktok|reddit|github|arxiv|huggingface)\b|Xリサーチ|Xの|直近[0-9０-９]+|過去[0-9０-９]+|[0-9]{4}-[0-9]{2}-[0-9]{2}|今朝|昨日|今日|最新|保存先|登録先`)
 	researchPublicationDay     = regexp.MustCompile(`([0-9]{4})年([0-9]{1,2})月([0-9]{1,2})日(?:付|に)[^。！？!?]{0,100}?(?:公開|発表|掲載|リリース)`)
+	researchCalendarDay        = regexp.MustCompile(`[0-9]{4}年[0-9]{1,2}月[0-9]{1,2}日`)
 )
 
 func researchRunCapabilityRegistered(metadata []tool.ToolMetadata, allowed []string) bool {
@@ -220,7 +221,7 @@ func NormalizeResearchRequest(objective, searchQuery string) (contract.Request, 
 		request.Outputs.Evidence.RequirePrimary = true
 	}
 	if dates := researchPublicationDay.FindAllStringSubmatch(raw, 2); len(dates) > 0 && request.Mode == "investigate" && routing.ExplicitSourceVerification(raw) {
-		if len(dates) != 1 {
+		if len(researchCalendarDay.FindAllString(raw, 2)) != 1 {
 			return contract.Request{}, fmt.Errorf("multiple publication dates require a structured Research request")
 		}
 		year, _ := strconv.Atoi(dates[0][1])

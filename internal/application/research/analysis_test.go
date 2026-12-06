@@ -141,6 +141,17 @@ func TestAnalysisQuestionLeavesCitationRequestWithoutFetchedURLs(t *testing.T) {
 	}
 }
 
+func TestRegisteredPrimaryQuestionKeepsJapaneseAndOriginalIdentifiers(t *testing.T) {
+	const question = "RFC 9457のJSON型を教えて。"
+	if got := registeredPrimaryQuestion(question, "ja"); !strings.HasPrefix(got, question) ||
+		!strings.Contains(got, "日本語で") || !strings.Contains(got, "識別子、出典URLは原文") {
+		t.Fatalf("language or source identifiers lost: %q", got)
+	}
+	if got := registeredPrimaryQuestion("What media type does RFC 9457 use?", "ja"); strings.Contains(got, "日本語で") {
+		t.Fatalf("English objective was localized: %q", got)
+	}
+}
+
 func TestMediaWikiAnalysisPassagesPreserveOffsetsBeyondLead(t *testing.T) {
 	const fact = "探査機が試料を持ち帰った小惑星の名前はリュウグウ。"
 	text := "冒頭の解説。" + strings.Repeat("その他情報。", 1500) + fact + strings.Repeat("末尾の参考資料。", 1000)

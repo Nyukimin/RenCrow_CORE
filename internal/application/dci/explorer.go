@@ -14,6 +14,7 @@ import (
 
 	skillbootstrap "github.com/Nyukimin/RenCrow_CORE/internal/application/skillgovernance"
 	domaindci "github.com/Nyukimin/RenCrow_CORE/internal/domain/dci"
+	"github.com/Nyukimin/RenCrow_CORE/internal/domain/routing"
 	domainskill "github.com/Nyukimin/RenCrow_CORE/internal/domain/skillgovernance"
 	"github.com/Nyukimin/RenCrow_CORE/internal/domain/tool"
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
@@ -158,7 +159,16 @@ func (e *Explorer) ShouldTrigger(query string) bool {
 	}
 	normalized := strings.ToLower(query)
 	for _, keyword := range e.cfg.ExplicitKeywords {
-		if keyword != "" && strings.Contains(normalized, strings.ToLower(keyword)) {
+		if keyword == "" {
+			continue
+		}
+		text := normalized
+		if keyword == "ログ" && routing.ExplicitNamedPublisherFeed(query) {
+			// The characters for "log" inside "blog" are not a request to
+			// search local execution records. Keep independent DCI markers.
+			text = strings.ReplaceAll(text, "ブログ", " ")
+		}
+		if strings.Contains(text, strings.ToLower(keyword)) {
 			return true
 		}
 	}

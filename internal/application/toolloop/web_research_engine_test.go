@@ -247,4 +247,7 @@ func TestNormalizeResearchRequestBindsExplicitPublicationDay(t *testing.T) {
 	if _, err := NormalizeResearchRequest("2026年2月30日に公開された記事について調べて。出典も教えて。", "記事"); err == nil {
 		t.Fatal("invalid calendar date accepted")
 	}
+	if _, err := NormalizeResearchRequest("2026年11月23日から2026年11月24日に公開された記事を調べて。出典も教えて。", "記事"); err == nil {
+		t.Fatal("multiple days were reduced to one")
+	}
 }
