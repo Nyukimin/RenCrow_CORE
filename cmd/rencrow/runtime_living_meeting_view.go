@@ -135,11 +135,17 @@ func runtimeLivingMeetingProject(ctx context.Context, executor *runtimeTaskMeeti
 		if err != nil {
 			return runtimeLivingMeetingResponse{}, err
 		}
-		response.LatestOccurrence = &runtimeLivingMeetingOccurrenceDTO{OccurrenceID: latest.Key.String(), Status: meeting.Status, FacilitatorID: declaration.CoordinatorActorID,
+		facilitatorID := declaration.CoordinatorActorID
+		proposer := taskmeeting.TopicProposer
+		if meeting.BookDiscussion != nil {
+			facilitatorID = meeting.BookDiscussion.FacilitatorID
+			proposer = meeting.BookDiscussion.FacilitatorID
+		}
+		response.LatestOccurrence = &runtimeLivingMeetingOccurrenceDTO{OccurrenceID: latest.Key.String(), Status: meeting.Status, FacilitatorID: facilitatorID,
 			ParticipantIDs: append([]string(nil), meeting.Participants...), ScheduledAt: meeting.ScheduledAt}
 		if meeting.Topic != "" {
 			response.LatestOccurrence.Topic = meeting.Topic
-			response.LatestOccurrence.Proposer = taskmeeting.TopicProposer
+			response.LatestOccurrence.Proposer = proposer
 		}
 	}
 	for _, slot := range meetingCfg.Times {

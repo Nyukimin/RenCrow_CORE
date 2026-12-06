@@ -51,6 +51,7 @@ type runtimeTaskMeetingOccurrenceSnapshot struct {
 	Registration eventstore.TaskMeetingScheduleRegistrationReceipt
 	Declaration  domainmeeting.TaskMeetingDeclaration
 	Config       domainmeeting.ConfigSnapshot
+	Manual       *domainscheduler.ManualTaskMeetingSchedule
 }
 
 // resolveRuntimeTaskMeetingOccurrence reads a durable occurrence pin before it
@@ -164,13 +165,72 @@ func resolveRuntimeTaskMeetingOccurrence(
 		return runtimeTaskMeetingOccurrenceSnapshot{}, err
 	}
 	meetingConfig := runtimeTaskMeetingConfigSnapshot(registration, declaration, cfg, agents, coders...)
+	var manualSnapshot *domainscheduler.ManualTaskMeetingSchedule
 	if manual := schedule.TaskMeetingManual; manual != nil {
 		meetingConfig.Topic = manual.Topic
+		manualCopy := *manual
+		manualSnapshot = &manualCopy
+		if manual.RosterID == domainscheduler.ManualTaskMeetingBookClubRosterID {
+			meetingConfig.RosterID = domaintask.TaskMeetingRosterBookClub4
+			meetingConfig.BookDiscussion = &domaintask.TaskMeetingBookDiscussion{BookTitle: manual.BookTitle, BoardThreadID: manual.BoardThreadID,
+				BoardChannelID: manual.BoardChannelID, FacilitatorID: manual.FacilitatorID}
+			meetingConfig.CoordinatorActorID = manual.FacilitatorID
+			meetingConfig.ConfiguredActors = domaintask.TaskMeetingBookClubAudienceFor(manual.FacilitatorID)
+			bindings := make(map[string]domainmeeting.WorldActorBinding, len(declaration.WorldActorBindings))
+			for _, binding := range declaration.WorldActorBindings {
+				bindings[binding.CoreActorID] = binding
+			}
+			registeredSet := make(map[string]bool, len(meetingConfig.RegisteredActors))
+			for _, actorID := range meetingConfig.RegisteredActors {
+				registeredSet[actorID] = true
+			}
+			meetingConfig.WorldActorBindings = make([]domainmeeting.WorldActorBinding, 0, len(meetingConfig.ConfiguredActors))
+			meetingConfig.RegisteredActors = make([]string, 0, len(meetingConfig.ConfiguredActors))
+			for _, actorID := range meetingConfig.ConfiguredActors {
+				binding, found := bindings[actorID]
+				if !found {
+					return runtimeTaskMeetingOccurrenceSnapshot{}, errors.New("book-club actor has no owner-declared WORLD binding")
+				}
+				meetingConfig.WorldActorBindings = append(meetingConfig.WorldActorBindings, binding)
+				if registeredSet[actorID] {
+					meetingConfig.RegisteredActors = append(meetingConfig.RegisteredActors, actorID)
+				}
+			}
+		}
 	}
 	if _, err := domainmeeting.NewOccurrence(meetingConfig, key); err != nil {
 		return runtimeTaskMeetingOccurrenceSnapshot{}, fmt.Errorf("pinned TaskMeeting declaration is not ready for this slot: %w", err)
 	}
-	return runtimeTaskMeetingOccurrenceSnapshot{Key: key, Pin: pin, Registration: registration, Declaration: declaration, Config: meetingConfig}, nil
+	return runtimeTaskMeetingOccurrenceSnapshot{Key: key, Pin: pin, Registration: registration, Declaration: declaration, Config: meetingConfig, Manual: manualSnapshot}, nil
+}
+
+func (snapshot runtimeTaskMeetingOccurrenceSnapshot) meetingAudience() []string {
+	if snapshot.Config.RosterID == domaintask.TaskMeetingRosterBookClub4 {
+		return append([]string(nil), snapshot.Config.ConfiguredActors...)
+	}
+	return append([]string(nil), snapshot.Declaration.Audience...)
+}
+
+func (snapshot runtimeTaskMeetingOccurrenceSnapshot) meetingCoordinatorActorID() string {
+	if snapshot.Config.RosterID == domaintask.TaskMeetingRosterBookClub4 {
+		return snapshot.Config.CoordinatorActorID
+	}
+	return snapshot.Declaration.CoordinatorActorID
+}
+
+func (snapshot runtimeTaskMeetingOccurrenceSnapshot) meetingRosterID() domaintask.TaskMeetingRosterID {
+	if snapshot.Config.RosterID == domaintask.TaskMeetingRosterBookClub4 {
+		return snapshot.Config.RosterID
+	}
+	return ""
+}
+
+func (snapshot runtimeTaskMeetingOccurrenceSnapshot) bookDiscussion() *domaintask.TaskMeetingBookDiscussion {
+	if snapshot.Config.BookDiscussion == nil {
+		return nil
+	}
+	copy := *snapshot.Config.BookDiscussion
+	return &copy
 }
 
 func findRuntimeTaskMeetingOccurrencePin(
@@ -279,7 +339,8 @@ func runtimeTaskMeetingConfigSnapshot(
 	}
 	return domainmeeting.ConfigSnapshot{
 		ScheduleID: registration.ScheduleID, Revision: declaration.Revision, Timing: declaration.Timing,
-		ConfiguredActors: append([]string(nil), declaration.Audience...), WorldActorBindings: append([]domainmeeting.WorldActorBinding(nil), declaration.WorldActorBindings...),
+		CoordinatorActorID: declaration.CoordinatorActorID,
+		ConfiguredActors:   append([]string(nil), declaration.Audience...), WorldActorBindings: append([]domainmeeting.WorldActorBinding(nil), declaration.WorldActorBindings...),
 		RegisteredActors: registered, RegistrationEvidenceID: registration.RegistrationEvidenceID,
 		WorldBaseURL: declaration.WorldBaseURL, WorldCredentialEnv: declaration.WorldCredentialEnv,
 		WorldID: declaration.WorldID, TimelineID: declaration.TimelineID, TimelineEpoch: declaration.TimelineEpoch,

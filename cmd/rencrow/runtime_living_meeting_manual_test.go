@@ -106,3 +106,46 @@ func TestManualMeetingJSONLScheduleDefersSameOccurrenceThenCompletesAcrossDiscov
 		t.Fatalf("post-restart discovery = (%v, %v), want no completed rows", ids, err)
 	}
 }
+
+func TestRuntimeLivingMeetingManualBookAdmissionRequiresFrozenRosterAndBoardTarget(t *testing.T) {
+	base := runtimeLivingMeetingManualRequest{
+		RequestID: "84c27ee6-83a0-4d2d-a01b-465a0e1f0c2a", BookTitle: "注文の多い料理店",
+		RosterID: domainscheduler.ManualTaskMeetingBookClubRosterID, BoardThreadID: "t_09b0a0b54a10ac8d70f88a04",
+		BoardChannelID: "slack_c0c6j86evsr", FacilitatorID: "mio",
+	}
+	base.Topic = base.BookTitle
+	if !validRuntimeLivingMeetingManualRequest(base) {
+		t.Fatal("complete fixed-roster book meeting admission was rejected")
+	}
+	portalRequest := base
+	portalRequest.Topic = ""
+	portalRequest.RosterID = ""
+	normalized, valid := normalizeRuntimeLivingMeetingManualRequest(portalRequest)
+	if !valid || normalized.Topic != base.BookTitle || normalized.RosterID != domainscheduler.ManualTaskMeetingBookClubRosterID {
+		t.Fatalf("book request defaults were not normalized: request=%+v valid=%t", normalized, valid)
+	}
+	manual := &domainscheduler.ManualTaskMeetingSchedule{RequestID: base.RequestID, Topic: base.Topic, RosterID: base.RosterID,
+		BookTitle: base.BookTitle, BoardThreadID: base.BoardThreadID, BoardChannelID: base.BoardChannelID, FacilitatorID: base.FacilitatorID}
+	if !runtimeLivingMeetingManualMatchesRequest(manual, base) {
+		t.Fatal("book meeting request did not match its immutable persisted metadata")
+	}
+	mutations := []func(*runtimeLivingMeetingManualRequest){
+		func(request *runtimeLivingMeetingManualRequest) { request.BoardThreadID = "../other" },
+		func(request *runtimeLivingMeetingManualRequest) { request.BoardChannelID = "slack_c0c6j86evsr/other" },
+		func(request *runtimeLivingMeetingManualRequest) { request.FacilitatorID = "aka" },
+		func(request *runtimeLivingMeetingManualRequest) { request.RosterID = "daily_report_8" },
+		func(request *runtimeLivingMeetingManualRequest) { request.BookTitle = "別の本" },
+	}
+	for index, mutate := range mutations {
+		invalid := base
+		mutate(&invalid)
+		if validRuntimeLivingMeetingManualRequest(invalid) {
+			t.Errorf("invalid book meeting metadata case %d was admitted: %+v", index, invalid)
+		}
+	}
+	changed := base
+	changed.BoardThreadID = "t_other"
+	if runtimeLivingMeetingManualMatchesRequest(manual, changed) {
+		t.Fatal("idempotency replay with a changed BOARD thread was treated as the original request")
+	}
+}

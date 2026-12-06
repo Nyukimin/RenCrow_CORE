@@ -16,7 +16,14 @@ type ManualTaskMeetingSchedule struct {
 	OwnerScheduleID modulecore.ScheduleID `json:"owner_schedule_id"`
 	RequestID       string                `json:"request_id"`
 	Topic           string                `json:"topic"`
+	RosterID        string                `json:"roster_id,omitempty"`
+	BookTitle       string                `json:"book_title,omitempty"`
+	BoardThreadID   string                `json:"board_thread_id,omitempty"`
+	BoardChannelID  string                `json:"board_channel_id,omitempty"`
+	FacilitatorID   string                `json:"facilitator_id,omitempty"`
 }
+
+const ManualTaskMeetingBookClubRosterID = "book_club_4"
 
 type Schedule struct {
 	ScheduleID          modulecore.ScheduleID      `json:"schedule_id"`
@@ -45,6 +52,12 @@ func (manual ManualTaskMeetingSchedule) Validate(schedule Schedule) error {
 	if manual.OwnerScheduleID.Validate() != nil || !domainmeeting.ValidTopic(manual.Topic) {
 		return errors.New("manual meeting schedule metadata is invalid")
 	}
+	if manual.RosterID != "" || manual.BookTitle != "" || manual.BoardThreadID != "" || manual.BoardChannelID != "" || manual.FacilitatorID != "" {
+		if manual.RosterID != ManualTaskMeetingBookClubRosterID || !domainmeeting.ValidTopic(manual.BookTitle) || manual.Topic != manual.BookTitle ||
+			!canonicalManualTaskMeetingBoardID(manual.BoardThreadID) || !canonicalManualTaskMeetingBoardID(manual.BoardChannelID) || !ValidManualTaskMeetingBookClubActorID(manual.FacilitatorID) {
+			return errors.New("manual book meeting requires the fixed four actor roster, book title, BOARD thread and channel, and Mio facilitator")
+		}
+	}
 	if schedule.Target != "taskmeeting.daily_report" || schedule.Timing == nil || schedule.Timing.Timezone == "" ||
 		schedule.Timing.Recurrence == nil || schedule.Timing.Recurrence.Frequency != modulecore.TaskRecurrenceNone || schedule.Timing.ScheduledStartAt == nil {
 		return errors.New("manual meeting requires an owner one-shot schedule")
@@ -57,6 +70,28 @@ func (manual ManualTaskMeetingSchedule) Validate(schedule Schedule) error {
 		return errors.New("manual meeting initial schedule must match its scheduled start")
 	}
 	return nil
+}
+
+func ValidManualTaskMeetingBookClubActorID(actorID string) bool {
+	switch actorID {
+	case "mio", "shiro", "kuro", "midori":
+		return true
+	default:
+		return false
+	}
+}
+
+func canonicalManualTaskMeetingBoardID(value string) bool {
+	if len(value) == 0 || len(value) > 128 {
+		return false
+	}
+	for index, char := range value {
+		if char >= 'a' && char <= 'z' || char >= '0' && char <= '9' || index > 0 && (char == '_' || char == '-') {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 type RunLog struct {

@@ -22,6 +22,7 @@ type meetingBoardStoredSend struct {
 
 type meetingBoardTestClient struct {
 	rows        []meetingBoardStoredSend
+	thread      *boardcommunication.BoardThread
 	lostAt      int
 	lost        bool
 	unavailable bool
@@ -63,6 +64,10 @@ func (c *meetingBoardTestClient) SendPrepared(_ context.Context, prepared boardc
 
 func (c *meetingBoardTestClient) ReadThread(_ context.Context, threadID string, page boardcommunication.PageRequest) (boardcommunication.ThreadPage, error) {
 	result := boardcommunication.ThreadPage{Thread: boardcommunication.BoardThread{ID: threadID, Space: "rencrow"}}
+	if c.thread != nil && c.thread.ID == threadID {
+		result.Thread = *c.thread
+		result.Thread.Messages = append([]boardcommunication.BoardMessage(nil), c.thread.Messages...)
+	}
 	started := page.Cursor == ""
 	for _, row := range c.rows {
 		if row.receipt.ThreadID != threadID {
@@ -90,6 +95,51 @@ func (c *meetingBoardTestClient) ReadThread(_ context.Context, threadID string, 
 			ChannelID: row.request.ChannelID, ThreadID: threadID, Recipients: row.request.Recipients})
 	}
 	return result, nil
+}
+
+func TestTaskMeetingBookBoardPublicationReusesOnlyMatchingExistingThread(t *testing.T) {
+	transcript := meetingBoardTranscript()
+	transcript.CoordinatorActorID = "mio"
+	transcript.Audience = []string{"mio", "shiro", "kuro", "midori"}
+	transcript.Reports = transcript.Reports[:4]
+	transcript.MessageOrder = transcript.MessageOrder[:4]
+	transcript.Topic = "注文の多い料理店"
+	transcript.Proposer = "れん"
+	transcript.Reports[3].Concerns = []domainmeeting.Concern{{Description: "Mio, please connect our different interpretations and close the meeting."}}
+	closeID := modulecore.NewMessageID()
+	transcript.Answers = []workstreampersistence.TaskMeetingMinutesAnswer{{MessageID: closeID, ActorID: "mio", ReporterID: "midori", Body: "四人の読み方をつなぎ、違いも残したまま閉会します。"}}
+	transcript.MessageOrder = append(transcript.MessageOrder, closeID)
+	route := domainmeeting.BoardPublication{ChannelID: "rencrow", SenderPrincipalID: "rencrow-comm", Recipients: []string{}}
+	target := runtimeTaskMeetingBookBoardTarget{ThreadID: "t_bookclub", ChannelID: "rencrow", Title: "注文の多い料理店", FacilitatorID: "mio"}
+	client := &meetingBoardTestClient{thread: &boardcommunication.BoardThread{ID: target.ThreadID, Space: target.ChannelID, Title: target.Title}}
+	if err := (runtimeTaskMeetingBoardPublisher{client}).PublishBook(context.Background(), route, transcript, target); err != nil {
+		t.Fatalf("publish into existing book thread: %v", err)
+	}
+	if len(client.rows) == 0 {
+		t.Fatal("book minutes were not appended")
+	}
+	for index, row := range client.rows {
+		if row.request.ThreadID != target.ThreadID || row.request.Title != "" || row.request.ChannelID != target.ChannelID {
+			t.Fatalf("message %d did not reply to the requested thread: %+v", index, row.request)
+		}
+	}
+	joined := strings.Join(func() []string {
+		bodies := make([]string, 0, len(client.rows))
+		for _, row := range client.rows {
+			bodies = append(bodies, row.request.Body)
+		}
+		return bodies
+	}(), "\n")
+	for _, expected := range []string{"読書会の結果", "mio（司会）の閉会", "四人の読み方をつなぎ", "Mio, please connect our different interpretations"} {
+		if !strings.Contains(joined, expected) {
+			t.Fatalf("book minutes omitted %q", expected)
+		}
+	}
+	client.rows = nil
+	client.thread.Title = "another book"
+	if err := (runtimeTaskMeetingBoardPublisher{client}).PublishBook(context.Background(), route, transcript, target); !errors.Is(err, boardcommunication.ErrProtocol) || len(client.rows) != 0 {
+		t.Fatalf("mismatched existing thread must fail before sending: err=%v sends=%d", err, len(client.rows))
+	}
 }
 
 func indexMeetingBoardRow(rows []meetingBoardStoredSend, messageID string) int {

@@ -12,6 +12,8 @@ import (
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/boardcommunication"
 	meetingapp "github.com/Nyukimin/RenCrow_CORE/internal/application/taskmeeting"
+	domainscheduler "github.com/Nyukimin/RenCrow_CORE/internal/domain/scheduler"
+	domaintask "github.com/Nyukimin/RenCrow_CORE/internal/domain/task"
 	domainmeeting "github.com/Nyukimin/RenCrow_CORE/internal/domain/taskmeeting"
 	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/eventstore"
 	workstreampersistence "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/workstream"
@@ -23,6 +25,17 @@ type runtimeTaskMeetingMinutesPublisher interface {
 	Publish(context.Context, domainmeeting.BoardPublication, workstreampersistence.TaskMeetingMinutesTranscript) error
 }
 
+type runtimeTaskMeetingBookMinutesPublisher interface {
+	PublishBook(context.Context, domainmeeting.BoardPublication, workstreampersistence.TaskMeetingMinutesTranscript, runtimeTaskMeetingBookBoardTarget) error
+}
+
+type runtimeTaskMeetingBookBoardTarget struct {
+	ThreadID      string
+	ChannelID     string
+	Title         string
+	FacilitatorID string
+}
+
 type taskMeetingBoardClient interface {
 	PrepareSend(boardcommunication.SendRequest) (boardcommunication.PreparedSend, error)
 	SendPrepared(context.Context, boardcommunication.PreparedSend) (boardcommunication.SendReceipt, error)
@@ -32,15 +45,32 @@ type taskMeetingBoardClient interface {
 type runtimeTaskMeetingBoardPublisher struct{ client taskMeetingBoardClient }
 
 func (e *runtimeTaskMeetingOccurrenceExecutor) publishTaskMeetingMinutes(ctx context.Context, snapshot runtimeTaskMeetingOccurrenceSnapshot, meeting domainmeeting.Meeting) error {
-	route := snapshot.Declaration.BoardPublication
-	if route == nil {
-		return nil
-	}
-	if err := route.Validate(); err != nil {
-		return err
-	}
 	if e.deps == nil || e.deps.taskCenterUserID != snapshot.Declaration.OwnerUserID || meeting.Key != snapshot.Key {
 		return eventstore.ErrTaskMeetingForbidden
+	}
+	var bookTarget *runtimeTaskMeetingBookBoardTarget
+	if snapshot.Manual != nil && snapshot.Manual.RosterID == "book_club_4" {
+		bookTarget = &runtimeTaskMeetingBookBoardTarget{ThreadID: snapshot.Manual.BoardThreadID, ChannelID: snapshot.Manual.BoardChannelID,
+			Title: snapshot.Manual.BookTitle, FacilitatorID: snapshot.Manual.FacilitatorID}
+		if !validRuntimeTaskMeetingBookBoardTarget(*bookTarget) || bookTarget.FacilitatorID != snapshot.Declaration.CoordinatorActorID {
+			return eventstore.ErrTaskMeetingForbidden
+		}
+	}
+	var route *domainmeeting.BoardPublication
+	if configuredRoute := snapshot.Declaration.BoardPublication; configuredRoute != nil {
+		configuredCopy := *configuredRoute
+		configuredCopy.Recipients = append([]string{}, configuredRoute.Recipients...)
+		route = &configuredCopy
+	}
+	if route == nil && bookTarget != nil {
+		route = &domainmeeting.BoardPublication{ChannelID: bookTarget.ChannelID, Recipients: []string{}}
+	}
+	if bookTarget != nil {
+		route.ChannelID = bookTarget.ChannelID
+		route.Recipients = []string{}
+	}
+	if route == nil {
+		return nil
 	}
 	store, ok := e.deps.workstreamStore.(*workstreampersistence.SQLiteStore)
 	if !ok || store == nil {
@@ -70,14 +100,35 @@ func (e *runtimeTaskMeetingOccurrenceExecutor) publishTaskMeetingMinutes(ctx con
 		return err
 	}
 	publisher := e.minutesPublisher
-	if publisher == nil {
-		boot := e.deps.boardCommunicationActorBoots[snapshot.Declaration.CoordinatorActorID]
+	if publisher == nil || bookTarget != nil {
+		publisherActorID := snapshot.Declaration.CoordinatorActorID
+		if bookTarget != nil {
+			publisherActorID = bookTarget.FacilitatorID
+		}
+		boot := e.deps.boardCommunicationActorBoots[publisherActorID]
 		composition := boot.currentComposition()
 		if composition == nil || composition.boardClient == nil || composition.deps.Pin.OwnerID != snapshot.Declaration.OwnerUserID ||
-			composition.deps.Pin.PrincipalID != route.SenderPrincipalID || !containsTaskMeetingBoardChannel(composition.deps.AllowedChannelIDs, route.ChannelID) {
+			!containsTaskMeetingBoardChannel(composition.deps.AllowedChannelIDs, route.ChannelID) ||
+			bookTarget == nil && composition.deps.Pin.PrincipalID != route.SenderPrincipalID {
 			return fmt.Errorf("meeting BOARD publication is pending: %w", meetingapp.ErrUnavailable)
 		}
+		if bookTarget != nil {
+			route.SenderPrincipalID = composition.deps.Pin.PrincipalID
+		}
 		publisher = runtimeTaskMeetingBoardPublisher{client: composition.boardClient}
+	}
+	if err := route.Validate(); err != nil {
+		return err
+	}
+	if bookTarget != nil {
+		bookPublisher, ok := publisher.(runtimeTaskMeetingBookMinutesPublisher)
+		if !ok || bookPublisher == nil {
+			return fmt.Errorf("meeting BOARD book publication is pending: %w", meetingapp.ErrUnavailable)
+		}
+		if err := bookPublisher.PublishBook(ctx, *route, artifact.Transcript, *bookTarget); err != nil {
+			return fmt.Errorf("publish book meeting minutes to BOARD: %w", err)
+		}
+		return nil
 	}
 	if err := publisher.Publish(ctx, *route, artifact.Transcript); err != nil {
 		return fmt.Errorf("publish meeting minutes to BOARD: %w", err)
@@ -95,20 +146,53 @@ func containsTaskMeetingBoardChannel(channels []string, requested string) bool {
 }
 
 func (p runtimeTaskMeetingBoardPublisher) Publish(ctx context.Context, route domainmeeting.BoardPublication, transcript workstreampersistence.TaskMeetingMinutesTranscript) error {
+	return p.publish(ctx, route, transcript, nil)
+}
+
+func (p runtimeTaskMeetingBoardPublisher) PublishBook(ctx context.Context, route domainmeeting.BoardPublication, transcript workstreampersistence.TaskMeetingMinutesTranscript, target runtimeTaskMeetingBookBoardTarget) error {
+	return p.publish(ctx, route, transcript, &target)
+}
+
+func (p runtimeTaskMeetingBoardPublisher) publish(ctx context.Context, route domainmeeting.BoardPublication, transcript workstreampersistence.TaskMeetingMinutesTranscript, bookTarget *runtimeTaskMeetingBookBoardTarget) error {
 	if ctx == nil || p.client == nil || route.Validate() != nil || transcript.OccurrenceKey.Validate() != nil || transcript.OwnerUserID == "" {
 		return meetingapp.ErrUnavailable
 	}
-	title, chunks, err := renderTaskMeetingBoardMinutes(transcript)
-	if err != nil {
-		return err
+	if bookTarget != nil {
+		if !validRuntimeTaskMeetingBookBoardTarget(*bookTarget) || bookTarget.FacilitatorID != transcript.CoordinatorActorID || route.ChannelID != bookTarget.ChannelID {
+			return boardcommunication.ErrInvalidRequest
+		}
+		page, err := p.client.ReadThread(ctx, bookTarget.ThreadID, boardcommunication.PageRequest{Limit: 1})
+		if err != nil {
+			return err
+		}
+		if page.Thread.ID != bookTarget.ThreadID || page.Thread.Space != bookTarget.ChannelID || page.Thread.Title != bookTarget.Title {
+			return boardcommunication.ErrProtocol
+		}
+	}
+	var title string
+	var chunks []string
+	var err error
+	if bookTarget != nil {
+		title, chunks, err = renderTaskMeetingBookBoardMinutes(transcript, bookTarget.Title, bookTarget.FacilitatorID)
+		if err != nil {
+			return err
+		}
+	} else {
+		title, chunks, err = renderTaskMeetingBoardMinutes(transcript)
+		if err != nil {
+			return err
+		}
 	}
 	stored := make(map[string]string, len(chunks))
 	orderedIDs := make([]string, 0, len(chunks))
 	threadID := ""
+	if bookTarget != nil {
+		threadID = bookTarget.ThreadID
+	}
 	for index, body := range chunks {
 		request := boardcommunication.SendRequest{ChannelID: route.ChannelID, ThreadID: threadID, Body: body,
 			Recipients: append([]string{}, route.Recipients...), IdempotencyKey: taskMeetingBoardMessageKey(transcript.OwnerUserID, transcript.OccurrenceKey, index)}
-		if index == 0 {
+		if index == 0 && threadID == "" {
 			request.Title = title
 		}
 		prepared, err := p.client.PrepareSend(request)
@@ -144,7 +228,11 @@ func (p runtimeTaskMeetingBoardPublisher) Publish(ctx context.Context, route dom
 		if err != nil {
 			return err
 		}
-		if page.Thread.ID != threadID || page.Thread.Space != route.ChannelID || page.Thread.Title != title {
+		expectedTitle := title
+		if bookTarget != nil {
+			expectedTitle = bookTarget.Title
+		}
+		if page.Thread.ID != threadID || page.Thread.Space != route.ChannelID || page.Thread.Title != expectedTitle {
 			return boardcommunication.ErrProtocol
 		}
 		for _, message := range page.Thread.Messages {
@@ -176,6 +264,88 @@ func (p runtimeTaskMeetingBoardPublisher) Publish(ctx context.Context, route dom
 		cursor = page.NextCursor
 	}
 	return boardcommunication.ErrProtocol
+}
+
+func renderTaskMeetingBookBoardMinutes(transcript workstreampersistence.TaskMeetingMinutesTranscript, bookTitle, facilitatorID string) (string, []string, error) {
+	if !domainmeeting.ValidTopic(bookTitle) || !domainscheduler.ValidManualTaskMeetingBookClubActorID(facilitatorID) ||
+		transcript.CoordinatorActorID != facilitatorID || !sameRuntimeStringSlice(transcript.Audience, domaintask.TaskMeetingBookClubAudienceFor(facilitatorID)) ||
+		(transcript.Topic != "" && transcript.Topic != bookTitle) {
+		return "", nil, boardcommunication.ErrInvalidRequest
+	}
+	sections := make(map[string]string, len(transcript.Reports)+len(transcript.Answers))
+	for _, report := range transcript.Reports {
+		if report.MessageID == "" || report.ActorID == "" || report.Body == "" {
+			return "", nil, boardcommunication.ErrInvalidRequest
+		}
+		var section strings.Builder
+		fmt.Fprintf(&section, "\n【%sの発言】\n%s\n", report.ActorID, report.Body)
+		for _, concern := range report.Concerns {
+			fmt.Fprintf(&section, "\n【%sから%sへの進行依頼】\n%s\n", report.ActorID, facilitatorID, concern.Description)
+		}
+		sections[string(report.MessageID)] = section.String()
+	}
+	facilitatorClosures := 0
+	for _, answer := range transcript.Answers {
+		if answer.MessageID == "" || answer.ActorID == "" || answer.Body == "" {
+			return "", nil, boardcommunication.ErrInvalidRequest
+		}
+		label := fmt.Sprintf("【%s → %s への応答】", answer.ActorID, answer.ReporterID)
+		if answer.ActorID == facilitatorID {
+			label = fmt.Sprintf("【%s（司会）の閉会】", facilitatorID)
+			facilitatorClosures++
+		}
+		sections[string(answer.MessageID)] = fmt.Sprintf("\n%s\n%s\n", label, answer.Body)
+	}
+	if facilitatorClosures > 1 {
+		return "", nil, boardcommunication.ErrInvalidRequest
+	}
+	var body strings.Builder
+	fmt.Fprintf(&body, "%s\n読書会の結果: %s\n参加者: %s\n", bookTitle, meetingBoardOutcome(transcript.Outcome), strings.Join(transcript.Audience, "、"))
+	seen := make(map[string]bool, len(sections))
+	for _, id := range transcript.MessageOrder {
+		section, found := sections[string(id)]
+		if !found || seen[string(id)] {
+			return "", nil, boardcommunication.ErrInvalidRequest
+		}
+		body.WriteString(section)
+		seen[string(id)] = true
+	}
+	if len(seen) != len(sections) {
+		return "", nil, boardcommunication.ErrInvalidRequest
+	}
+	if facilitatorClosures == 0 {
+		fmt.Fprintf(&body, "\n【%s（司会）の閉会】\n閉会の発言は記録されていません。\n", facilitatorID)
+	}
+	body.WriteString("\n以上、読書会の記録。\n")
+	if !utf8.ValidString(body.String()) {
+		return "", nil, boardcommunication.ErrInvalidRequest
+	}
+	roster := strings.Join(transcript.Audience, "、")
+	if utf8.RuneCountInString(roster) > 200 {
+		roster = fmt.Sprintf("%d人", len(transcript.Audience))
+	}
+	summary := fmt.Sprintf("%s\n読書会の結果: %s\n参加者: %s\n発言: %d件、回答: %d件、司会の閉会: %d件\nすべての発言を、このページ内に順番に掲載します。",
+		bookTitle, meetingBoardOutcome(transcript.Outcome), roster, len(transcript.Reports), len(transcript.Answers), facilitatorClosures)
+	return bookTitle, splitTaskMeetingBoardMinutes(summary, body.String()), nil
+}
+
+func splitTaskMeetingBoardMinutes(summary, body string) []string {
+	const contentRunesPerPart = 7900
+	runes := []rune(body)
+	partCount := (len(runes) + contentRunesPerPart - 1) / contentRunesPerPart
+	chunks := make([]string, 1, partCount+1)
+	chunks[0] = summary
+	for len(runes) > 0 {
+		length := min(contentRunesPerPart, len(runes))
+		chunks = append(chunks, fmt.Sprintf("読書会の記録（%d/%d）\n%s", len(chunks), partCount, string(runes[:length])))
+		runes = runes[length:]
+	}
+	return chunks
+}
+
+func validRuntimeTaskMeetingBookBoardTarget(target runtimeTaskMeetingBookBoardTarget) bool {
+	return validRuntimeLivingMeetingBoardID(target.ThreadID) && validRuntimeLivingMeetingBoardID(target.ChannelID) &&
+		domainmeeting.ValidTopic(target.Title) && domainscheduler.ValidManualTaskMeetingBookClubActorID(target.FacilitatorID)
 }
 
 func sameTaskMeetingBoardRecipients(left, right []string) bool {

@@ -24,8 +24,13 @@ const runtimeLivingMeetingManualIdentityScanLimit = 1000
 var runtimeLivingMeetingManualAdmissionMu sync.Mutex
 
 type runtimeLivingMeetingManualRequest struct {
-	RequestID string `json:"request_id"`
-	Topic     string `json:"topic"`
+	RequestID      string `json:"request_id"`
+	Topic          string `json:"topic,omitempty"`
+	RosterID       string `json:"roster_id,omitempty"`
+	BookTitle      string `json:"book_title,omitempty"`
+	BoardThreadID  string `json:"board_thread_id,omitempty"`
+	BoardChannelID string `json:"board_channel_id,omitempty"`
+	FacilitatorID  string `json:"facilitator_id,omitempty"`
 }
 
 func runtimeLivingMeetingManualScheduleIDs(ctx context.Context, store interface {
@@ -76,9 +81,14 @@ func runtimeLivingMeetingManualScheduleIDs(ctx context.Context, store interface 
 }
 
 type runtimeLivingMeetingManualResponse struct {
-	RequestID string `json:"request_id"`
-	Topic     string `json:"topic"`
-	Proposer  string `json:"proposer"`
+	RequestID      string `json:"request_id"`
+	Topic          string `json:"topic"`
+	Proposer       string `json:"proposer"`
+	RosterID       string `json:"roster_id,omitempty"`
+	BookTitle      string `json:"book_title,omitempty"`
+	BoardThreadID  string `json:"board_thread_id,omitempty"`
+	BoardChannelID string `json:"board_channel_id,omitempty"`
+	FacilitatorID  string `json:"facilitator_id,omitempty"`
 }
 
 func runtimeLivingMeetingManualAdmissionHandler(cfg *config.Config, deps *Dependencies) http.HandlerFunc {
@@ -101,8 +111,8 @@ func runtimeLivingMeetingManualAdmissionHandler(cfg *config.Config, deps *Depend
 			http.Error(w, "invalid meeting request", http.StatusBadRequest)
 			return
 		}
-		request.Topic = strings.TrimSpace(request.Topic)
-		if !validRuntimeLivingMeetingManualRequest(request) {
+		request, valid := normalizeRuntimeLivingMeetingManualRequest(request)
+		if !valid {
 			http.Error(w, "invalid meeting request", http.StatusBadRequest)
 			return
 		}
@@ -115,7 +125,7 @@ func runtimeLivingMeetingManualAdmissionHandler(cfg *config.Config, deps *Depend
 			return
 		}
 		if found {
-			if existing.TaskMeetingManual.Topic != request.Topic {
+			if existing.TaskMeetingManual.OwnerScheduleID != deps.taskMeetingScheduleID || !runtimeLivingMeetingManualMatchesRequest(existing.TaskMeetingManual, request) {
 				http.Error(w, "request_id conflicts with an existing meeting request", http.StatusConflict)
 				return
 			}
@@ -150,11 +160,13 @@ func runtimeLivingMeetingManualAdmissionHandler(cfg *config.Config, deps *Depend
 			ScheduleID: core.NewScheduleID(), Name: "Manual living meeting", Schedule: "",
 			Target: taskMeetingScheduledTarget, Enabled: true, CreatedAt: now, UpdatedAt: now,
 			NextRunAt: dueAt, Timing: &timing,
-			TaskMeetingManual: &scheduler.ManualTaskMeetingSchedule{OwnerScheduleID: deps.taskMeetingScheduleID, RequestID: request.RequestID, Topic: request.Topic},
+			TaskMeetingManual: &scheduler.ManualTaskMeetingSchedule{OwnerScheduleID: deps.taskMeetingScheduleID, RequestID: request.RequestID,
+				Topic: request.Topic, RosterID: request.RosterID, BookTitle: request.BookTitle, BoardThreadID: request.BoardThreadID,
+				BoardChannelID: request.BoardChannelID, FacilitatorID: request.FacilitatorID},
 		}
 		if err := deps.schedulerStore.SaveSchedule(r.Context(), schedule); err != nil {
 			existing, found, lookupErr := findRuntimeLivingMeetingManualSchedule(r.Context(), deps.schedulerStore, request.RequestID)
-			if lookupErr == nil && found && existing.TaskMeetingManual.Topic == request.Topic {
+			if lookupErr == nil && found && existing.TaskMeetingManual.OwnerScheduleID == deps.taskMeetingScheduleID && runtimeLivingMeetingManualMatchesRequest(existing.TaskMeetingManual, request) {
 				writeRuntimeLivingMeetingManualAccepted(w, request)
 				return
 			}
@@ -163,6 +175,21 @@ func runtimeLivingMeetingManualAdmissionHandler(cfg *config.Config, deps *Depend
 		}
 		writeRuntimeLivingMeetingManualAccepted(w, request)
 	}
+}
+
+func normalizeRuntimeLivingMeetingManualRequest(request runtimeLivingMeetingManualRequest) (runtimeLivingMeetingManualRequest, bool) {
+	request.Topic = strings.TrimSpace(request.Topic)
+	request.BookTitle = strings.TrimSpace(request.BookTitle)
+	if request.BookTitle != "" {
+		if request.RosterID == "" {
+			request.RosterID = scheduler.ManualTaskMeetingBookClubRosterID
+		}
+		if request.Topic != "" && request.Topic != request.BookTitle {
+			return request, false
+		}
+		request.Topic = request.BookTitle
+	}
+	return request, validRuntimeLivingMeetingManualRequest(request)
 }
 
 func runtimeLivingMeetingManualOwnerScheduleActive(ctx context.Context, store interface {
@@ -208,8 +235,33 @@ func decodeRuntimeLivingMeetingManualRequest(w http.ResponseWriter, r *http.Requ
 
 func validRuntimeLivingMeetingManualRequest(request runtimeLivingMeetingManualRequest) bool {
 	parsed, err := uuid.Parse(request.RequestID)
-	return err == nil && parsed.String() == request.RequestID && parsed.Version() == 4 && parsed.Variant() == uuid.RFC4122 &&
-		taskmeeting.ValidTopic(request.Topic)
+	if err != nil || parsed.String() != request.RequestID || parsed.Version() != 4 || parsed.Variant() != uuid.RFC4122 || !taskmeeting.ValidTopic(request.Topic) {
+		return false
+	}
+	if request.RosterID == "" && request.BookTitle == "" && request.BoardThreadID == "" && request.BoardChannelID == "" && request.FacilitatorID == "" {
+		return true
+	}
+	return request.RosterID == scheduler.ManualTaskMeetingBookClubRosterID && request.BookTitle == request.Topic &&
+		scheduler.ValidManualTaskMeetingBookClubActorID(request.FacilitatorID) && validRuntimeLivingMeetingBoardID(request.BoardThreadID) && validRuntimeLivingMeetingBoardID(request.BoardChannelID)
+}
+
+func validRuntimeLivingMeetingBoardID(value string) bool {
+	if len(value) == 0 || len(value) > 128 {
+		return false
+	}
+	for index, char := range value {
+		if char >= 'a' && char <= 'z' || char >= '0' && char <= '9' || index > 0 && (char == '_' || char == '-') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func runtimeLivingMeetingManualMatchesRequest(manual *scheduler.ManualTaskMeetingSchedule, request runtimeLivingMeetingManualRequest) bool {
+	return manual != nil && manual.RequestID == request.RequestID && manual.Topic == request.Topic && manual.RosterID == request.RosterID &&
+		manual.BookTitle == request.BookTitle && manual.BoardThreadID == request.BoardThreadID && manual.BoardChannelID == request.BoardChannelID &&
+		manual.FacilitatorID == request.FacilitatorID
 }
 
 func runtimeLivingMeetingManualOwnerReady(cfg *config.Config, deps *Dependencies, executor *runtimeTaskMeetingOccurrenceExecutor) bool {
@@ -269,5 +321,11 @@ func findRuntimeLivingMeetingManualSchedule(ctx context.Context, store interface
 func writeRuntimeLivingMeetingManualAccepted(w http.ResponseWriter, request runtimeLivingMeetingManualRequest) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusAccepted)
-	_ = json.NewEncoder(w).Encode(runtimeLivingMeetingManualResponse{RequestID: request.RequestID, Topic: request.Topic, Proposer: taskmeeting.TopicProposer})
+	proposer := taskmeeting.TopicProposer
+	if request.FacilitatorID != "" {
+		proposer = request.FacilitatorID
+	}
+	_ = json.NewEncoder(w).Encode(runtimeLivingMeetingManualResponse{RequestID: request.RequestID, Topic: request.Topic, Proposer: proposer,
+		RosterID: request.RosterID, BookTitle: request.BookTitle, BoardThreadID: request.BoardThreadID,
+		BoardChannelID: request.BoardChannelID, FacilitatorID: request.FacilitatorID})
 }

@@ -163,10 +163,11 @@ func (e *runtimeTaskMeetingOccurrenceExecutor) executePinnedOccurrence(ctx conte
 	}
 	request := domaintask.TaskMeetingInvocationRequest{
 		OccurrenceKey: snapshot.Key.String(), Purpose: domaintask.TaskMeetingPurposeRoot,
-		CoordinatorActorID: snapshot.Declaration.CoordinatorActorID, ActorID: snapshot.Declaration.CoordinatorActorID,
+		RosterID: snapshot.meetingRosterID(), BookDiscussion: snapshot.bookDiscussion(),
+		CoordinatorActorID: snapshot.meetingCoordinatorActorID(), ActorID: snapshot.meetingCoordinatorActorID(),
 		ConfiguredOwnerUserID: snapshot.Declaration.OwnerUserID, ConfigRevision: snapshot.Declaration.Revision,
 		RegistrationEvidenceID: snapshot.Registration.RegistrationEvidenceID, FrozenConfig: declarationBytes,
-		Audience: append([]string(nil), snapshot.Declaration.Audience...), FrozenInput: rootInput, Timing: nativeTiming,
+		Audience: snapshot.meetingAudience(), FrozenInput: rootInput, Timing: nativeTiming,
 	}
 	// Root recovery uses its stable occurrence receipt before any session or
 	// World side effect. Admission callbacks revalidate the live fixed owner;
@@ -200,7 +201,7 @@ func (e *runtimeTaskMeetingOccurrenceExecutor) executePinnedOccurrence(ctx conte
 	if !ok || store == nil {
 		return "", meetingapp.ErrUnavailable
 	}
-	ctx, err = e.withOwnerScope(ctx, snapshot.Declaration.CoordinatorActorID, snapshot.Key.String())
+	ctx, err = e.withOwnerScope(ctx, snapshot.meetingCoordinatorActorID(), snapshot.Key.String())
 	if err != nil {
 		return "", err
 	}
@@ -254,17 +255,18 @@ func (e *runtimeTaskMeetingOccurrenceExecutor) ensureTaskMeetingRecipientContext
 	if err != nil {
 		return err
 	}
-	for _, actorID := range snapshot.Declaration.Audience {
+	for _, actorID := range snapshot.meetingAudience() {
 		if e.agents[actorID] == nil {
 			return meetingapp.ErrUnavailable
 		}
 		request := domaintask.TaskMeetingInvocationRequest{
 			OccurrenceKey: snapshot.Key.String(), Purpose: domaintask.TaskMeetingPurposeRecipientContext,
-			CoordinatorActorID: snapshot.Declaration.CoordinatorActorID, ActorID: actorID,
+			RosterID: snapshot.meetingRosterID(), BookDiscussion: snapshot.bookDiscussion(),
+			CoordinatorActorID: snapshot.meetingCoordinatorActorID(), ActorID: actorID,
 			ConfiguredOwnerUserID: snapshot.Declaration.OwnerUserID, ConfigRevision: snapshot.Declaration.Revision,
 			RegistrationEvidenceID: snapshot.Registration.RegistrationEvidenceID,
 			FrozenConfig:           append(json.RawMessage(nil), snapshot.Registration.FrozenDeclaration...),
-			Audience:               append([]string(nil), snapshot.Declaration.Audience...), FrozenInput: append(json.RawMessage(nil), frozen...),
+			Audience:               snapshot.meetingAudience(), FrozenInput: append(json.RawMessage(nil), frozen...),
 			Timing: timing, ParentTaskID: root.TaskID, ParentRunID: rootRun.RunID,
 		}
 		if _, _, _, err := e.deps.taskManager.EnsureTaskMeetingRecipientContext(ctx, request, proof, e.authorizeAdmission(snapshot), e.authorizeTaskState(snapshot), authorizeReceipt, e.authorizeTaskState(snapshot)); err != nil {
@@ -298,11 +300,14 @@ func (a runtimeTaskMeetingAuthority) AuthorizeOccurrence(ctx context.Context, ke
 		return domainmeeting.StoreAccess{}, err
 	}
 	if key != a.snapshot.Key || config.ScheduleID != a.snapshot.Key.ScheduleID || config.Revision != a.snapshot.Declaration.Revision ||
-		config.RegistrationEvidenceID != a.snapshot.Registration.RegistrationEvidenceID || !sameRuntimeStringSlice(config.ConfiguredActors, a.snapshot.Declaration.Audience) {
+		config.RegistrationEvidenceID != a.snapshot.Registration.RegistrationEvidenceID ||
+		config.CoordinatorActorID != a.snapshot.meetingCoordinatorActorID() ||
+		config.RosterID != a.snapshot.Config.RosterID || !sameRuntimeStringSlice(config.ConfiguredActors, a.snapshot.meetingAudience()) ||
+		!sameRuntimeJSON(config.BookDiscussion, a.snapshot.Config.BookDiscussion) {
 		return domainmeeting.StoreAccess{}, domaintask.ErrTaskMeetingConflict
 	}
-	return domainmeeting.StoreAccess{CoordinatorActorID: a.snapshot.Declaration.CoordinatorActorID, OwnerUserID: a.snapshot.Declaration.OwnerUserID,
-		Audience: append([]string(nil), a.snapshot.Declaration.Audience...), AuthorityEvidence: a.snapshot.Registration.RegistrationEvidenceID}, nil
+	return domainmeeting.StoreAccess{CoordinatorActorID: a.snapshot.meetingCoordinatorActorID(), OwnerUserID: a.snapshot.Declaration.OwnerUserID,
+		Audience: a.snapshot.meetingAudience(), AuthorityEvidence: a.snapshot.Registration.RegistrationEvidenceID}, nil
 }
 
 func (a runtimeTaskMeetingAuthority) IssueResumeEvidence(context.Context, domainmeeting.Meeting) (domainmeeting.ResumeEvidence, error) {
@@ -500,10 +505,10 @@ func (c *runtimeTaskMeetingConversation) messageOwners() (*eventstore.SQLiteStor
 func (c *runtimeTaskMeetingConversation) sessionRequest(meeting domainmeeting.Meeting, requestID string) eventstore.TaskMeetingGroupSessionRequest {
 	return eventstore.TaskMeetingGroupSessionRequest{
 		OccurrenceKey: meeting.Key.String(), TaskID: c.root.TaskID, RunID: c.rootRun.RunID,
-		OwnerUserID: c.snapshot.Declaration.OwnerUserID, CoordinatorActorID: c.snapshot.Declaration.CoordinatorActorID,
+		OwnerUserID: c.snapshot.Declaration.OwnerUserID, CoordinatorActorID: c.snapshot.meetingCoordinatorActorID(),
 		RegistrationEvidenceID: c.snapshot.Registration.RegistrationEvidenceID, ConfigRevision: c.snapshot.Declaration.Revision,
 		ConfigSHA256: c.snapshot.Registration.ConfigSHA256, InputSHA256: c.root.TaskMeetingInvocation.InputSHA256,
-		RequestID: requestID, Audience: append([]string(nil), c.snapshot.Declaration.Audience...),
+		RequestID: requestID, Audience: c.snapshot.meetingAudience(),
 	}
 }
 
@@ -609,7 +614,7 @@ func (c *runtimeTaskMeetingConversation) deliverAndResolve(ctx context.Context, 
 	if err != nil {
 		return domainmeeting.DeliveryEvidence{}, false, err
 	}
-	for _, actorID := range c.snapshot.Declaration.Audience {
+	for _, actorID := range c.snapshot.meetingAudience() {
 		leases, err := store.ClaimTaskMeetingGroupDelivery(ctx, actorID, eventstore.WorkClaimInput{Limit: 8, LeaseDuration: time.Minute, Now: c.executor.clock().UTC()}, func(authCtx context.Context, requestedActor string, reference domaintask.TaskMeetingMessageReference) error {
 			if requestedActor != actorID || reference != message.Reference || c.executor.agents[actorID] == nil {
 				return eventstore.ErrTaskMeetingForbidden
@@ -631,7 +636,7 @@ func (c *runtimeTaskMeetingConversation) deliverAndResolve(ctx context.Context, 
 		return domainmeeting.DeliveryEvidence{}, false, meetingapp.ErrUnavailable
 	}
 	resolved, found, err := store.ResolveTaskMeetingGroupDeliveryReceipt(ctx, message.Reference, proofReader, func(authCtx context.Context, task domaintask.Task, run domaintask.Run, shared domaintask.SharedRoleContext, ref domaintask.TaskMeetingMessageReference) error {
-		if ref != message.Reference || !containsStringExact(c.snapshot.Declaration.Audience, task.Assignee) {
+		if ref != message.Reference || !containsStringExact(c.snapshot.meetingAudience(), task.Assignee) {
 			return eventstore.ErrTaskMeetingForbidden
 		}
 		return c.authorizeState(authCtx, task, run, shared)
@@ -653,7 +658,7 @@ func (c *runtimeTaskMeetingConversation) consumeDelivery(ctx context.Context, ac
 	}
 	ref := lease.Reference
 	authorizeMessage := func(authCtx context.Context, task domaintask.Task, run domaintask.Run, shared domaintask.SharedRoleContext, actual domaintask.TaskMeetingMessageReference) error {
-		if task.TaskID != contextTask.TaskID || run.RunID != contextRun.RunID || task.Assignee != actorID || actual != ref || !sameRuntimeStringSlice(message.Audience, c.snapshot.Declaration.Audience) {
+		if task.TaskID != contextTask.TaskID || run.RunID != contextRun.RunID || task.Assignee != actorID || actual != ref || !sameRuntimeStringSlice(message.Audience, c.snapshot.meetingAudience()) {
 			return eventstore.ErrTaskMeetingForbidden
 		}
 		return c.authorizeState(authCtx, task, run, shared)
@@ -698,7 +703,7 @@ func (c *runtimeTaskMeetingConversation) FindTranscript(ctx context.Context, mee
 		if owner != c.snapshot.Declaration.OwnerUserID || key != c.snapshot.Key || requested != requestID || guard != meeting.Guard() {
 			return eventstore.ErrTaskMeetingForbidden
 		}
-		if actual != nil && (actual.ConfigSHA256 != c.snapshot.Registration.ConfigSHA256 || actual.RegistrationEvidenceID != c.snapshot.Registration.RegistrationEvidenceID || !sameRuntimeStringSlice(actual.Audience, c.snapshot.Declaration.Audience)) {
+		if actual != nil && (actual.ConfigSHA256 != c.snapshot.Registration.ConfigSHA256 || actual.RegistrationEvidenceID != c.snapshot.Registration.RegistrationEvidenceID || !sameRuntimeStringSlice(actual.Audience, c.snapshot.meetingAudience())) {
 			return eventstore.ErrTaskMeetingForbidden
 		}
 		return authCtx.Err()
@@ -724,7 +729,7 @@ func (c *runtimeTaskMeetingConversation) PersistTranscript(ctx context.Context, 
 		return domainmeeting.MinutesArtifactReference{}, err
 	}
 	request := workstreampersistence.TaskMeetingMinutesRequest{
-		OwnerUserID: c.snapshot.Declaration.OwnerUserID, CoordinatorActorID: c.snapshot.Declaration.CoordinatorActorID,
+		OwnerUserID: c.snapshot.Declaration.OwnerUserID, CoordinatorActorID: c.snapshot.meetingCoordinatorActorID(),
 		RegistrationEvidenceID: c.snapshot.Registration.RegistrationEvidenceID, ConfigSHA256: c.snapshot.Registration.ConfigSHA256,
 		Meeting: meeting, Messages: messages,
 	}
@@ -1102,7 +1107,7 @@ func (e *runtimeTaskMeetingOccurrenceExecutor) taskMeetingSourceMessages(ctx con
 			if err := authorize(authCtx, current, currentRun, currentShared); err != nil {
 				return err
 			}
-			if current.TaskID != task.TaskID || currentRun.RunID != run.RunID || actual != ref || !sameRuntimeStringSlice(snapshot.Declaration.Audience, meeting.Participants) || !containsStringExact(snapshot.Declaration.Audience, actorID) {
+			if current.TaskID != task.TaskID || currentRun.RunID != run.RunID || actual != ref || !sameRuntimeStringSlice(snapshot.meetingAudience(), meeting.Participants) || !containsStringExact(snapshot.meetingAudience(), actorID) {
 				return eventstore.ErrTaskMeetingForbidden
 			}
 			return nil
@@ -1115,7 +1120,7 @@ func (e *runtimeTaskMeetingOccurrenceExecutor) taskMeetingSourceMessages(ctx con
 		if !found {
 			return nil, domaintask.ErrTaskMeetingConflict
 		}
-		messages = append(messages, domainagent.TaskMeetingSourceMessage{Proof: proof, SpeakerActorID: speaker, Body: body, Audience: append([]string(nil), snapshot.Declaration.Audience...)})
+		messages = append(messages, domainagent.TaskMeetingSourceMessage{Proof: proof, SpeakerActorID: speaker, Body: body, Audience: snapshot.meetingAudience()})
 	}
 	return messages, nil
 }
@@ -1154,10 +1159,10 @@ func (e *runtimeTaskMeetingOccurrenceExecutor) taskMeetingPrepareIntent(snapshot
 		return domainagent.TaskMeetingPrepareIntent{}, err
 	}
 	return domainagent.TaskMeetingPrepareIntent{
-		OccurrenceKey: meeting.Key.String(), Purpose: purpose, CoordinatorActorID: snapshot.Declaration.CoordinatorActorID,
+		OccurrenceKey: meeting.Key.String(), Purpose: purpose, RosterID: snapshot.meetingRosterID(), BookDiscussion: snapshot.bookDiscussion(), CoordinatorActorID: snapshot.meetingCoordinatorActorID(),
 		ActorID: actorID, Topic: meeting.Topic, RequestID: modulecore.RequestID(turn.GenerationRequestID), SeedSHA256: seedSHA, Scope: scope,
 		ConfigRevision: snapshot.Declaration.Revision, ConfigSHA256: snapshot.Registration.ConfigSHA256,
-		RegistrationEvidenceID: snapshot.Registration.RegistrationEvidenceID, Audience: append([]string(nil), snapshot.Declaration.Audience...),
+		RegistrationEvidenceID: snapshot.Registration.RegistrationEvidenceID, Audience: snapshot.meetingAudience(),
 		RootTaskID: rootProof.TaskID, RootRunID: rootProof.RunID, RecipientTaskID: contextTask.TaskID,
 		RecipientRunID: contextRun.RunID, SourceContextSHA256: contextSHA,
 	}, nil
@@ -1175,10 +1180,11 @@ func (e *runtimeTaskMeetingOccurrenceExecutor) taskMeetingGenerationRequest(snap
 	// Keep the exact offset encoding frozen by the scheduler on the native parent.
 	timing := parent.Timing
 	return domaintask.TaskMeetingInvocationRequest{
-		OccurrenceKey: meeting.Key.String(), Purpose: purpose, CoordinatorActorID: snapshot.Declaration.CoordinatorActorID, ActorID: actorID,
+		OccurrenceKey: meeting.Key.String(), Purpose: purpose, RosterID: snapshot.meetingRosterID(), BookDiscussion: snapshot.bookDiscussion(),
+		CoordinatorActorID: snapshot.meetingCoordinatorActorID(), ActorID: actorID,
 		ConfiguredOwnerUserID: snapshot.Declaration.OwnerUserID, ConfigRevision: snapshot.Declaration.Revision,
 		RegistrationEvidenceID: snapshot.Registration.RegistrationEvidenceID, FrozenConfig: append(json.RawMessage(nil), snapshot.Registration.FrozenDeclaration...),
-		Audience: append([]string(nil), snapshot.Declaration.Audience...), FrozenInput: append(json.RawMessage(nil), frozenInput...),
+		Audience: snapshot.meetingAudience(), FrozenInput: append(json.RawMessage(nil), frozenInput...),
 		SourceContextSHA256: intent.SourceContextSHA256, FrozenSourceMessages: append([]domaintask.TaskMeetingConsumedMessage(nil), shared.TaskMeetingConsumedMessages...),
 		GenerationScope: intent.Scope, GenerationRequestID: requestID, Timing: timing,
 		ParentTaskID: contextTask.TaskID, ParentRunID: contextRun.RunID,
@@ -1502,7 +1508,7 @@ func (e *runtimeTaskMeetingOccurrenceExecutor) closeTaskMeetingControls(ctx cont
 		}
 		return nil
 	}
-	for _, actorID := range snapshot.Declaration.Audience {
+	for _, actorID := range snapshot.meetingAudience() {
 		contextTask, contextRun, _, err := e.deps.taskManager.FindTaskMeetingRecipientContextByActor(ctx, proof, actorID, authorize, authorize, authorizeReceipt)
 		if err != nil {
 			return err
@@ -1558,9 +1564,9 @@ func (e *runtimeTaskMeetingOccurrenceExecutor) settleTaskMeetingGatherBeforeClos
 	request := domainmeeting.WorldObservationRequest{
 		Key: meeting.Key, TaskID: root.TaskID, RunID: rootRun.RunID, ConfigRevision: meeting.ScheduleRevision,
 		ConfigSHA256: snapshot.Registration.ConfigSHA256, OwnerUserID: snapshot.Declaration.OwnerUserID,
-		RegistrationEvidenceID: snapshot.Registration.RegistrationEvidenceID, CoordinatorActorID: snapshot.Declaration.CoordinatorActorID,
+		RegistrationEvidenceID: snapshot.Registration.RegistrationEvidenceID, CoordinatorActorID: snapshot.meetingCoordinatorActorID(),
 		Session: session.SessionID, Thread: session.ThreadID, Generation: meeting.Generation, Epoch: meeting.Epoch,
-		Audience:      append([]string(nil), snapshot.Declaration.Audience...),
+		Audience:      snapshot.meetingAudience(),
 		ActorBindings: append([]domainmeeting.WorldActorBinding(nil), snapshot.Declaration.WorldActorBindings...), Rooms: snapshot.Declaration.Rooms,
 	}
 	return owner.SettlePendingGather(ctx, request, snapshot.Declaration)

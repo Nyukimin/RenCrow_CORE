@@ -190,6 +190,37 @@ func TestValidateScheduleRejectsElapsedOneShot(t *testing.T) {
 	}
 }
 
+func TestManualBookMeetingScheduleRequiresExactBookRosterAndBoardTarget(t *testing.T) {
+	start := time.Date(2026, 12, 6, 8, 0, 0, 0, time.UTC)
+	schedule := Schedule{Target: "taskmeeting.daily_report", Timing: &modulecore.TaskTiming{
+		Timezone: "Asia/Tokyo", ScheduledStartAt: &start,
+		Recurrence: &modulecore.TaskRecurrence{Frequency: modulecore.TaskRecurrenceNone, Times: []string{}, Weekdays: []time.Weekday{}},
+	}}
+	manual := ManualTaskMeetingSchedule{
+		OwnerScheduleID: modulecore.NewScheduleID(), RequestID: "84c27ee6-83a0-4d2d-a01b-465a0e1f0c2a", Topic: "注文の多い料理店",
+		RosterID: ManualTaskMeetingBookClubRosterID, BookTitle: "注文の多い料理店", BoardThreadID: "t_09b0a0b54a10ac8d70f88a04",
+		BoardChannelID: "slack_c0c6j86evsr", FacilitatorID: "mio",
+	}
+	if err := manual.Validate(schedule); err != nil {
+		t.Fatalf("valid book meeting schedule: %v", err)
+	}
+	for name, mutate := range map[string]func(*ManualTaskMeetingSchedule){
+		"unsupported roster":              func(value *ManualTaskMeetingSchedule) { value.RosterID = "daily_report_8" },
+		"title conflicts with topic":      func(value *ManualTaskMeetingSchedule) { value.BookTitle = "別の本" },
+		"invalid board thread":            func(value *ManualTaskMeetingSchedule) { value.BoardThreadID = "../thread" },
+		"invalid board channel":           func(value *ManualTaskMeetingSchedule) { value.BoardChannelID = "slack/channel" },
+		"facilitator outside book roster": func(value *ManualTaskMeetingSchedule) { value.FacilitatorID = "aka" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			candidate := manual
+			mutate(&candidate)
+			if err := candidate.Validate(schedule); err == nil {
+				t.Fatal("invalid book meeting metadata was accepted")
+			}
+		})
+	}
+}
+
 func TestValidateScheduleAllowsDisabledElapsedOneShot(t *testing.T) {
 	schedule := Schedule{
 		ScheduleID: modulecore.NewScheduleID(),
