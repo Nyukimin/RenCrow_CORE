@@ -93,6 +93,7 @@ func TestResearchFollowUpRunsOrdinaryGoogleAndGateway(t *testing.T) {
 	const isbnIssue = "宮部みゆき『火車』の文庫版ISBN"
 	const paperbackISBN = "978-4-10-136918-1"
 	const hardcoverISBN = "978-4-10-602601-0"
+	const rejectedSpeech = "監督は最後の場面を『未検証の決め台詞』と説明した。"
 	const publisherText = "宮部みゆき『火車』 単行本 ISBN " + hardcoverISBN + "\n\n宮部みゆき『火車』 文庫版 ISBN " + paperbackISBN
 
 	cases := []struct {
@@ -132,10 +133,14 @@ func TestResearchFollowUpRunsOrdinaryGoogleAndGateway(t *testing.T) {
 		{"hardcover", isbnQuestion, isbnIssue, []string{isbnQuestion}, []string{publisherURL}, map[string]string{publisherURL: publisherText},
 			[]researchFollowUpGatewayStep{researchFollowUpProposals("answer-1", []string{isbnIssue, hardcoverISBN, hardcoverISBN}, "p000001"),
 				researchFollowUpVerification("p000001", 2)}, "", ""},
-		{"hardcover only", isbnQuestion, isbnIssue, []string{isbnQuestion}, []string{publisherURL},
+		{"hardcover only", isbnQuestion, isbnQuestion, []string{isbnQuestion}, []string{publisherURL},
 			map[string]string{publisherURL: "宮部みゆき『火車』 単行本 ISBN " + hardcoverISBN},
-			[]researchFollowUpGatewayStep{researchFollowUpProposals("answer-1", []string{isbnIssue, hardcoverISBN, hardcoverISBN}, "p000001"),
+			[]researchFollowUpGatewayStep{researchFollowUpProposals("claim_1", []string{hardcoverISBN}, "p000001"),
 				researchFollowUpVerification("p000001", 2)}, "", ""},
+		{"unverified speech", filmQuestion, filmQuestion, []string{filmQuestion}, []string{workURL},
+			map[string]string{workURL: "作品紹介。監督の発言は収録されていない。"},
+			[]researchFollowUpGatewayStep{researchFollowUpProposals("claim_1", []string{rejectedSpeech}, "p000001"),
+				researchFollowUpVerification("p000001", 3)}, "", ""},
 		{"different work", isbnQuestion, isbnIssue, []string{isbnQuestion}, []string{publisherURL},
 			map[string]string{publisherURL: "別作品 文庫版 ISBN " + paperbackISBN},
 			[]researchFollowUpGatewayStep{researchFollowUpProposals("answer-1", []string{isbnIssue, paperbackISBN, paperbackISBN}, "p000001"),
@@ -231,6 +236,14 @@ func TestResearchFollowUpRunsOrdinaryGoogleAndGateway(t *testing.T) {
 			if tc.answer == "" {
 				if len(result.Claims) != 0 || !slices.Equal(result.Unresolved, []string{tc.issue}) || result.Status == "succeeded" {
 					t.Fatalf("unverified claim escaped: %+v", result)
+				}
+				record, err := store.Load(ctx, result.RunID)
+				if err != nil || record.Analysis == nil || !strings.Contains(record.Analysis.Report, tc.issue) {
+					t.Fatalf("saved report omitted requested issue: %+v, %v", record.Analysis, err)
+				}
+				report := result.Report + "\n" + record.Analysis.Report
+				if strings.Contains(report, hardcoverISBN) || strings.Contains(report, rejectedSpeech) || strings.Contains(report, "978-4-10-136917-4") {
+					t.Fatalf("saved or returned report leaked an unverified value: %s", report)
 				}
 				return
 			}

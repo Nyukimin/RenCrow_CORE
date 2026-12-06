@@ -219,6 +219,25 @@ func TestHTTPAnalysisFollowUpKeepsIssueIndependentOfPriorSourceStatus(t *testing
 	}
 }
 
+func TestHTTPAnalysisFollowUpKeepsKnownIssueWhenPlainClaimHasNoExcerpt(t *testing.T) {
+	const issue = "監督がラストシーンをどう説明したか"
+	const rejected = "監督は答えを『秘密の決め台詞』と述べた。"
+	request := testAnalysisRequest()
+	request.Objective = "映画のラストと、公開年を確認して。"
+	request.FollowUpEnabled = true
+	request.Previous = &c.Analysis{Unresolved: []string{issue}}
+	request.Collection.Documents = []c.Document{followUpFixtureDocument("work", "https://film.example/work", strings.Repeat("abcdefg", 50))}
+	proposals := documentUnderstandingOutput{
+		Claims:     []modelClaim{{ID: "claim_1", Text: rejected, ParagraphIDs: []string{"p000001"}}},
+		Unresolved: []string{},
+	}
+	port, calls := followUpFixtureGateway(t, proposals, nil, nil)
+	result, err := port.Analyze(context.Background(), request)
+	if err != nil || *calls != 1 || len(result.Claims) != 0 || !reflect.DeepEqual(result.Unresolved, []string{issue}) {
+		t.Fatalf("unverified plain claim replaced the known issue: %+v, %v", result, err)
+	}
+}
+
 func followUpFixtureDocument(id, url, body string) c.Document {
 	return c.Document{ID: id, Complete: true, SourceKind: "web", SourceRef: url, OriginalURL: url, FinalURL: url,
 		Text: body, ExtractedHash: digestBytes([]byte(body))}

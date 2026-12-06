@@ -120,9 +120,9 @@ For one unresolved issue only, choose a relevant direct link to the original mat
 }
 
 type followUpAnswer struct {
-	issue, text, paragraphID string
-	evidence                 contract.EvidenceRef
-	checkIDs                 []string
+	issue, unresolvedIssue, text, paragraphID string
+	evidence                                  contract.EvidenceRef
+	checkIDs                                  []string
 }
 
 type followUpAssessment struct {
@@ -173,31 +173,36 @@ func assessFollowUpSuggestions(request engine.AnalysisRequest, proposals documen
 			}
 			continue
 		}
-		if len(assessment.answers) >= followUpAnswerLimit {
-			assessment.missing = append(assessment.missing, issue)
-			continue
+		unresolvedIssue := strings.TrimSpace(request.Objective)
+		if request.Previous != nil {
+			if len(request.Previous.Unresolved) == 1 {
+				unresolvedIssue = request.Previous.Unresolved[0]
+			} else if request.Previous.FollowUp != nil && len(proposals.Claims) == 1 {
+				unresolvedIssue = request.Previous.FollowUp.Issue
+			}
 		}
 		var answer, quote string
 		switch {
 		case strings.HasPrefix(proposal.ID, "answer-") && len(lines) == 3:
+			unresolvedIssue = issue
 			answer, quote = strings.TrimSpace(lines[1]), strings.TrimSpace(lines[2])
 		case len(lines) == 1 && !strings.Contains(proposal.Text, `\n`) && len(proposal.ParagraphIDs) > 0:
 			answer = issue
 			quote = shortestSupportingExcerpt(paragraphByID[proposal.ParagraphIDs[0]].Text, answer)
-			if request.Previous != nil {
-				if len(request.Previous.Unresolved) == 1 {
-					issue = request.Previous.Unresolved[0]
-				} else if request.Previous.FollowUp != nil && len(proposals.Claims) == 1 {
-					issue = request.Previous.FollowUp.Issue
-				}
+			if unresolvedIssue != strings.TrimSpace(request.Objective) {
+				issue = unresolvedIssue
 			}
+		}
+		if len(assessment.answers) >= followUpAnswerLimit {
+			assessment.missing = append(assessment.missing, unresolvedIssue)
+			continue
 		}
 		paragraphID, evidence, ok := exactFollowUpPassage(quote, proposal.ParagraphIDs, paragraphByID, sources)
 		if answer == "" || !ok || utf8.RuneCountInString(quote) > followUpQuoteLimit {
-			assessment.missing = append(assessment.missing, issue)
+			assessment.missing = append(assessment.missing, unresolvedIssue)
 			continue
 		}
-		assessment.addAnswer(issue, answer, paragraphID, evidence, paragraphByID)
+		assessment.addAnswer(issue, unresolvedIssue, answer, paragraphID, evidence, paragraphByID)
 	}
 	return assessment
 }
@@ -243,8 +248,8 @@ func followUpExcerptScore(sentence string, terms map[string]bool) int {
 	return score
 }
 
-func (a *followUpAssessment) addAnswer(issue, answer, paragraphID string, evidence contract.EvidenceRef, paragraphs map[string]analysisParagraph) {
-	proposal := followUpAnswer{issue: issue, text: answer, paragraphID: paragraphID, evidence: evidence}
+func (a *followUpAssessment) addAnswer(issue, unresolvedIssue, answer, paragraphID string, evidence contract.EvidenceRef, paragraphs map[string]analysisParagraph) {
+	proposal := followUpAnswer{issue: issue, unresolvedIssue: unresolvedIssue, text: answer, paragraphID: paragraphID, evidence: evidence}
 	checks := []string{
 		"The source identifies the same work, person or other target asked about in this issue: " + issue,
 		"The verbatim excerpt “" + evidence.Excerpt + "” belongs to the exact requested edition, version, date and scope for this issue (if unspecified, check the scope of the question). When several versions occur, check the excerpt's own entry or row: " + issue,
@@ -414,7 +419,7 @@ func (a followUpAssessment) apply(result *contract.Analysis, outputs []modelClai
 			result.Claims = append(result.Claims, contract.Claim{Issue: answer.issue, Text: answer.text,
 				Evidence: []contract.EvidenceRef{answer.evidence}, Verified: true})
 		} else {
-			result.Unresolved = appendUniqueResearchIssues(result.Unresolved, answer.issue)
+			result.Unresolved = appendUniqueResearchIssues(result.Unresolved, answer.unresolvedIssue)
 		}
 	}
 	for _, claim := range result.Claims {
