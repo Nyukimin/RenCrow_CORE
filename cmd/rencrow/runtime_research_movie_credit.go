@@ -97,28 +97,33 @@ func (s *researchSources) discoverMovieCredits(ctx context.Context, input engine
 		return engine.DiscoveryResult{Code: "search_failed"}, err
 	}
 	director := namedMovieDirector(input.Request.Objective)
-	anchorCredit := false
+	var anchor wg.MovieCredit
 	for _, credit := range credits {
 		if credit.Title == title && movieCreditName(credit.Director) == director &&
 			credit.URL != index && movieCreditCatalogContains(index, credit.URL) {
-			anchorCredit = true
-			break
+			if anchor.URL != "" && anchor.URL != credit.URL {
+				return engine.DiscoveryResult{Code: "document_identity_mismatch"}, nil
+			}
+			anchor = credit
 		}
 	}
-	if !anchorCredit {
+	if anchor.URL == "" {
 		return engine.DiscoveryResult{}, nil
 	}
 	for _, credit := range credits {
-		if credit.Title == title || movieCreditName(credit.Director) != director ||
+		if credit.Title == title || credit.URL == anchor.URL || movieCreditName(credit.Director) != director ||
 			credit.URL == index || !movieCreditCatalogContains(index, credit.URL) {
 			continue
 		}
-		candidate := c.Candidate{
-			ProviderID: wg.MovieCreditCatalogProvider, SourceKind: "web", URL: credit.URL, StableID: credit.URL,
-			Title: credit.Title, Snippet: credit.Director, Rank: 1, DiscoveredAt: time.Now().UTC(),
-			QueryRef: fmt.Sprintf("%x", sha256.Sum256([]byte(input.Request.Objective))),
+		queryRef := fmt.Sprintf("%x", sha256.Sum256([]byte(input.Request.Objective)))
+		now := time.Now().UTC()
+		makeCandidate := func(work wg.MovieCredit, rank int) c.Candidate {
+			return c.Candidate{
+				ProviderID: wg.MovieCreditCatalogProvider, SourceKind: "web", URL: work.URL, StableID: work.URL,
+				Title: work.Title, Snippet: work.Director, Rank: rank, DiscoveredAt: now, QueryRef: queryRef,
+			}
 		}
-		return engine.DiscoveryResult{Candidates: []c.Candidate{candidate}}, nil
+		return engine.DiscoveryResult{Candidates: []c.Candidate{makeCandidate(credit, 1), makeCandidate(anchor, 2)}}, nil
 	}
 	return engine.DiscoveryResult{}, nil
 }
@@ -139,4 +144,55 @@ func movieCreditDocumentMatches(candidate c.Candidate, document c.Document) bool
 		}
 	}
 	return false
+}
+
+// The Gateway receives the factual credit question only after both official
+// work documents confirm the intended scope. The original objective and all
+// evidence remain on the Research record.
+type movieCreditAnalysisPort struct {
+	gateway  engine.AnalysisPort
+	catalogs map[string]string
+}
+
+func (p movieCreditAnalysisPort) Analyze(ctx context.Context, request engine.AnalysisRequest) (c.Analysis, error) {
+	if objective := scopedMovieCreditObjective(request, p.catalogs); objective != "" {
+		request.Objective = objective
+	}
+	return p.gateway.Analyze(ctx, request)
+}
+
+func scopedMovieCreditObjective(request engine.AnalysisRequest, catalogs map[string]string) string {
+	index := movieCreditSource(catalogs, request.Objective)
+	if index == "" || len(request.Collection.Documents) != 2 {
+		return ""
+	}
+	anchorTitle := researchQuotedWorkTitle(request.Objective)
+	director := namedMovieDirector(request.Objective)
+	var anchor, alternate wg.MovieCredit
+	for _, document := range request.Collection.Documents {
+		if document.ProviderID != wg.MovieCreditCatalogProvider || !document.Primary || !document.Complete ||
+			!document.RetentionAllowed || document.OriginalURL != document.FinalURL ||
+			document.FinalURL == index || !movieCreditCatalogContains(index, document.FinalURL) {
+			return ""
+		}
+		var credits []wg.MovieCredit
+		if json.Unmarshal([]byte(document.Text), &credits) != nil {
+			return ""
+		}
+		for _, credit := range credits {
+			if credit.URL != document.FinalURL || credit.Title == "" || movieCreditName(credit.Director) != director {
+				continue
+			}
+			if credit.Title == anchorTitle {
+				anchor = credit
+			} else {
+				alternate = credit
+			}
+		}
+	}
+	if anchor.URL == "" || alternate.URL == "" || anchor.URL == alternate.URL {
+		return ""
+	}
+	return fmt.Sprintf("指定された公式作品ページの資料から、映画『%s』と、別作品『%s』の監督クレジットに%sが記載されているかを確認してください。別作品の題名を示し、それぞれの作品の監督クレジットを対応する公式ページの段落で裏付けてください。",
+		anchor.Title, alternate.Title, director)
 }

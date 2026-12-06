@@ -72,7 +72,7 @@ func buildResearchEngine(cfg *config.Config, searcher coreresearch.Searcher, fet
 			_ = store.Close()
 			return nil, nil, err
 		}
-		ports.Analysis = analysis
+		ports.Analysis = movieCreditAnalysisPort{gateway: analysis, catalogs: routes.movieCreditCatalogs}
 	}
 	return &engine.Engine{PolicyRevision: tools.ResearchPolicyRevision + ":" + hex.EncodeToString(policyHash[:]), Ports: ports}, store, nil
 }
