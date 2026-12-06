@@ -722,6 +722,41 @@ func TestLivingHeartbeatHidesPrivateTypedTaskWithRealJSONLStore(t *testing.T) {
 	}
 }
 
+func TestPublicCurrentActivityNamesOnlyTheCanonicalHeartbeatWorker(t *testing.T) {
+	makeSnapshot := func(actorID, title string, route domaintask.Route, label string) domaintask.CurrentActivitySnapshot {
+		participant := domaintask.ActivityParticipant{ActorID: actorID, IsCurrent: true, Revision: 1}
+		return domaintask.CurrentActivitySnapshot{
+			Task: domaintask.Task{
+				TaskID: modulecore.NewTaskID(), Title: title, Route: route, Status: domaintask.StatusRunning,
+				Activity: &domaintask.ActivityMetadata{
+					Kind: domaintask.ActivityKindWork, Label: label, Phase: "active", Revision: 1,
+					Participants: []domaintask.ActivityParticipant{participant},
+				},
+			},
+			Participant: participant,
+		}
+	}
+	tests := []struct {
+		name, actor, title, label string
+		route                     domaintask.Route
+		wantLabel                 string
+	}{
+		{name: "canonical Shiro OPS task", actor: "shiro", title: "Heartbeat worker", label: "Working", route: domaintask.RouteOperations, wantLabel: "ハートビート処理中"},
+		{name: "different actor", actor: "mio", title: "Heartbeat worker", label: "Working", route: domaintask.RouteOperations, wantLabel: "作業中"},
+		{name: "different title", actor: "shiro", title: "private work title", label: "Working", route: domaintask.RouteOperations, wantLabel: "作業中"},
+		{name: "different route", actor: "shiro", title: "Heartbeat worker", label: "Working", route: domaintask.RouteGeneral, wantLabel: "作業中"},
+		{name: "different activity label", actor: "shiro", title: "Heartbeat worker", label: "private label", route: domaintask.RouteOperations, wantLabel: "作業中"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			kind, label, phase, revision, ok := publicCurrentActivity(makeSnapshot(test.actor, test.title, test.route, test.label))
+			if !ok || kind != "work" || label != test.wantLabel || phase != "working" || revision != 1 {
+				t.Fatalf("publicCurrentActivity() = %q/%q/%q rev=%d valid=%t; want work/%q/working rev=1", kind, label, phase, revision, ok, test.wantLabel)
+			}
+		})
+	}
+}
+
 func TestConfirmedOffLeaseGameResumesAfterForegroundTaskCompletes(t *testing.T) {
 	ctx := context.Background()
 	owner, closeStore := newCurrentActivityTestOwner(t)

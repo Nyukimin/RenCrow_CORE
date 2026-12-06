@@ -796,6 +796,10 @@ func publicCurrentActivity(snapshot domaintask.CurrentActivitySnapshot) (kind, l
 	if !valid {
 		return "", "", "", 0, false
 	}
+	if activity.Kind == domaintask.ActivityKindWork && snapshot.Participant.ActorID == "shiro" &&
+		snapshot.Task.Route == domaintask.RouteOperations && snapshot.Task.Title == "Heartbeat worker" && activity.Label == "Working" {
+		formatted.Label = "ハートビート処理中"
+	}
 	return formatted.Kind, formatted.Label, formatted.Phase, formatted.Revision, true
 }
 
