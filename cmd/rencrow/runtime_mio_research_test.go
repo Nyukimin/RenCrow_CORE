@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -34,6 +35,7 @@ import (
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
 	modulewebgather "github.com/Nyukimin/RenCrow_CORE/modules/webgather"
 	contract "github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/contract"
+	"github.com/Nyukimin/RenCrow_Tools/tools/research/research_engine/engine"
 )
 
 type failedMioResearchBrowser struct {
@@ -97,18 +99,159 @@ func (r *observedMioResearchRunner) ExecuteV2(ctx context.Context, name string, 
 func TestAuthenticatedCMDMioResearchRecordsAndPublishesFailedTerminal(t *testing.T) {
 	const question = "架空著者『北の海』の第2版のISBNを、出版社のページで確認して"
 	t.Run("source verification rule", func(t *testing.T) {
-		assertAuthenticatedCMDResearchTerminal(t, question, question, infrarouting.NewRuleDictionary(), 0)
+		assertAuthenticatedCMDFailedResearch(t, question, question, infrarouting.NewRuleDictionary(), 0)
 	})
 	t.Run("ordinary film release research rule", func(t *testing.T) {
 		const film = "映画『架空映画』の日本公開年を調べて。出典も教えて。"
-		assertAuthenticatedCMDResearchTerminal(t, film, film, infrarouting.NewRuleDictionary(), 0)
+		assertAuthenticatedCMDFailedResearch(t, film, film, infrarouting.NewRuleDictionary(), 0)
 	})
 	t.Run("model selected research", func(t *testing.T) {
-		assertAuthenticatedCMDResearchTerminal(t, question, "架空著者 北の海 第2版 ISBN 出版社", &runtimeClassifierTestRules{}, 1)
+		assertAuthenticatedCMDFailedResearch(t, question, "架空著者 北の海 第2版 ISBN 出版社", &runtimeClassifierTestRules{}, 1)
 	})
 }
 
-func assertAuthenticatedCMDResearchTerminal(t *testing.T, question, query string, dictionary domainagent.RuleDictionary, wantProviderCalls int) {
+const (
+	mioResearchInterviewQuestion = "映画『落下の解剖学』のラストシーンについて、監督はインタビューでどう説明していますか。発言の出典も示してください。"
+	mioResearchFirstURL          = "https://example.org/festival-program"
+	mioResearchInterviewURL      = "https://example.org/interview"
+	mioResearchClueQuery         = "Justine Triet Roundtable"
+	mioResearchFirstText         = "Festival guide: Justine Triet Roundtable."
+	mioResearchInterviewText     = "The closing scene keeps the verdict open for the audience."
+	mioResearchProgramIssue      = "監督が作品について発言した場"
+	mioResearchInterviewIssue    = "監督が説明した最終場面の演出意図"
+	mioResearchRemainingIssue    = "監督が続く質疑応答でも最終場面に言及したか"
+)
+
+type mioResearchInterviewBrowser struct{ searches []string }
+
+func (b *mioResearchInterviewBrowser) Run(_ context.Context, req browseractor.RunRequest) (browseractor.RunResponse, error) {
+	page, err := url.Parse(req.StartURL)
+	if err != nil {
+		return browseractor.RunResponse{}, err
+	}
+	query := page.Query().Get("q")
+	b.searches = append(b.searches, query)
+	var source string
+	switch query {
+	case mioResearchInterviewQuestion:
+		source = mioResearchFirstURL
+	case mioResearchInterviewQuestion + " " + mioResearchClueQuery:
+		source = mioResearchInterviewURL
+	default:
+		return browseractor.RunResponse{}, fmt.Errorf("unexpected Research query %q", query)
+	}
+	return browseractor.RunResponse{
+		Status: browseractor.StatusCompleted, FinalURL: req.StartURL,
+		Actions: []browseractor.ActionResult{{Type: "capture", Status: browseractor.StatusCompleted,
+			Capture: &browseractor.Capture{Kind: "links", SourceURL: req.StartURL, Links: []browseractor.CaptureLink{{URL: source, Title: "Film fixture"}}},
+		}},
+	}, nil
+}
+
+type mioResearchInterviewFetcher struct{ urls []string }
+
+func (f *mioResearchInterviewFetcher) FetchURL(_ context.Context, req modulewebgather.FetchRequest) (modulewebgather.FetchResponse, error) {
+	f.urls = append(f.urls, req.URL)
+	var body string
+	switch req.URL {
+	case mioResearchFirstURL:
+		body = mioResearchFirstText
+	case mioResearchInterviewURL:
+		body = mioResearchInterviewText
+	default:
+		return modulewebgather.FetchResponse{}, fmt.Errorf("unexpected Research fetch %q", req.URL)
+	}
+	return modulewebgather.FetchResponse{URL: req.URL, FinalURL: req.URL, Status: "ok", HTTPStatus: 200,
+		ContentType: "text/plain", ExtractedText: body, ExtractedChars: len([]rune(body))}, nil
+}
+
+type mioResearchInterviewAnalysis struct{}
+
+func (mioResearchInterviewAnalysis) Analyze(_ context.Context, input engine.AnalysisRequest) (contract.Analysis, error) {
+	if !input.FollowUpEnabled || input.Objective != mioResearchInterviewQuestion || len(input.Collection.Documents) == 0 {
+		return contract.Analysis{}, errors.New("expected ordinary Mio's issue-scoped request and collection")
+	}
+	result := contract.Analysis{SchemaVersion: "rencrow.research.analysis.v1", CollectionHash: input.CollectionHash,
+		EngineRevision: "mio-interview-fixture.v1", Coverage: "partial", Calls: 2, Report: "未照合のモデル文章"}
+	doc := input.Collection.Documents[len(input.Collection.Documents)-1]
+	end := len([]rune(doc.Text))
+	evidence := contract.EvidenceRef{DocumentID: doc.ID, ArtifactHash: doc.ExtractedHash, Start: 0, End: end,
+		Locator: fmt.Sprintf("characters:0-%d", end), Excerpt: doc.Text}
+	if input.AllowFollowUp && input.Previous == nil && doc.FinalURL == mioResearchFirstURL {
+		result.Claims = []contract.Claim{{Issue: mioResearchProgramIssue, Text: "監督が座談会に出席した。", Verified: true, Evidence: []contract.EvidenceRef{evidence}}}
+		result.Unresolved = []string{mioResearchInterviewIssue, mioResearchRemainingIssue}
+		result.FollowUp = &contract.FollowUp{Issue: mioResearchInterviewIssue, Query: mioResearchClueQuery, Evidence: evidence}
+		return result, nil
+	}
+	if !input.AllowFollowUp && input.Previous != nil && doc.FinalURL == mioResearchInterviewURL {
+		result.Claims = []contract.Claim{{Issue: mioResearchInterviewIssue, Text: "最終場面の判断を観客に委ねた。", Verified: true, Evidence: []contract.EvidenceRef{evidence}}}
+		result.Unresolved = []string{mioResearchRemainingIssue}
+		return result, nil
+	}
+	return contract.Analysis{}, errors.New("expected the original collection and one follow-up document")
+}
+
+func TestAuthenticatedCMDMioResearchPublishesFindingsAndRetainsUnresolvedIssue(t *testing.T) {
+	browser := &mioResearchInterviewBrowser{}
+	fetcher := &mioResearchInterviewFetcher{}
+	assertAuthenticatedCMDResearchTerminal(t, mioResearchInterviewQuestion, mioResearchInterviewQuestion, infrarouting.NewRuleDictionary(), 0,
+		mioResearchScenario{browser: browser, fetcher: fetcher, analysis: mioResearchInterviewAnalysis{},
+			status: "partial", taskStatus: domaintask.StatusFailed, runStatus: domaintask.RunStatusFailed,
+			verify: func(t *testing.T, content string, record contract.RunRecord) {
+				for _, want := range []string{mioResearchProgramIssue, mioResearchInterviewIssue, mioResearchRemainingIssue,
+					mioResearchFirstURL, mioResearchInterviewURL, mioResearchFirstText, mioResearchInterviewText,
+					"取得版", "原文箇所", "未解決の論点", "Search termination follow_up_complete"} {
+					if !strings.Contains(content, want) {
+						t.Errorf("Mio response lacks %q: %s", want, content)
+					}
+				}
+				if strings.Contains(content, "未照合のモデル文章") || len(browser.searches) != 2 || len(fetcher.urls) != 2 ||
+					fetcher.urls[0] != mioResearchFirstURL || fetcher.urls[1] != mioResearchInterviewURL {
+					t.Fatalf("Mio Research evidence flow: searches=%q fetches=%q response=%s", browser.searches, fetcher.urls, content)
+				}
+				if len(record.Result.SearchPath) != 2 || record.Result.SearchPath[1].Trigger != "body_clue" ||
+					record.Result.SearchPath[1].Clue == nil || record.Result.SearchPath[1].Clue.Query != mioResearchClueQuery ||
+					record.Collection == nil || len(record.Collection.Documents) != 2 {
+					t.Fatalf("stored Research evidence flow: %+v", record.Result)
+				}
+				for _, document := range record.Collection.Documents {
+					if !strings.Contains(content, document.ExtractedHash) {
+						t.Errorf("Mio response lacks acquired version %q for %s", document.ExtractedHash, document.FinalURL)
+					}
+				}
+			},
+		})
+}
+
+func assertAuthenticatedCMDFailedResearch(t *testing.T, question, query string, dictionary domainagent.RuleDictionary, wantProviderCalls int) {
+	t.Helper()
+	browser := &failedMioResearchBrowser{}
+	assertAuthenticatedCMDResearchTerminal(t, question, query, dictionary, wantProviderCalls, mioResearchScenario{
+		browser: browser, fetcher: researchTestFetcher{}, status: "failed", taskStatus: domaintask.StatusFailed, runStatus: domaintask.RunStatusFailed,
+		verify: func(t *testing.T, content string, record contract.RunRecord) {
+			browserURL, err := url.Parse(browser.request.StartURL)
+			if err != nil || browserURL.Query().Get("q") != query ||
+				len(record.Result.SearchPath) != 1 || record.Result.SearchPath[0].ProviderID != modulewebgather.GoogleBrowserSearchProvider || record.Result.SearchPath[0].State != "failed" ||
+				!strings.Contains(content, "Search termination no_eligible_retry.") {
+				t.Fatalf("failed Research lineage: browser URL=%q, search path=%+v, final=%q", browser.request.StartURL, record.Result.SearchPath, content)
+			}
+		},
+	})
+}
+
+type mioResearchScenario struct {
+	browser interface {
+		Run(context.Context, browseractor.RunRequest) (browseractor.RunResponse, error)
+	}
+	fetcher    coreresearch.Fetcher
+	analysis   engine.AnalysisPort
+	status     string
+	taskStatus domaintask.Status
+	runStatus  domaintask.RunStatus
+	verify     func(*testing.T, string, contract.RunRecord)
+}
+
+func assertAuthenticatedCMDResearchTerminal(t *testing.T, question, query string, dictionary domainagent.RuleDictionary, wantProviderCalls int, scenario mioResearchScenario) {
 	t.Helper()
 	const (
 		token  = "viewer-send-research-owner-token-0123456789"
@@ -143,19 +286,26 @@ func assertAuthenticatedCMDResearchTerminal(t *testing.T, question, query string
 	chatEngine := conversationpersistence.NewRealConversationEngine(mioResearchConversationOwner{conversationOwner}, conversation.DefaultMioPersona()).
 		WithPreparedRecallRuntime(conv.PreparedRecallRuntime)
 	cfg.Research = config.ResearchConfig{Enabled: true, ArtifactRoot: filepath.Join(root, "research"), PermittedProviders: []string{google}}
+	if scenario.analysis != nil {
+		cfg.Research.RetentionAllowedHosts = []string{"example.org"}
+		cfg.Research.PrimaryHosts = []string{"example.org"}
+	}
 	cfg.BrowserActor.Enabled = true
 	cfg.BrowserActor.AllowedOrigins = []string{webgatherinfra.GoogleBrowserSearchOrigin}
 	providers, err := configureResearchSearchProviders(cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	browser := &failedMioResearchBrowser{}
-	providers[google] = webgatherinfra.NewGoogleBrowserSearchProvider(browser)
-	engine, artifacts, err := buildResearchEngine(cfg, webgatherapp.NewSearchUseCase(nil, providers), researchTestFetcher{}, nil)
+	providers[google] = webgatherinfra.NewGoogleBrowserSearchProvider(scenario.browser)
+	engine, artifacts, err := buildResearchEngine(cfg, webgatherapp.NewSearchUseCase(nil, providers), scenario.fetcher, conv.L1Store)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = artifacts.Close() })
+	if scenario.analysis != nil {
+		engine.Ports.EnableFollowUp = true
+		engine.Ports.Analysis = scenario.analysis
+	}
 	toolRuntime.WorkerRunnerV2.WithResearchEngine(engine).
 		WithResearchResultRecorder(&coreresearch.ResultRecorder{Store: artifacts, Tasks: tasks})
 	provider := &mioResearchOutcomeProvider{requests: []byte(`[{"source_kind":"research","query":"` + query + `","references":[],"information_needed":"出版社のISBN情報"}]`)}
@@ -200,8 +350,8 @@ func assertAuthenticatedCMDResearchTerminal(t *testing.T, question, query string
 				continue
 			}
 			if !hub.ClaimOwnerScopedLiveEvent("ren", events, data) || event.To != "user" ||
-				!strings.Contains(event.Content, "status failed.") || !strings.Contains(event.Content, "Search termination no_eligible_retry.") {
-				t.Fatalf("Mio final did not publish the private Research failure receipt: %+v", event)
+				!strings.Contains(event.Content, "status "+scenario.status+".") {
+				t.Fatalf("Mio final did not publish the private Research receipt: %+v", event)
 			}
 			select {
 			case err := <-processor.done:
@@ -212,21 +362,20 @@ func assertAuthenticatedCMDResearchTerminal(t *testing.T, question, query string
 				t.Fatal("Mio turn did not finalize after private publication")
 			}
 			task, err := tasks.Get(context.Background(), event.TaskID)
-			if err != nil || task.Status != domaintask.StatusFailed || task.ResearchResult == nil || task.ResearchResult.OwnerID != "ren" ||
-				task.ResearchResult.ActorID != "mio" || task.ResearchResult.Status != "failed" {
+			if err != nil || task.Status != scenario.taskStatus || task.ResearchResult == nil || task.ResearchResult.OwnerID != "ren" ||
+				task.ResearchResult.ActorID != "mio" || task.ResearchResult.Status != scenario.status {
 				t.Fatalf("Task status=%s, result projection=%+v, error=%v", task.Status, task.ResearchResult, err)
 			}
 			runs, err := tasks.ListRuns(context.Background(), domaintask.RunFilter{TaskID: event.TaskID})
-			if err != nil || len(runs) != 1 || runs[0].RunID != event.RunID || runs[0].Status != domaintask.RunStatusFailed {
+			if err != nil || len(runs) != 1 || runs[0].RunID != event.RunID || runs[0].Status != scenario.runStatus {
 				t.Fatalf("Research Task Run closure = %+v, error=%v", runs, err)
 			}
 			record, err := artifacts.Load(context.Background(), task.ResearchResult.ResearchRunID)
-			browserURL, urlErr := url.Parse(browser.request.StartURL)
-			if err != nil || urlErr != nil || browserURL.Query().Get("q") != query || record.Request.Objective != question ||
-				record.Envelope.OwnerID != "ren" || record.Envelope.RunID != string(event.RunID) || provider.calls != wantProviderCalls ||
-				len(record.Result.SearchPath) != 1 || record.Result.SearchPath[0].ProviderID != google || record.Result.SearchPath[0].State != "failed" {
-				t.Fatalf("Research request lineage: browser URL=%q, recorded=%+v, search path=%+v, owner load error=%v, provider calls=%d", browser.request.StartURL, record.Envelope, record.Result.SearchPath, err, provider.calls)
+			if err != nil || record.Request.Query != query || record.Request.Objective != question ||
+				record.Envelope.OwnerID != "ren" || record.Envelope.RunID != string(event.RunID) || provider.calls != wantProviderCalls {
+				t.Fatalf("Research request lineage: recorded=%+v, search path=%+v, owner load error=%v, provider calls=%d", record.Envelope, record.Result.SearchPath, err, provider.calls)
 			}
+			scenario.verify(t, event.Content, record)
 			return
 		case <-timeout.C:
 			t.Fatal("authenticated CMD Mio Research produced no final event")

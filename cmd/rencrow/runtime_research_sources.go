@@ -89,6 +89,13 @@ type researchSources struct {
 }
 
 func (s *researchSources) discoveryEligible(input engine.DiscoveryRequest) bool {
+	if input.FollowUp {
+		switch input.Provider.ProviderID {
+		case modulewebgather.GoogleBrowserSearchProvider, modulewebgather.GoogleCustomSearchProvider, modulewebgather.PublicWebSearchProvider, "bing_rss", "bing_news_rss", "searxng", "yacy", "local_cache":
+		default:
+			return false
+		}
+	}
 	if input.Provider.ProviderID == modulewebgather.PublicWebSearchProvider {
 		return s.publicWeb != nil && publicWebResearchEligible(input.Request)
 	}
@@ -112,6 +119,9 @@ func (s *researchSources) Discover(ctx context.Context, req engine.DiscoveryRequ
 	if req.Provider.ProviderID == modulewebgather.PublicWebSearchProvider {
 		if s.publicWeb == nil {
 			return engine.DiscoveryResult{Code: "unavailable"}, nil
+		}
+		if req.FollowUp {
+			return s.publicWeb.discoverQuery(ctx, req.Request, req.Request.Query)
 		}
 		return s.publicWeb.discover(ctx, req.Request)
 	}
@@ -140,7 +150,7 @@ func (s *researchSources) Discover(ctx context.Context, req engine.DiscoveryRequ
 	var title, prefix string
 	if officialGoogle && req.Request.Mode != "search_only" {
 		title, prefix = researchPublisherWork(req.Request)
-		if title != "" {
+		if title != "" && !req.FollowUp {
 			req.Request.Query = googlePublisherSearchQuery(req.Request, title, prefix)
 		}
 	}
@@ -221,10 +231,15 @@ func (s *researchSources) AcquireForRequest(ctx context.Context, input engine.Ac
 	if input.Candidate.ProviderID == modulewebgather.PublicWebSearchProvider && s.publicWeb != nil {
 		return s.publicWeb.acquire(ctx, input)
 	}
-	return s.Acquire(ctx, input.Candidate)
+	return s.acquire(ctx, input)
 }
 
 func (s *researchSources) Acquire(ctx context.Context, candidate c.Candidate) (engine.AcquireResult, error) {
+	return s.acquire(ctx, engine.AcquisitionRequest{Candidate: candidate})
+}
+
+func (s *researchSources) acquire(ctx context.Context, input engine.AcquisitionRequest) (engine.AcquireResult, error) {
+	candidate := input.Candidate
 	if candidate.ProviderID == modulewebgather.PublicWebSearchProvider {
 		return engine.AcquireResult{Code: "blocked_by_policy"}, nil
 	}
@@ -265,7 +280,14 @@ func (s *researchSources) Acquire(ctx context.Context, candidate c.Candidate) (e
 	if wikiWeb {
 		sourceCandidate.SourceKind = provider.MediaWikiID
 	}
-	result, err := source.Acquire(ctx, sourceCandidate)
+	var result engine.AcquireResult
+	var err error
+	if scoped, ok := source.(engine.RequestAcquirer); ok {
+		input.Candidate = sourceCandidate
+		result, err = scoped.AcquireForRequest(ctx, input)
+	} else {
+		result, err = source.Acquire(ctx, sourceCandidate)
+	}
 	if err != nil || result.Code != "" {
 		return result, err
 	}

@@ -185,7 +185,19 @@ func isAbsoluteHTTPURL(raw string) bool {
 	return err == nil && u != nil && u.IsAbs() && u.Hostname() != "" && (strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https"))
 }
 
-func (a *Adapters) Acquire(ctx context.Context, candidate c.Candidate) (result engine.AcquireResult, retErr error) {
+func (a *Adapters) Acquire(ctx context.Context, candidate c.Candidate) (engine.AcquireResult, error) {
+	return a.acquire(ctx, candidate, "")
+}
+
+func (a *Adapters) AcquireForRequest(ctx context.Context, input engine.AcquisitionRequest) (engine.AcquireResult, error) {
+	objective := ""
+	if input.Request.Mode == "investigate" && input.Candidate.SourceKind == "web" && input.Candidate.LinkedFrom == "" {
+		objective = input.Request.Objective
+	}
+	return a.acquire(ctx, input.Candidate, objective)
+}
+
+func (a *Adapters) acquire(ctx context.Context, candidate c.Candidate, linkObjective string) (result engine.AcquireResult, retErr error) {
 	if a == nil || a.fetcher == nil {
 		return engine.AcquireResult{Code: "unavailable"}, errors.New("research acquisition is unavailable")
 	}
@@ -316,7 +328,16 @@ func (a *Adapters) Acquire(ctx context.Context, candidate c.Candidate) (result e
 	if !doc.Complete {
 		return engine.AcquireResult{Document: doc, Code: "incomplete"}, nil
 	}
-	return engine.AcquireResult{Document: doc}, nil
+	result = engine.AcquireResult{Document: doc}
+	if linkObjective != "" && doc.RetentionAllowed && len(resp.SecurityWarnings) == 0 {
+		result.LinkedURL = RelevantBodyLink(resp.BodyLinks, text, linkObjective, func(link string) bool {
+			linkedCandidate := candidate
+			linkedCandidate.URL = link
+			retained, _ := a.sourcePolicy(ctx, linkedCandidate)
+			return retained
+		})
+	}
+	return result, nil
 }
 
 func bindPDFProvenance(doc *c.Document, pdf *modulewebgather.PDFExtraction) {

@@ -44,7 +44,7 @@ const (
 
 var errAnalysisUnavailable = errors.New("research analysis: unavailable")
 
-var trailingCitationRequest = regexp.MustCompile(`([。！!？?、,])[ \t　]*出典(?:の)?(?i:URL)?(?:も|を)(?:教えて|示して)(?:ください)?[。！!？? \t　]*$`)
+var trailingCitationRequest = regexp.MustCompile(`([。！!？?、,])[ \t　]*(?:(?:発言|引用|記述)の)?出典(?:の)?(?i:URL)?(?:も|を)(?:教えて|示して)(?:ください)?[。！!？? \t　]*$`)
 
 type HTTPAnalysisPort struct {
 	endpoint string
@@ -56,6 +56,7 @@ type analysisParagraph struct {
 	ID         string `json:"id"`
 	DocumentID string `json:"document_id"`
 	SourceURL  string `json:"source_url,omitempty"`
+	BodyLink   string `json:"body_link,omitempty"`
 	Text       string `json:"text"`
 }
 
@@ -222,7 +223,14 @@ func (p *HTTPAnalysisPort) Analyze(ctx context.Context, request engine.AnalysisR
 		question += "\nThe collection metadata records that Google Custom Search discovered a source used for verification in this run. The report attaches its verified source URL. Assess the requested subject facts against the supplied paragraphs. Search activity and citation formatting are handled by the runtime."
 	}
 	metadata := analysisWireMetadata{RequestID: request.Envelope.RequestID, TraceID: request.Envelope.TraceID, TaskID: request.Envelope.TaskID, RunID: request.Envelope.RunID}
-	firstInput := documentUnderstandingInput{Question: question, Language: language, Paragraphs: paragraphs}
+	understandingQuestion := question
+	if request.FollowUpEnabled {
+		understandingQuestion = followUpUnderstandingQuestion(question, request)
+		for index, paragraph := range paragraphs {
+			paragraphs[index].BodyLink = request.BodyLinks[paragraph.DocumentID]
+		}
+	}
+	firstInput := documentUnderstandingInput{Question: understandingQuestion, Language: language, Paragraphs: paragraphs}
 	firstRequest, err := p.encodeRequest("document_understanding", firstInput, metadata)
 	if err != nil {
 		return result, fmt.Errorf("%w: %v", errAnalysisUnavailable, err)
@@ -247,7 +255,7 @@ func (p *HTTPAnalysisPort) Analyze(ctx context.Context, request engine.AnalysisR
 	if err := validateModelClaims(understood.Claims, sources); err != nil {
 		return result, fmt.Errorf("research analysis document_understanding response: %w", err)
 	}
-	for _, unresolved := range understood.Unresolved {
+	for index, unresolved := range understood.Unresolved {
 		if utf8.RuneCountInString(unresolved) > analysisMaxClaimTextRunes {
 			return result, fmt.Errorf("research analysis document_understanding response: unresolved item exceeds %d Unicode characters", analysisMaxClaimTextRunes)
 		}
@@ -255,7 +263,31 @@ func (p *HTTPAnalysisPort) Analyze(ctx context.Context, request engine.AnalysisR
 		if unresolved == "" {
 			return result, errors.New("research analysis document_understanding response has an empty unresolved item")
 		}
+		if request.FollowUpEnabled {
+			unresolved = researchIssueLabel(unresolved, sources)
+			understood.Unresolved[index] = unresolved
+		}
 		result.Unresolved = append(result.Unresolved, unresolved)
+	}
+	var assessment followUpAssessment
+	if request.FollowUpEnabled {
+		assessment = assessFollowUpSuggestions(request, understood, paragraphs, sources)
+		if request.AllowFollowUp && assessment.linkClue == nil && assessment.queryClue == nil && request.MaxCalls >= result.Calls+2 {
+			issues := appendUniqueResearchIssues(slices.Clone(result.Unresolved), assessment.missing...)
+			if len(issues) > 0 {
+				refined, clueRevision, err := p.refineFollowUpQuery(ctx, request, paragraphs, metadata)
+				result.Calls++
+				if err == nil && clueRevision == revision {
+					assessment.addRefinedClue(refined.Query, issues[0], request, paragraphs, sources)
+				}
+			}
+		}
+		if len(assessment.checks) == 0 {
+			err := assessment.apply(&result, []modelClaimCheck{}, sources)
+			return result, err
+		}
+		question += "\nEvaluate each supplied check separately against the fetched paragraphs. Apply the original question's title, named person, edition, time and statement constraints. For each check cite the paragraph IDs where you found direct support. Do not transfer support from a different work or edition. For the assertion check, the named excerpt itself must support the answer. A clue check only checks the identifiers or body link as stated in its claim, so it does not require the requested answer to be present."
+		understood.Claims = assessment.checks
 	}
 	if len(understood.Claims) == 0 {
 		result.Unresolved = append(result.Unresolved, "document_understanding returned no claims")
@@ -268,17 +300,22 @@ func (p *HTTPAnalysisPort) Analyze(ctx context.Context, request engine.AnalysisR
 		return result, fmt.Errorf("%w: %v", errAnalysisUnavailable, err)
 	}
 	secondResponse, secondRevision, err := p.call(ctx, secondRequest)
+	result.Calls++
 	if err != nil {
-		result.Calls = 2
 		return result, fmt.Errorf("research analysis claim_evidence_check: %w", err)
 	}
-	result.Calls = 2
 	if revision != secondRevision {
 		return result, errors.New("research analysis profile revision changed between analysis calls")
 	}
 	var checked claimCheckOutput
 	if err := decodeStrictAnalysisJSON(secondResponse, &checked); err != nil {
 		return result, fmt.Errorf("research analysis claim_evidence_check response: %w", err)
+	}
+	if request.FollowUpEnabled {
+		if err := assessment.apply(&result, checked.Checks, sources); err != nil {
+			return result, fmt.Errorf("research analysis claim_evidence_check response: %w", err)
+		}
+		return result, nil
 	}
 	if checked.Checks == nil {
 		return result, errors.New("research analysis claim_evidence_check response requires checks array")

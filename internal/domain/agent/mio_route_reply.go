@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -90,11 +91,41 @@ type MioResearchTerminal struct {
 	PublicWebSearchAttempted    bool                 `json:"public_web_search_attempted,omitempty"`
 	GoogleCustomSearchCompleted bool                 `json:"google_custom_search_completed,omitempty"`
 	Evidence                    *MioResearchEvidence `json:"verified_evidence,omitempty"`
+	Findings                    []MioResearchFinding `json:"findings,omitempty"`
+	Unresolved                  []string             `json:"unresolved,omitempty"`
+}
+
+type MioResearchFinding struct {
+	Issue   string              `json:"issue"`
+	Text    string              `json:"text"`
+	Sources []MioResearchSource `json:"sources"`
+}
+
+type MioResearchSource struct {
+	URL      string `json:"url"`
+	Revision string `json:"revision"`
+	Locator  string `json:"locator"`
+	Excerpt  string `json:"excerpt"`
 }
 
 type MioResearchEvidence struct {
 	Documents          int `json:"documents"`
 	IndependentSources int `json:"independent_sources"`
+}
+
+func (terminal MioResearchTerminal) Clone() MioResearchTerminal {
+	terminal.Missing = slices.Clone(terminal.Missing)
+	terminal.Receipts = slices.Clone(terminal.Receipts)
+	terminal.Unresolved = slices.Clone(terminal.Unresolved)
+	terminal.Findings = slices.Clone(terminal.Findings)
+	for i := range terminal.Findings {
+		terminal.Findings[i].Sources = slices.Clone(terminal.Findings[i].Sources)
+	}
+	if terminal.Evidence != nil {
+		evidence := *terminal.Evidence
+		terminal.Evidence = &evidence
+	}
+	return terminal
 }
 
 // MioChatDraft is an opaque, turn-local handoff from route selection to the
@@ -285,13 +316,8 @@ func (m *MioAgent) AdoptResearchTerminal(ctx context.Context, t conversation.Tur
 			return err
 		}
 	}
-	terminal.Missing = append([]string(nil), terminal.Missing...)
-	terminal.Receipts = append([]string(nil), terminal.Receipts...)
-	if terminal.Evidence != nil {
-		evidence := *terminal.Evidence
-		terminal.Evidence = &evidence
-	}
-	draft.researchTerminal = &terminal
+	clone := terminal.Clone()
+	draft.researchTerminal = &clone
 	return nil
 }
 
@@ -309,8 +335,9 @@ func mioResearchTerminalResponse(result MioResearchTerminal) string {
 	if result.PublicWebSearchAttempted {
 		receiptText += "\n\n公開ウェブの補完検索でMwmblを照会しました。"
 	}
-	if result.Status == "succeeded" && strings.TrimSpace(result.Report) != "" {
-		return strings.TrimSpace(result.Report) + "\n\nResearch receipt: run " + result.RunID + ", status " + result.Status + "." + receiptText
+	answer := mioResearchAnswer(result)
+	if result.Status == "succeeded" && answer != "" && len(result.Findings) == 0 && len(result.Unresolved) == 0 {
+		return answer + "\n\nResearch receipt: run " + result.RunID + ", status " + result.Status + "." + receiptText
 	}
 	if result.Status == "waiting_input" {
 		response := "Research is waiting for required input. Research receipt: run " + result.RunID + ", status waiting_input."
@@ -329,10 +356,33 @@ func mioResearchTerminalResponse(result MioResearchTerminal) string {
 	if result.Evidence != nil {
 		response += fmt.Sprintf(" Verified documents %d, independent sources %d.", result.Evidence.Documents, result.Evidence.IndependentSources)
 	}
-	if result.Status == "partial" && strings.TrimSpace(result.Report) != "" {
-		response = strings.TrimSpace(result.Report) + "\n\n" + response
+	if answer != "" {
+		response = answer + "\n\n" + response
 	}
 	return response
+}
+
+func mioResearchAnswer(result MioResearchTerminal) string {
+	var answer strings.Builder
+	if result.Status == "succeeded" || result.Status == "partial" {
+		if len(result.Findings) == 0 && len(result.Unresolved) == 0 {
+			answer.WriteString(strings.TrimSpace(result.Report))
+		}
+		for _, finding := range result.Findings {
+			fmt.Fprintf(&answer, "**%s**\n\n%s\n", finding.Issue, finding.Text)
+			for _, source := range finding.Sources {
+				fmt.Fprintf(&answer, "\n- 出典 %s\n  - 取得版 %s\n  - 原文箇所 %s\n  - 抜粋 「%s」\n", source.URL, source.Revision, source.Locator, source.Excerpt)
+			}
+			answer.WriteByte('\n')
+		}
+	}
+	if len(result.Unresolved) > 0 {
+		answer.WriteString("\n\n**未解決の論点**\n")
+		for _, issue := range result.Unresolved {
+			fmt.Fprintf(&answer, "\n- %s", issue)
+		}
+	}
+	return strings.TrimSpace(answer.String())
 }
 
 // ContinueChatDraft runs one fixed-CHAT continuation after the source owner

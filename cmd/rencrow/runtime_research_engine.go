@@ -85,6 +85,7 @@ func buildResearchEngine(cfg *config.Config, searcher coreresearch.Searcher, fet
 			return nil, nil, err
 		}
 		ports.Analysis = movieCreditAnalysisPort{gateway: analysis, catalogs: routes.movieCreditCatalogs}
+		ports.EnableFollowUp = true
 		if routes.publicWeb != nil {
 			routes.publicWeb.selector = analysis
 		}

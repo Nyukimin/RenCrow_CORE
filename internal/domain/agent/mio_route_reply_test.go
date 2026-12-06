@@ -136,6 +136,36 @@ func TestMioResearchPartialResponsePreservesVerifiedReportAndGap(t *testing.T) {
 	}
 }
 
+func TestMioResearchResponsePresentsIndividualFindingsAndUnresolvedIssues(t *testing.T) {
+	for _, status := range []string{"partial", "succeeded"} {
+		t.Run(status, func(t *testing.T) {
+			result := MioResearchTerminal{
+				RunID: "research-fixture", Status: status, SearchTermination: "no_clue",
+				Findings: []MioResearchFinding{{
+					Issue: "監督が説明した演出意図", Text: "公式インタビューで説明を確認した。",
+					Sources: []MioResearchSource{{URL: "https://publisher.example/interview", Revision: "version-2026-12-06", Locator: "最終場面・第3段落", Excerpt: "観客に判断を委ねた。"}},
+				}},
+				Unresolved: []string{"監督が別の場で同じ意図を説明したか"},
+			}
+			response := mioResearchTerminalResponse(result)
+			for _, want := range []string{"監督が説明した演出意図", "公式インタビューで説明を確認した。", "https://publisher.example/interview", "version-2026-12-06", "最終場面・第3段落", "観客に判断を委ねた。", "未解決の論点", "監督が別の場で同じ意図を説明したか", "status " + status, "Search termination no_clue"} {
+				if !strings.Contains(response, want) {
+					t.Fatalf("Research response lacks %q: %q", want, response)
+				}
+			}
+		})
+	}
+}
+
+func TestMioResearchResponseDoesNotUseReportForUnresolvedIssue(t *testing.T) {
+	response := mioResearchTerminalResponse(MioResearchTerminal{
+		RunID: "research-fixture", Status: "partial", Report: "照合されていない回答", Unresolved: []string{"出演者が最終場面に言及したか"},
+	})
+	if strings.Contains(response, "照合されていない回答") || !strings.Contains(response, "出演者が最終場面に言及したか") {
+		t.Fatalf("Research response failed to distinguish the unresolved question: %q", response)
+	}
+}
+
 type preparationCapabilityConversationEngine struct {
 	*mockConversationEngine
 	supported bool

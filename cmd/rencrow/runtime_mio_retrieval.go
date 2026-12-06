@@ -143,7 +143,28 @@ func (r *runtimeMioRetrieval) retrieveResearch(ctx context.Context, input domain
 	}
 	terminal := &domainagent.MioResearchTerminal{
 		RunID: result.RunID, Status: result.Status, Missing: append([]string(nil), result.Missing...),
-		Report: result.Report, SearchTermination: result.SearchTermination,
+		Report: result.Report, SearchTermination: result.SearchTermination, Unresolved: append([]string(nil), result.Unresolved...),
+	}
+	for _, claim := range result.Claims {
+		if strings.TrimSpace(claim.Issue) == "" {
+			continue
+		}
+		// Issue-scoped answers must use the Research owner's verified evidence.
+		terminal.Report = ""
+		if !claim.Verified || strings.TrimSpace(claim.Text) == "" {
+			continue
+		}
+		finding := domainagent.MioResearchFinding{Issue: claim.Issue, Text: claim.Text}
+		for _, evidence := range claim.Evidence {
+			if evidence.SourceURL != "" && evidence.Revision != "" && evidence.Locator != "" && evidence.Excerpt != "" {
+				finding.Sources = append(finding.Sources, domainagent.MioResearchSource{
+					URL: evidence.SourceURL, Revision: evidence.Revision, Locator: evidence.Locator, Excerpt: evidence.Excerpt,
+				})
+			}
+		}
+		if len(finding.Sources) > 0 {
+			terminal.Findings = append(terminal.Findings, finding)
+		}
 	}
 	for _, attempt := range result.SearchPath {
 		if attempt.SourceKind == "web" && attempt.ProviderID == modulewebgather.GoogleCustomSearchProvider && attempt.State == "completed" {

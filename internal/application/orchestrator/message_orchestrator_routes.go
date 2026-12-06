@@ -859,9 +859,7 @@ func cloneMioRetrievalResult(result domainagent.MioRetrievalResult) domainagent.
 		result.Provenance[index].Reference.EvidenceEventIDs = append([]string(nil), result.Provenance[index].Reference.EvidenceEventIDs...)
 	}
 	if result.Research != nil {
-		terminal := *result.Research
-		terminal.Missing = append([]string(nil), result.Research.Missing...)
-		terminal.Receipts = append([]string(nil), result.Research.Receipts...)
+		terminal := result.Research.Clone()
 		result.Research = &terminal
 	}
 	return result

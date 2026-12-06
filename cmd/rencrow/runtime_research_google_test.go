@@ -61,6 +61,34 @@ func (f googleResultLinksFixture) PublisherLinks(ctx context.Context, article, t
 	return f(ctx, article, title, prefix)
 }
 
+func TestGooglePublisherFollowUpPreservesIssuedQuery(t *testing.T) {
+	const id = modulewebgather.GoogleCustomSearchProvider
+	const objective = "架空著者『" + fixturePublisherBookTitle + "』の文庫版のISBNを、出版社のページで確認して。"
+	const query = objective + " 改訂版 佐藤文庫"
+	input := engine.DiscoveryRequest{
+		Request:  c.Request{Mode: "investigate", SourceKinds: []string{"web"}, Objective: objective, Query: query},
+		Provider: c.Capability{ProviderID: id},
+		FollowUp: true,
+	}
+	calls := 0
+	routes := &researchSources{sources: map[string]researchSourcePort{id: googlePublisherFixture{
+		googleFixtureDiscovery: func(_ context.Context, req engine.DiscoveryRequest) (engine.DiscoveryResult, error) {
+			calls++
+			if req.Request.Query != query {
+				t.Fatalf("issued query lost grounded terms: %q", req.Request.Query)
+			}
+			return engine.DiscoveryResult{}, nil
+		},
+	}}}
+	if !routes.discoveryEligible(input) {
+		t.Fatal("configured Google provider cannot search for a grounded clue")
+	}
+	_, err := routes.Discover(t.Context(), input)
+	if err != nil || calls != 1 {
+		t.Fatalf("follow-up discovery calls = %d, err = %v", calls, err)
+	}
+}
+
 func TestResearchOwnerGoogleResultLinksToVerifiedPublisherWithoutSeed(t *testing.T) {
 	ownerCfg, e, tasks := researchOwnerFixture(t)
 	const providerID = modulewebgather.GoogleCustomSearchProvider

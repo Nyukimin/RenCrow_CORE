@@ -66,10 +66,13 @@ func publicWebSearchQuery(request c.Request) string {
 }
 
 func (s *publicWebDiscovery) discover(ctx context.Context, request c.Request) (engine.DiscoveryResult, error) {
+	return s.discoverQuery(ctx, request, publicWebSearchQuery(request))
+}
+
+func (s *publicWebDiscovery) discoverQuery(ctx context.Context, request c.Request, query string) (engine.DiscoveryResult, error) {
 	if !publicWebResearchEligible(request) {
 		return engine.DiscoveryResult{Code: "blocked_by_policy"}, nil
 	}
-	query := publicWebSearchQuery(request)
 	if query == "" || utf8.RuneCountInString(query) > 256 {
 		return engine.DiscoveryResult{Code: "invalid_request"}, nil
 	}
@@ -137,8 +140,12 @@ func publicSearchVersionScore(raw, version string) int {
 
 func (s *publicWebDiscovery) acquire(ctx context.Context, input engine.AcquisitionRequest) (engine.AcquireResult, error) {
 	request, candidate := input.Request, input.Candidate
+	query := publicWebSearchQuery(request)
+	if input.FollowUp && candidate.LinkedFrom == "" {
+		query = request.Query
+	}
 	if !publicWebResearchEligible(request) || candidate.SourceKind != "web" || candidate.ProviderID != modulewebgather.PublicWebSearchProvider ||
-		modulewebgather.PublicExcerptURL(candidate.URL) != candidate.URL || candidate.QueryRef != modulewebgather.SHA256Text(publicWebSearchQuery(request)) ||
+		modulewebgather.PublicExcerptURL(candidate.URL) != candidate.URL || candidate.QueryRef != modulewebgather.SHA256Text(query) ||
 		(candidate.LinkedFrom != "" && !modulewebgather.SamePublicExcerptOrigin(candidate.LinkedFrom, candidate.URL)) {
 		return engine.AcquireResult{Code: "blocked_by_policy"}, nil
 	}
@@ -157,7 +164,7 @@ func (s *publicWebDiscovery) acquire(ctx context.Context, input engine.Acquisiti
 		return engine.AcquireResult{Code: "blocked_by_policy"}, nil
 	}
 	title := researchQuotedWorkTitle(request.Objective)
-	if title != "" && candidate.LinkedFrom == "" {
+	if title != "" && candidate.LinkedFrom == "" && !input.FollowUp {
 		want := strings.Join(primaryResearchWords(title), "")
 		actual := strings.Join(primaryResearchWords(fetched.Title), "")
 		if want == "" || !strings.Contains(actual, want) {
@@ -183,28 +190,9 @@ func (s *publicWebDiscovery) acquire(ctx context.Context, input engine.Acquisiti
 	}
 	result := engine.AcquireResult{Document: coreresearch.NewPublicEvidenceDocument(candidate, fetched, excerpt, start, end)}
 	if candidate.LinkedFrom == "" {
-		result.LinkedURL = publicResearchRelevantLink(fetched.FinalURL, fetched.BodyLinks, excerpt, selector)
+		result.LinkedURL = coreresearch.RelevantBodyLink(fetched.BodyLinks, excerpt, selector, func(link string) bool {
+			return modulewebgather.SamePublicExcerptOrigin(fetched.FinalURL, link)
+		})
 	}
 	return result, nil
-}
-
-func publicResearchRelevantLink(parent string, links []modulewebgather.BodyLink, excerpt, objective string) string {
-	questionWords := primaryResearchWords(objective)
-	passage := strings.ToLower(excerpt)
-	best, bestScore := "", 0
-	for _, link := range links {
-		if !modulewebgather.SamePublicExcerptOrigin(parent, link.URL) || !strings.Contains(passage, strings.ToLower(link.Label)) {
-			continue
-		}
-		score := 0
-		for _, word := range primaryResearchWords(link.Label) {
-			if utf8.RuneCountInString(word) >= 4 && (slices.Contains(questionWords, word) || strings.Contains(strings.ToLower(objective), word)) {
-				score++
-			}
-		}
-		if score > bestScore {
-			best, bestScore = link.URL, score
-		}
-	}
-	return best
 }

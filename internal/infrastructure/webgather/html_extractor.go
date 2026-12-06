@@ -42,7 +42,7 @@ func (e *BasicExtractor) Extract(ctx context.Context, artifact modulewebgather.F
 	}
 }
 
-func publicExcerptBodyLinks(doc *goquery.Document, source string) []modulewebgather.BodyLink {
+func extractedBodyLinks(doc *goquery.Document, source string, excerptOnly bool) []modulewebgather.BodyLink {
 	base, err := url.Parse(source)
 	if err != nil {
 		return nil
@@ -52,12 +52,18 @@ func publicExcerptBodyLinks(doc *goquery.Document, source string) []modulewebgat
 	doc.Find("body a[href]").EachWithBreak(func(_ int, selection *goquery.Selection) bool {
 		href, _ := selection.Attr("href")
 		target, err := base.Parse(strings.TrimSpace(href))
-		if err != nil || href == "" || target.Scheme != "https" {
+		if err != nil || href == "" {
 			return true
 		}
-		normalized := modulewebgather.PublicExcerptURL(target.String())
+		normalized, err := modulewebgather.NormalizeURL(target.String(), false)
+		if err != nil {
+			return true
+		}
+		if excerptOnly && (target.Scheme != "https" || !modulewebgather.SamePublicExcerptOrigin(source, normalized)) {
+			return true
+		}
 		label := normalizeSpace(selection.Text())
-		if normalized != source && modulewebgather.SamePublicExcerptOrigin(source, normalized) && label != "" && len(label) <= 256 {
+		if normalized != source && label != "" && len(label) <= 256 {
 			links = append(links, modulewebgather.BodyLink{URL: normalized, Label: label})
 		}
 		return len(links) < linkLimit
@@ -127,8 +133,10 @@ func extractHTML(artifact modulewebgather.FetchArtifact, requestedExtractor stri
 		extractor = "html_basic"
 	}
 	var links []modulewebgather.BodyLink
+	if requestedExtractor == modulewebgather.PublicExcerptExtractor || requestedExtractor == modulewebgather.DefaultExtractor {
+		links = extractedBodyLinks(doc, artifact.FinalURL, requestedExtractor == modulewebgather.PublicExcerptExtractor)
+	}
 	if requestedExtractor == modulewebgather.PublicExcerptExtractor {
-		links = publicExcerptBodyLinks(doc, artifact.FinalURL)
 		extractor = requestedExtractor
 	}
 	return modulewebgather.ExtractedDocument{

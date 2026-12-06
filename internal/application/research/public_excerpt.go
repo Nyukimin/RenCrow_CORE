@@ -52,6 +52,29 @@ func validPublicEvidenceDocument(doc c.Document) bool {
 	return startErr == nil && endErr == nil && end >= start && end-start == runes
 }
 
+// RelevantBodyLink chooses a permitted link whose anchor survived body extraction.
+func RelevantBodyLink(links []modulewebgather.BodyLink, text, objective string, permitted func(string) bool) string {
+	terms := analysisObjectiveTrigrams(objective)
+	body := strings.ToLower(text)
+	best, bestScore := "", 0
+	for _, link := range links {
+		label := strings.ToLower(link.Label)
+		if label == "" || !strings.Contains(body, label) || !permitted(link.URL) {
+			continue
+		}
+		score := 0
+		for term := range terms {
+			if strings.Contains(label, term) {
+				score++
+			}
+		}
+		if score > bestScore {
+			best, bestScore = link.URL, score
+		}
+	}
+	return best
+}
+
 // PublicEvidenceExcerpt returns only a contiguous, question-relevant span and
 // its coordinates in the normalized body, which is held only during fetch.
 func PublicEvidenceExcerpt(text, objective string) (string, int, int) {
