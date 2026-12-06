@@ -23,12 +23,13 @@ type runtimeLivingMeetingResponse struct {
 }
 
 type runtimeLivingMeetingOccurrenceDTO struct {
-	Topic         string    `json:"topic,omitempty"`
-	Proposer      string    `json:"proposer,omitempty"`
-	OccurrenceID  string    `json:"occurrence_id"`
-	Status        string    `json:"status"`
-	FacilitatorID string    `json:"facilitator_id"`
-	ScheduledAt   time.Time `json:"scheduled_at"`
+	Topic          string    `json:"topic,omitempty"`
+	Proposer       string    `json:"proposer,omitempty"`
+	OccurrenceID   string    `json:"occurrence_id"`
+	Status         string    `json:"status"`
+	FacilitatorID  string    `json:"facilitator_id"`
+	ParticipantIDs []string  `json:"participant_ids"`
+	ScheduledAt    time.Time `json:"scheduled_at"`
 }
 
 type runtimeLivingMeetingParticipantDTO struct {
@@ -134,7 +135,8 @@ func runtimeLivingMeetingProject(ctx context.Context, executor *runtimeTaskMeeti
 		if err != nil {
 			return runtimeLivingMeetingResponse{}, err
 		}
-		response.LatestOccurrence = &runtimeLivingMeetingOccurrenceDTO{OccurrenceID: latest.Key.String(), Status: meeting.Status, FacilitatorID: declaration.CoordinatorActorID, ScheduledAt: meeting.ScheduledAt}
+		response.LatestOccurrence = &runtimeLivingMeetingOccurrenceDTO{OccurrenceID: latest.Key.String(), Status: meeting.Status, FacilitatorID: declaration.CoordinatorActorID,
+			ParticipantIDs: append([]string(nil), meeting.Participants...), ScheduledAt: meeting.ScheduledAt}
 		if meeting.Topic != "" {
 			response.LatestOccurrence.Topic = meeting.Topic
 			response.LatestOccurrence.Proposer = taskmeeting.TopicProposer

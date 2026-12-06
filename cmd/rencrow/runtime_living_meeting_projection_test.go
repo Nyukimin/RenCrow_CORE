@@ -94,6 +94,18 @@ func TestRuntimeLivingMeetingProjectReadsLatestOccurrenceAndScopedAttendance(t *
 	if projected.LatestOccurrence == nil || projected.LatestOccurrence.OccurrenceID != key.String() || projected.LatestOccurrence.Status != taskmeeting.StatusGathering || projected.LatestOccurrence.FacilitatorID != declaration.CoordinatorActorID {
 		t.Fatalf("latest occurrence projection=%+v", projected.LatestOccurrence)
 	}
+	if len(projected.LatestOccurrence.ParticipantIDs) != len(meeting.Participants) {
+		t.Fatalf("latest occurrence participants=%v want=%v", projected.LatestOccurrence.ParticipantIDs, meeting.Participants)
+	}
+	if projected.LatestOccurrence.ParticipantIDs[0] != "mio" || projected.LatestOccurrence.ParticipantIDs[1] != "shiro" ||
+		projected.LatestOccurrence.ParticipantIDs[2] != "kuro" || projected.LatestOccurrence.ParticipantIDs[3] != "midori" {
+		t.Fatalf("latest occurrence missing book-club agents: %v", projected.LatestOccurrence.ParticipantIDs)
+	}
+	for index, participantID := range meeting.Participants {
+		if projected.LatestOccurrence.ParticipantIDs[index] != participantID {
+			t.Fatalf("latest occurrence participant[%d]=%q want=%q", index, projected.LatestOccurrence.ParticipantIDs[index], participantID)
+		}
+	}
 	if len(projected.Participants) != 8 || len(projected.Participants[0].Slots) != 3 {
 		t.Fatalf("participants/slots=%d/%d", len(projected.Participants), len(projected.Participants[0].Slots))
 	}
