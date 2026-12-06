@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,9 +17,9 @@ type livingSeatActivity struct{ room, slot, pose string }
 
 func livingSeatRoom(slot string) string {
 	switch slot {
-	case "dining", "dining-guest":
+	case "dining", "dining-guest", "dining-aisle-north", "dining-aisle-south", "dining-window-north", "dining-window-south":
 		return "dining"
-	case "sofa", "sofa-guest":
+	case "sofa", "sofa-guest", "sofa-left", "sofa-chaise", "sofa-stool":
 		return "living"
 	}
 	if actor, ok := strings.CutPrefix(slot, "desk-"); ok && isAgentHeartbeatActor(actor) {
@@ -49,6 +51,11 @@ func buildCanonicalLivingSeatTargets(
 			continue
 		}
 		switch snapshot.Task.Activity.Kind {
+		case domaintask.ActivityKindRest:
+			hash := fnv.New32a()
+			_, _ = hash.Write([]byte(snapshot.Task.TaskID))
+			slot := livingRestSlots[hash.Sum32()%uint32(len(livingRestSlots))]
+			desired[actorID] = livingSeatActivity{room: livingSeatRoom(slot), slot: slot, pose: "relax"}
 		case domaintask.ActivityKindWork, domaintask.ActivityKindGame:
 			desired[actorID] = livingSeatActivity{"living", "desk-" + actorID, "type"}
 		case domaintask.ActivityKindRoutine:
@@ -70,6 +77,66 @@ func buildCanonicalLivingSeatTargets(
 		}
 	}
 	return desired
+}
+
+// Rest uses the same physical cushions and dining chairs as conversation.
+var livingRestSlots = []string{
+	"sofa-left", "sofa", "sofa-guest", "sofa-chaise", "sofa-stool",
+	"dining", "dining-guest", "dining-aisle-north", "dining-aisle-south", "dining-window-north", "dining-window-south",
+}
+
+func physicalRestSlot(slot string) string {
+	switch slot {
+	case "meeting-sofa-left":
+		return "sofa-left"
+	case "meeting-sofa-center":
+		return "sofa"
+	case "meeting-sofa-right":
+		return "sofa-guest"
+	case "meeting-chaise":
+		return "sofa-chaise"
+	case "meeting-stool":
+		return "sofa-stool"
+	}
+	return slot
+}
+
+func assignRestSeats(desired map[string]livingSeatActivity, actors []worldread.Actor, bindings map[string]string) {
+	occupied := make(map[string]string)
+	current := make(map[string]string)
+	for _, actor := range actors {
+		id := bindings[actor.ActorID]
+		for _, slot := range []string{actor.SlotID, actor.TargetSlotID} {
+			if slot != "" {
+				occupied[physicalRestSlot(slot)] = id
+				current[id] = slot
+			}
+		}
+	}
+	for id, target := range desired {
+		if target.pose != "relax" && target.slot != "" {
+			occupied[target.slot] = id
+		}
+	}
+	for _, id := range agentHeartbeatActorIDs {
+		if desired[id].pose != "relax" {
+			continue
+		}
+		start := max(0, slices.Index(livingRestSlots, desired[id].slot))
+		delete(desired, id)
+		if i := slices.Index(livingRestSlots, current[id]); i >= 0 {
+			start = i
+		}
+		for offset := range livingRestSlots {
+			slot := livingRestSlots[(start+offset)%len(livingRestSlots)]
+			if owner, used := occupied[slot]; used && owner != id {
+				continue
+			}
+			desired[id] = livingSeatActivity{room: livingSeatRoom(slot), slot: slot, pose: "relax"}
+			occupied[slot] = id
+			break
+		}
+	}
 }
 
 func currentChatPartner(snapshot domaintask.CurrentActivitySnapshot) string {
@@ -228,6 +295,7 @@ func (r *agentRoutineRuntime) reconcileLivingSeats(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	assignRestSeats(desired, read.snapshot.Actors, r.worldActorIDs)
 	for _, actor := range read.snapshot.Actors {
 		coreID, ok := r.worldActorIDs[actor.ActorID]
 		if !ok || !actor.Present || !actor.HasPosition {

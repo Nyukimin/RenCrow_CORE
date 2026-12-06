@@ -640,3 +640,25 @@ func startLivingSeatTestScheduler(t *testing.T) *agentheartbeat.Scheduler {
 		}
 	}
 }
+
+func TestRestSeatsReservePhysicalChairsAndKeepConfirmedOccupants(t *testing.T) {
+	desired := make(map[string]livingSeatActivity)
+	for _, id := range agentHeartbeatActorIDs {
+		desired[id] = livingSeatActivity{pose: "relax"}
+	}
+	actors := []worldread.Actor{{ActorID: "world-shiro", SlotID: "sofa-stool"}, {ActorID: "visitor", SlotID: "meeting-sofa-center"}, {ActorID: "another", TargetSlotID: "dining-window-north"}}
+	assignRestSeats(desired, actors, map[string]string{"world-shiro": "shiro"})
+	used := map[string]bool{"sofa": true, "dining-window-north": true}
+	for id, target := range desired {
+		if used[target.slot] || target.room == "" || target.room != livingSeatRoom(target.slot) || target.pose != "relax" {
+			t.Fatalf("invalid or conflicting rest place for %s: %+v", id, target)
+		}
+		used[target.slot] = true
+	}
+	if desired["shiro"].slot != "sofa-stool" {
+		t.Fatal("already seated resident lost their current rest point")
+	}
+	if len(livingRestSlots) != 11 {
+		t.Fatalf("got %d rest points", len(livingRestSlots))
+	}
+}
