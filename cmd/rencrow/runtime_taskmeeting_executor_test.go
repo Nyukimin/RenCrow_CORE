@@ -308,8 +308,13 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode bool) {
 	// The WORLD connection remains pinned to the registered owner declaration
 	// (eight actors); the occurrence-specific gather request selects only the
 	// four book participants from that authenticated read scope.
-	executor.worldSnapshotReader = runtimeTaskMeetingFakeWorld{declaration: resolved.Declaration}
-	setRuntimeTaskMeetingFakeGather(executor, resolved.Declaration)
+	bookOccurrence, err := domainmeeting.NewOccurrence(resolved.Config, resolved.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeWorld := runtimeTaskMeetingFakeWorld{declaration: resolved.Declaration, seats: bookOccurrence.WorldSeatAssignments}
+	executor.worldSnapshotReader = fakeWorld
+	setRuntimeTaskMeetingFakeGather(executor, fakeWorld)
 	executor.minutesPublisher = runtimeTaskMeetingBoardPublisher{client: boardClient}
 	statuses, err := executor.taskMeetingShareableStatuses(ctx, statusActor)
 	if err != nil || len(statuses) != 1 || statuses[0].ActorID != statusActor || statuses[0].TaskRef != publicTask.TaskID || statuses[0].Status != domaintask.StatusRunning {
@@ -517,8 +522,8 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode bool) {
 	if !ok || executor == nil {
 		t.Fatalf("executor did not recover native owners after restart: %T", executorValue)
 	}
-	executor.worldSnapshotReader = runtimeTaskMeetingFakeWorld{declaration: resolved.Declaration}
-	setRuntimeTaskMeetingFakeGather(executor, resolved.Declaration)
+	executor.worldSnapshotReader = runtimeTaskMeetingFakeWorld{declaration: resolved.Declaration, seats: bookOccurrence.WorldSeatAssignments}
+	setRuntimeTaskMeetingFakeGather(executor, runtimeTaskMeetingFakeWorld{declaration: resolved.Declaration, seats: bookOccurrence.WorldSeatAssignments})
 	executor.minutesPublisher = runtimeTaskMeetingBoardPublisher{client: boardClient}
 	bookBoardSendsBeforeReplay := 0
 	if bookMode {
@@ -622,8 +627,13 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode bool) {
 		t.Fatalf("missed occurrence unexpectedly repeated LLM work: calls=%d", provider.calls)
 	}
 	t.Setenv("WORLD_READ_TOKEN", "fixture-world-read-credential")
-	executor.worldSnapshotReader = runtimeTaskMeetingFakeWorld{declaration: missedResolved.Declaration}
-	setRuntimeTaskMeetingFakeGather(executor, missedResolved.Declaration)
+	missedMeetingSeats, err := domainmeeting.NewOccurrence(missedResolved.Config, missedResolved.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missedWorld := runtimeTaskMeetingFakeWorld{declaration: missedResolved.Declaration, seats: missedMeetingSeats.WorldSeatAssignments}
+	executor.worldSnapshotReader = missedWorld
+	setRuntimeTaskMeetingFakeGather(executor, missedWorld)
 
 	unknownDueAt := due.ScheduledAt.AddDate(0, 0, 2)
 	unknownSchedule := schedule
@@ -905,6 +915,7 @@ func (p *runtimeTaskMeetingFakeProvider) Generate(ctx context.Context, request l
 
 type runtimeTaskMeetingFakeWorld struct {
 	declaration domainmeeting.TaskMeetingDeclaration
+	seats       []domainmeeting.WorldSeatAssignment
 }
 
 type runtimeTaskMeetingFakeGatherClient struct{ world runtimeTaskMeetingFakeWorld }
@@ -925,9 +936,9 @@ func (runtimeTaskMeetingFakeGatherClient) Command(context.Context, string, strin
 	return worldread.CommandResult{}, errors.New("unexpected WORLD life command in all actors already gathered fixture")
 }
 
-func setRuntimeTaskMeetingFakeGather(executor *runtimeTaskMeetingOccurrenceExecutor, declaration domainmeeting.TaskMeetingDeclaration) {
+func setRuntimeTaskMeetingFakeGather(executor *runtimeTaskMeetingOccurrenceExecutor, world runtimeTaskMeetingFakeWorld) {
 	executor.worldGatherClientFactory = func() (worldmeeting.TaskMeetingWorldGatherClient, error) {
-		return runtimeTaskMeetingFakeGatherClient{world: runtimeTaskMeetingFakeWorld{declaration: declaration}}, nil
+		return runtimeTaskMeetingFakeGatherClient{world: world}, nil
 	}
 }
 
@@ -943,7 +954,14 @@ func (w runtimeTaskMeetingFakeWorld) ReadScope() worldread.ReadScope {
 func (w runtimeTaskMeetingFakeWorld) Snapshot(context.Context) (worldread.Snapshot, error) {
 	actors := make([]worldread.Actor, 0, len(w.declaration.WorldActorBindings))
 	for _, binding := range w.declaration.WorldActorBindings {
-		actors = append(actors, worldread.Actor{ActorID: binding.WorldActorID, Present: true, RoomID: w.declaration.Rooms.Living, SlotID: "meeting-" + binding.CoreActorID})
+		slot := "meeting-" + binding.CoreActorID
+		for _, assignment := range w.seats {
+			if assignment.ActorID == binding.CoreActorID {
+				slot = assignment.SlotID
+				break
+			}
+		}
+		actors = append(actors, worldread.Actor{ActorID: binding.WorldActorID, Present: true, RoomID: w.declaration.Rooms.Living, SlotID: slot})
 	}
 	state := sha256.Sum256([]byte("stable local test snapshot"))
 	return worldread.Snapshot{SchemaVersion: 1, WorldID: w.declaration.WorldID, TimelineID: w.declaration.TimelineID, TimelineEpoch: w.declaration.TimelineEpoch, StateSeq: 1, StateHash: hex.EncodeToString(state[:]), Actors: actors}, nil

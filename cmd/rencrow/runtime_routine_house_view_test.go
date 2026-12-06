@@ -174,6 +174,36 @@ func TestRoutineHouseViewRetainsMirrorPoseCompletionsWhenKuroIsIdle(t *testing.T
 	}
 }
 
+func TestRoutineHouseViewProjectsMeetingSeatID(t *testing.T) {
+	_, deps, server := newRoutineHouseViewTestRuntime(t, true)
+	defer server.Close()
+	snapshot, err := deps.agentRoutine.world.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := range snapshot.Actors {
+		if snapshot.Actors[index].ActorID == "home-mio" {
+			snapshot.Actors[index].RoomID = "living"
+			snapshot.Actors[index].SlotID = "meeting-sofa-center"
+		}
+	}
+	projected, err := runtimeRoutineHouseViewProject(context.Background(), deps.agentRoutine, routineSnapshotRead{
+		snapshot: snapshot, readAt: time.Date(2026, time.November, 14, 2, 4, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatalf("project meeting seat: %v", err)
+	}
+	for _, actor := range projected.Actors {
+		if actor.ID == "mio" {
+			if actor.SeatID != "meeting-sofa-center" {
+				t.Fatalf("meeting seat id = %q, want exact WORLD slot id", actor.SeatID)
+			}
+			return
+		}
+	}
+	t.Fatal("projected HOUSE view omitted Mio")
+}
+
 func TestRoutineHouseViewProjectsFashionShowAndReadingActivityState(t *testing.T) {
 	_, deps, server := newRoutineHouseViewTestRuntime(t, true)
 	defer server.Close()

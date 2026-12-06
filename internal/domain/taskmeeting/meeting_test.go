@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -284,6 +285,44 @@ func TestNewOccurrenceUsesStableSlotKeyAndConfiguredRoster(t *testing.T) {
 	if meeting.Key.String() != second.Key.String() {
 		t.Fatalf("schedule revision changed stable key: %q != %q", meeting.Key, second.Key)
 	}
+	if !reflect.DeepEqual(meeting.WorldSeatAssignments, second.WorldSeatAssignments) {
+		t.Fatalf("same occurrence did not reuse the same seat assignment: first=%+v second=%+v", meeting.WorldSeatAssignments, second.WorldSeatAssignments)
+	}
+	seenSlots := map[string]bool{}
+	for _, assignment := range meeting.WorldSeatAssignments {
+		if seenSlots[assignment.SlotID] {
+			t.Fatalf("duplicate meeting seat %q", assignment.SlotID)
+		}
+		seenSlots[assignment.SlotID] = true
+		if assignment.ActorID == "aka" || assignment.ActorID == "ao" || assignment.ActorID == "kin" || assignment.ActorID == "gin" {
+			if !strings.HasPrefix(assignment.SlotID, "meeting-front-") {
+				t.Fatalf("coder %q was not assigned a front stand: %+v", assignment.ActorID, assignment)
+			}
+		} else if !containsString(worldMeetingRestSlots, assignment.SlotID) {
+			t.Fatalf("resident %q was not assigned a sofa-side rest seat: %+v", assignment.ActorID, assignment)
+		}
+	}
+	if len(seenSlots) != 8 {
+		t.Fatalf("assigned %d unique seats for 8 participants", len(seenSlots))
+	}
+	otherKey := testKey(config)
+	otherKey.LocalDate = "2026-11-18"
+	other, err := NewOccurrence(config, otherKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reflect.DeepEqual(meeting.WorldSeatAssignments, other.WorldSeatAssignments) {
+		t.Fatalf("different occurrences reused the same seat allocation: %+v", meeting.WorldSeatAssignments)
+	}
+}
+
+func containsString(values []string, value string) bool {
+	for _, candidate := range values {
+		if candidate == value {
+			return true
+		}
+	}
+	return false
 }
 
 func TestNewOccurrencePinsBookClubRosterAndFacilitatorFirstOrder(t *testing.T) {
@@ -310,6 +349,16 @@ func TestNewOccurrencePinsBookClubRosterAndFacilitatorFirstOrder(t *testing.T) {
 	}
 	if len(meeting.Participants) != 4 || meeting.Participants[0] != "shiro" || meeting.Participants[1] != "mio" || meeting.Participants[2] != "kuro" || meeting.Participants[3] != "midori" {
 		t.Fatalf("book club occurrence did not freeze facilitator-first order: %#v", meeting.Participants)
+	}
+	if len(meeting.WorldSeatAssignments) != 4 {
+		t.Fatalf("book club seat assignments = %+v, want one per configured participant", meeting.WorldSeatAssignments)
+	}
+	bookSeats := map[string]bool{}
+	for _, assignment := range meeting.WorldSeatAssignments {
+		if !containsString(worldMeetingRestSlots, assignment.SlotID) || bookSeats[assignment.SlotID] {
+			t.Fatalf("book club has an invalid or duplicate measured rest seat: %+v", assignment)
+		}
+		bookSeats[assignment.SlotID] = true
 	}
 	if meeting.CoordinatorActorID != "shiro" || meeting.BookDiscussion == nil || meeting.BookDiscussion.FacilitatorID != "shiro" {
 		t.Fatalf("book club occurrence lost facilitator metadata: %+v", meeting)

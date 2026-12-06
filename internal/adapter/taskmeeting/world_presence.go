@@ -204,10 +204,24 @@ func (owner *WorldPresenceOwner) GatherAndRead(
 		OwnerUserID: invocation.ConfiguredOwnerUserID, RegistrationEvidenceID: invocation.RegistrationEvidenceID,
 		CoordinatorActorID: invocation.CoordinatorActorID, Session: session.SessionID, Thread: threadID,
 		Generation: meeting.Generation, Epoch: meeting.Epoch,
-		Audience:      append([]string(nil), invocation.Audience...),
-		ActorBindings: append([]domainmeeting.WorldActorBinding(nil), meeting.WorldActorBindings...),
-		Rooms:         declaration.Rooms, RequestID: requestID,
+		Audience:        append([]string(nil), invocation.Audience...),
+		ActorBindings:   append([]domainmeeting.WorldActorBinding(nil), meeting.WorldActorBindings...),
+		SeatAssignments: append([]domainmeeting.WorldSeatAssignment(nil), meeting.WorldSeatAssignments...),
+		Rooms:           declaration.Rooms, RequestID: requestID,
 		ValidUntil: meeting.DeadlineAt.UTC(),
+	}
+	if len(request.SeatAssignments) == 0 {
+		legacy, legacyFound, legacyErr := owner.EventStore.FindTaskMeetingWorldObservation(ctx, request, owner.TaskReader, owner.AuthorizeRead)
+		if legacyErr != nil {
+			return domainmeeting.WorldScopeEvidence{}, nil, legacyErr
+		}
+		if legacyFound {
+			return legacy.Scope, legacy.Presence, nil
+		}
+		request.SeatAssignments = domainmeeting.WorldSeatAssignmentsForOccurrence(meeting.Key, meeting.Participants)
+		if len(request.SeatAssignments) != len(meeting.Participants) {
+			return domainmeeting.WorldScopeEvidence{}, nil, fmt.Errorf("%w: legacy TaskMeeting roster cannot be assigned measured WORLD seats", appmeeting.ErrUnavailable)
+		}
 	}
 	prior, found, err := owner.EventStore.FindTaskMeetingWorldObservation(ctx, request, owner.TaskReader, owner.AuthorizeRead)
 	if err != nil {
@@ -222,7 +236,7 @@ func (owner *WorldPresenceOwner) GatherAndRead(
 	var gatheredSnapshot *worldread.Snapshot
 	if owner.GatherRequired && meeting.Status == domainmeeting.StatusGathering {
 		gatheredSnapshot = &worldread.Snapshot{}
-		if err := ensureTaskMeetingGather(ctx, owner, request, declaration, gatheredSnapshot); err != nil {
+		if err := ensureTaskMeetingGather(ctx, owner, request, declaration, gatheredSnapshot, len(meeting.WorldSeatAssignments) == 0); err != nil {
 			return domainmeeting.WorldScopeEvidence{}, nil, err
 		}
 	}

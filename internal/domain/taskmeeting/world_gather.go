@@ -116,7 +116,10 @@ func (intent WorldGatherCommandIntent) Validate() error {
 	switch intent.Phase {
 	case WorldGatherPhaseStart:
 		legacyStart := payload.SlotID == ""
-		if intent.ActivityID != "" || intent.RouteID != "" || intent.SceneSHA256 != "" || !intent.DueAt.IsZero() || intent.StartStableKey != "" || payload.RoomID != intent.TargetRoomID || (!legacyStart && (intent.TargetRoomID != intent.Scope.Rooms.Living || payload.SlotID != "meeting-"+intent.ActorID)) || payload.ActivityID != "" || payload.PoseID != "" {
+		if intent.ActivityID != "" || intent.RouteID != "" || intent.SceneSHA256 != "" || !intent.DueAt.IsZero() || intent.StartStableKey != "" || payload.RoomID != intent.TargetRoomID ||
+			(!legacyStart && (intent.TargetRoomID != intent.Scope.Rooms.Living || !validMeetingGatherSlot(intent))) ||
+			(legacyStart && len(intent.Scope.SeatAssignments) > 0 && (intent.TargetRoomID != intent.Scope.Rooms.Living || !hasMeetingRestAssignment(intent.Scope.SeatAssignments, intent.ActorID))) ||
+			payload.ActivityID != "" || payload.PoseID != "" {
 			return errors.New("TaskMeeting World gather start intent must not claim started lifecycle evidence")
 		}
 	case WorldGatherPhaseFinish:
@@ -134,6 +137,44 @@ func (intent WorldGatherCommandIntent) Validate() error {
 	return nil
 }
 
+func hasMeetingRestAssignment(assignments []WorldSeatAssignment, actorID string) bool {
+	for _, assignment := range assignments {
+		if assignment.ActorID != actorID {
+			continue
+		}
+		switch assignment.SlotID {
+		case "meeting-sofa-left", "meeting-sofa-center", "meeting-sofa-right", "meeting-chaise", "meeting-stool":
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func validMeetingGatherSlot(intent WorldGatherCommandIntent) bool {
+	var payload WorldGatherCommandPayload
+	if json.Unmarshal(intent.Payload, &payload) != nil {
+		return false
+	}
+	if len(intent.Scope.SeatAssignments) == 0 {
+		return payload.SlotID == "meeting-"+intent.ActorID || isMeetingSeatID(payload.SlotID)
+	}
+	if err := validateWorldSeatAssignments(domaintask.TaskMeetingRosterForAudience(intent.Scope.Audience), intent.Scope.Audience, intent.Scope.SeatAssignments); err != nil {
+		return false
+	}
+	for _, assignment := range intent.Scope.SeatAssignments {
+		if assignment.ActorID == intent.ActorID {
+			return payload.SlotID == assignment.SlotID
+		}
+	}
+	return false
+}
+
+func isMeetingSeatID(slotID string) bool {
+	return IsWorldMeetingSeatID(slotID)
+}
+
 // WorldGatherCommandStableKey returns the only accepted idempotency key for
 // an immutable movement command. Mutable observation refresh and guard epochs
 // are excluded so recovery reuses the original WORLD key.
@@ -143,36 +184,37 @@ func WorldGatherCommandStableKey(intent WorldGatherCommandIntent) (string, error
 		return "", err
 	}
 	identity := struct {
-		Attempt      uint32                  `json:"attempt,omitempty"`
-		Occurrence   string                  `json:"occurrence"`
-		TaskID       string                  `json:"task_id"`
-		RunID        string                  `json:"run_id"`
-		ConfigRev    uint64                  `json:"config_revision"`
-		ConfigSHA    string                  `json:"config_sha256"`
-		Owner        string                  `json:"owner_user_id"`
-		Registration string                  `json:"registration_evidence_id"`
-		Coordinator  string                  `json:"coordinator_actor_id"`
-		Session      string                  `json:"session_id"`
-		Thread       string                  `json:"thread_id"`
-		Audience     []string                `json:"audience"`
-		Bindings     []WorldActorBinding     `json:"actor_bindings"`
-		Rooms        RoomRefs                `json:"rooms"`
-		ActorID      string                  `json:"actor_id"`
-		WorldActorID string                  `json:"world_actor_id"`
-		TargetRoom   string                  `json:"target_room_id"`
-		Phase        WorldGatherCommandPhase `json:"phase"`
-		ActivityID   string                  `json:"activity_id,omitempty"`
-		RouteID      string                  `json:"route_id,omitempty"`
-		SceneSHA     string                  `json:"scene_sha256,omitempty"`
-		DueAt        time.Time               `json:"due_at,omitempty"`
-		StartKey     string                  `json:"start_stable_key,omitempty"`
-		Payload      json.RawMessage         `json:"payload"`
+		Attempt         uint32                  `json:"attempt,omitempty"`
+		Occurrence      string                  `json:"occurrence"`
+		TaskID          string                  `json:"task_id"`
+		RunID           string                  `json:"run_id"`
+		ConfigRev       uint64                  `json:"config_revision"`
+		ConfigSHA       string                  `json:"config_sha256"`
+		Owner           string                  `json:"owner_user_id"`
+		Registration    string                  `json:"registration_evidence_id"`
+		Coordinator     string                  `json:"coordinator_actor_id"`
+		Session         string                  `json:"session_id"`
+		Thread          string                  `json:"thread_id"`
+		Audience        []string                `json:"audience"`
+		Bindings        []WorldActorBinding     `json:"actor_bindings"`
+		SeatAssignments []WorldSeatAssignment   `json:"seat_assignments,omitempty"`
+		Rooms           RoomRefs                `json:"rooms"`
+		ActorID         string                  `json:"actor_id"`
+		WorldActorID    string                  `json:"world_actor_id"`
+		TargetRoom      string                  `json:"target_room_id"`
+		Phase           WorldGatherCommandPhase `json:"phase"`
+		ActivityID      string                  `json:"activity_id,omitempty"`
+		RouteID         string                  `json:"route_id,omitempty"`
+		SceneSHA        string                  `json:"scene_sha256,omitempty"`
+		DueAt           time.Time               `json:"due_at,omitempty"`
+		StartKey        string                  `json:"start_stable_key,omitempty"`
+		Payload         json.RawMessage         `json:"payload"`
 	}{
 		Attempt: intent.Attempt, Occurrence: intent.Scope.Key.String(), TaskID: string(intent.Scope.TaskID), RunID: string(intent.Scope.RunID),
 		ConfigRev: intent.Scope.ConfigRevision, ConfigSHA: intent.Scope.ConfigSHA256, Owner: intent.Scope.OwnerUserID,
 		Registration: string(intent.Scope.RegistrationEvidenceID), Coordinator: intent.Scope.CoordinatorActorID,
 		Session: string(intent.Scope.Session), Thread: string(intent.Scope.Thread), Audience: intent.Scope.Audience,
-		Bindings: intent.Scope.ActorBindings, Rooms: intent.Scope.Rooms, ActorID: intent.ActorID, WorldActorID: intent.WorldActorID,
+		Bindings: intent.Scope.ActorBindings, SeatAssignments: intent.Scope.SeatAssignments, Rooms: intent.Scope.Rooms, ActorID: intent.ActorID, WorldActorID: intent.WorldActorID,
 		TargetRoom: intent.TargetRoomID, Phase: intent.Phase, ActivityID: intent.ActivityID, RouteID: intent.RouteID,
 		SceneSHA: intent.SceneSHA256, DueAt: intent.DueAt.UTC(), StartKey: intent.StartStableKey, Payload: canonicalPayload,
 	}
@@ -223,6 +265,9 @@ func validateWorldGatherScope(scope WorldObservationRequest) error {
 	if err != nil || len(scope.ActorBindings) != len(scope.Audience) ||
 		!domaintask.TaskMeetingRosterAllows(domaintask.TaskMeetingRosterForAudience(scope.Audience), scope.Audience) {
 		return errors.New("TaskMeeting World gather scope audience is invalid")
+	}
+	if err := validateWorldSeatAssignments(domaintask.TaskMeetingRosterForAudience(scope.Audience), scope.Audience, scope.SeatAssignments); err != nil {
+		return err
 	}
 	seenWorld := make(map[string]struct{}, len(scope.ActorBindings))
 	for i, binding := range scope.ActorBindings {

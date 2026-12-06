@@ -34,14 +34,18 @@ func TestExpiredGatherSettlesOnlyAfterMatchingRejectedReceipt(t *testing.T) {
 }
 
 func TestBookClubWorldGatherUsesOnlyItsFourParticipants(t *testing.T) {
-	exerciseGatherRecoveryRoster(t, false, true)
+	exerciseGatherRecoveryRoster(t, false, true, false)
+}
+
+func TestWorldGatherRecoversSwappedMeetingSeats(t *testing.T) {
+	exerciseGatherRecoveryRoster(t, false, false, true)
 }
 
 func exerciseGatherRecovery(t *testing.T, rejectedStart bool) {
-	exerciseGatherRecoveryRoster(t, rejectedStart, false)
+	exerciseGatherRecoveryRoster(t, rejectedStart, false, false)
 }
 
-func exerciseGatherRecoveryRoster(t *testing.T, rejectedStart, bookClub bool) {
+func exerciseGatherRecoveryRoster(t *testing.T, rejectedStart, bookClub, swappedSeats bool) {
 	t.Helper()
 	ctx := context.Background()
 	var snapshotCalls atomic.Int32
@@ -167,8 +171,23 @@ func exerciseGatherRecoveryRoster(t *testing.T, rejectedStart, bookClub bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fakeGather := newTaskMeetingGatherWorldFixture(declaration, declaredBindings, func() time.Time { return now })
+	fakeGather := newTaskMeetingGatherWorldFixture(declaration, declaredBindings, meeting.WorldSeatAssignments, func() time.Time { return now })
 	fakeGather.loseStartActor = bindings[1].WorldActorID
+	if swappedSeats {
+		firstSlot, secondSlot := "", ""
+		for _, assignment := range meeting.WorldSeatAssignments {
+			if assignment.ActorID == bindings[0].CoreActorID {
+				firstSlot = assignment.SlotID
+			}
+			if assignment.ActorID == bindings[1].CoreActorID {
+				secondSlot = assignment.SlotID
+			}
+		}
+		firstActor, secondActor := fakeGather.actors[bindings[0].WorldActorID], fakeGather.actors[bindings[1].WorldActorID]
+		firstActor.SlotID, secondActor.SlotID = secondSlot, firstSlot
+		firstActor.RoomID, secondActor.RoomID = declaration.Rooms.Living, declaration.Rooms.Living
+		fakeGather.actors[bindings[0].WorldActorID], fakeGather.actors[bindings[1].WorldActorID] = firstActor, secondActor
+	}
 	owner := WorldPresenceOwner{SnapshotReader: client, GatherRequired: true,
 		GatherClientFactory: func() (TaskMeetingWorldGatherClient, error) { return fakeGather, nil },
 		EventStore:          eventStore, TaskReader: taskStore, AuthorizeRead: stateAuth, CredentialEnv: declaration.WorldCredentialEnv,
@@ -183,7 +202,8 @@ func exerciseGatherRecoveryRoster(t *testing.T, rejectedStart, bookClub bool) {
 		ConfigRevision: registration.Revision, ConfigSHA256: configSHA, OwnerUserID: registration.OwnerUserID,
 		RegistrationEvidenceID: registration.RegistrationEvidenceID, CoordinatorActorID: coordinatorActorID,
 		Session: session.SessionID, Thread: session.ThreadID, Generation: meeting.Generation, Epoch: meeting.Epoch,
-		Audience: append([]string(nil), audience...), ActorBindings: append([]domainmeeting.WorldActorBinding(nil), bindings...), Rooms: declaration.Rooms}
+		Audience: append([]string(nil), audience...), ActorBindings: append([]domainmeeting.WorldActorBinding(nil), bindings...),
+		SeatAssignments: append([]domainmeeting.WorldSeatAssignment(nil), meeting.WorldSeatAssignments...), Rooms: declaration.Rooms}
 	neverStarted := owner
 	neverStarted.GatherClientFactory, neverStarted.AuthorizeGather = nil, nil
 	if err := neverStarted.SettlePendingGather(ctx, settlementScope, declaration); err != nil || snapshotCalls.Load() != 0 {
@@ -266,10 +286,35 @@ func exerciseGatherRecoveryRoster(t *testing.T, rejectedStart, bookClub bool) {
 	if _, _, err := owner.GatherAndRead(ctx, meeting, requestID, session.ThreadID); !errors.Is(err, domainmeeting.ErrNotReady) {
 		t.Fatalf("reconcile move start and prepare %d actors: %v, want not-ready pending due", len(audience), err)
 	}
-	if fakeGather.actionCount(worldread.HomeActionMove) != len(audience) {
+	if swappedSeats {
+		if fakeGather.actionCount(worldread.HomeActionMove) != 2 {
+			t.Fatalf("swapped seat recovery started meeting moves before unseating: starts=%d", fakeGather.actionCount(worldread.HomeActionMove))
+		}
+		for _, payload := range fakeGather.movePayloads[:2] {
+			if payload.SlotID != "" {
+				t.Fatalf("swap staging retained occupied seat %q", payload.SlotID)
+			}
+		}
+		now = now.Add(2 * time.Minute)
+		if _, _, err := owner.GatherAndRead(ctx, meeting, requestID, session.ThreadID); !errors.Is(err, domainmeeting.ErrNotReady) {
+			t.Fatalf("finish swap staging and start assigned seats: %v", err)
+		}
+		if fakeGather.actionCount(worldread.HomeActionMove) <= 2 {
+			t.Fatalf("assigned moves did not start after swap staging: starts=%d", fakeGather.actionCount(worldread.HomeActionMove))
+		}
+		for _, payload := range fakeGather.movePayloads[2:] {
+			if payload.SlotID == "" || !domainmeeting.IsWorldMeetingSeatID(payload.SlotID) {
+				t.Fatalf("post-staging move did not use an assigned meeting slot: %+v", payload)
+			}
+		}
+	} else if fakeGather.actionCount(worldread.HomeActionMove) != len(audience) {
 		t.Fatalf("stable start replays/new actor starts = %d, want exactly %d start operations", fakeGather.actionCount(worldread.HomeActionMove), len(audience))
 	}
-	now = meeting.ScheduledAt.Add(3 * time.Minute)
+	if swappedSeats {
+		now = now.Add(time.Minute)
+	} else {
+		now = meeting.ScheduledAt.Add(3 * time.Minute)
+	}
 	fakeGather.loseFinishActor = bindings[0].WorldActorID
 	if _, _, err := owner.GatherAndRead(ctx, meeting, requestID, session.ThreadID); !errors.Is(err, errWorldGatherResponseLost) {
 		t.Fatalf("lost finish response = %v, want injected response loss after effect", err)
@@ -294,9 +339,12 @@ func exerciseGatherRecoveryRoster(t *testing.T, rejectedStart, bookClub bool) {
 		t.Fatalf("foreign replacement activity was finished: finish calls=%d before=%d", got, finishCalls)
 	}
 	fakeGather.actors[firstActor] = arrivedState
+	if swappedSeats {
+		now = now.Add(2 * time.Minute) // A later assigned move may start while the earlier finish is recovered.
+	}
 	first, firstPresence, err := owner.GatherAndRead(ctx, meeting, requestID, session.ThreadID)
 	if err != nil {
-		t.Fatalf("replay exact finish key and record final snapshot: %v", err)
+		t.Fatalf("replay exact finish key and record final snapshot: %v actors=%+v now=%s", err, fakeGather.actors, now.Format(time.RFC3339Nano))
 	}
 	if snapshotCalls.Load() != 0 || len(firstPresence) != len(audience) || first.EvidenceID.Validate() != nil {
 		t.Fatalf("final observation calls=%d evidence=%+v presence=%d", snapshotCalls.Load(), first, len(firstPresence))
@@ -321,19 +369,10 @@ func exerciseGatherRecoveryRoster(t *testing.T, rejectedStart, bookClub bool) {
 	}
 	for _, binding := range bindings {
 		actor := fakeGather.actors[binding.WorldActorID]
-		if actor.SlotID != "meeting-"+binding.CoreActorID {
-			t.Fatalf("actor %q final slot=%q want distinct meeting slot %q", binding.WorldActorID, actor.SlotID, "meeting-"+binding.CoreActorID)
+		if want := meetingSlotForActor(settlementScope, binding.CoreActorID); actor.SlotID != want {
+			t.Fatalf("actor %q final slot=%q want occurrence meeting slot %q", binding.WorldActorID, actor.SlotID, want)
 		}
 	}
-	wrongSeatActor := bindings[0].WorldActorID
-	correctSeat := fakeGather.actors[wrongSeatActor]
-	wrongSeat := correctSeat
-	wrongSeat.SlotID = "meeting-" + bindings[1].CoreActorID
-	fakeGather.actors[wrongSeatActor] = wrongSeat
-	if _, _, err := owner.GatherAndRead(ctx, meeting, requestID+"|wrong-seat", session.ThreadID); !errors.Is(err, domainmeeting.ErrNotReady) {
-		t.Fatalf("wrong seat was accepted as meeting arrival: %v", err)
-	}
-	fakeGather.actors[wrongSeatActor] = correctSeat
 	second, secondPresence, err := owner.GatherAndRead(ctx, meeting, requestID, session.ThreadID)
 	if err != nil {
 		t.Fatalf("recover saved World observation receipt: %v", err)
@@ -440,17 +479,26 @@ type taskMeetingGatherWorldFixture struct {
 	actions         map[string]int
 	actionsByActor  map[string]int
 	commandAttempts map[string]int
+	movePayloads    []worldread.HomeActionPayload
 	loseStartActor  string
 	loseFinishActor string
 	stateSeq        uint64
 	snapshotCalls   int
 }
 
-func newTaskMeetingGatherWorldFixture(declaration domainmeeting.TaskMeetingDeclaration, bindings []domainmeeting.WorldActorBinding, now func() time.Time) *taskMeetingGatherWorldFixture {
+func newTaskMeetingGatherWorldFixture(declaration domainmeeting.TaskMeetingDeclaration, bindings []domainmeeting.WorldActorBinding, assignments []domainmeeting.WorldSeatAssignment, now func() time.Time) *taskMeetingGatherWorldFixture {
 	fixture := &taskMeetingGatherWorldFixture{declaration: declaration, now: now, actors: map[string]worldread.Actor{},
 		commands: map[string]worldread.CommandResult{}, actions: map[string]int{}, actionsByActor: map[string]int{}, commandAttempts: map[string]int{}}
 	for _, binding := range bindings {
 		fixture.actors[binding.WorldActorID] = worldread.Actor{ActorID: binding.WorldActorID, Present: true, RoomID: "outside-meeting-venue"}
+		for _, assignment := range assignments {
+			if assignment.ActorID == binding.CoreActorID {
+				actor := fixture.actors[binding.WorldActorID]
+				actor.SlotID = assignment.SlotID
+				fixture.actors[binding.WorldActorID] = actor
+				break
+			}
+		}
 	}
 	return fixture
 }
@@ -515,6 +563,7 @@ func (fixture *taskMeetingGatherWorldFixture) Command(ctx context.Context, key, 
 		return worldread.CommandResult{}, errors.New("fake WORLD rejected foreign actor")
 	}
 	if action == worldread.HomeActionMove {
+		fixture.movePayloads = append(fixture.movePayloads, payload)
 		activityID := "taskmeeting-move-" + payload.ActorID
 		dueAt := fixture.now().Add(time.Minute).UTC()
 		routeID := "route-" + payload.ActorID

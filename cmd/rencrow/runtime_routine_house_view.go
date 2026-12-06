@@ -10,6 +10,7 @@ import (
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/config"
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/worldread"
+	domainmeeting "github.com/Nyukimin/RenCrow_CORE/internal/domain/taskmeeting"
 	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/security"
 )
 
@@ -170,7 +171,9 @@ func runtimeRoutineHouseViewProject(ctx context.Context, runtime *agentRoutineRu
 			ID: coreActorID, RoomID: actor.RoomID, Position: actor.Position,
 			CurrentActivity: &runtimeRoutineHouseCurrentActivityDTO{Kind: kind, Label: label, Phase: phase, Revision: revision},
 		}
-		if actor.ActivityID == "" && actor.RoomID == "living" && actor.SlotID == "meeting-"+coreActorID {
+		if actor.ActivityID == "" && actor.RoomID == "living" && domainmeeting.IsWorldMeetingSeatID(actor.SlotID) {
+			dto.SeatID = actor.SlotID
+		} else if actor.ActivityID == "" && actor.RoomID == "living" && actor.SlotID == "meeting-"+coreActorID {
 			dto.SeatID = actor.SlotID
 		} else if actor.ActivityID == "" && livingSeatRoom(actor.SlotID) == actor.RoomID {
 			dto.SeatID = actor.SlotID

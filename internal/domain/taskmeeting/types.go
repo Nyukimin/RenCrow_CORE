@@ -203,6 +203,13 @@ type WorldActorBinding struct {
 	WorldActorID string `json:"world_actor_id"`
 }
 
+// WorldSeatAssignment freezes one participant's measured WORLD meeting slot
+// for this occurrence. It is stored with the occurrence so replays reuse it.
+type WorldSeatAssignment struct {
+	ActorID string `json:"actor_id"`
+	SlotID  string `json:"slot_id"`
+}
+
 type Guard struct {
 	Generation          uint64 `json:"generation"`
 	Epoch               uint64 `json:"epoch"`
@@ -240,6 +247,7 @@ type Meeting struct {
 	TimelineEpoch            string                                `json:"timeline_epoch,omitempty"`
 	Participants             []string                              `json:"participants"`
 	WorldActorBindings       []WorldActorBinding                   `json:"world_actor_bindings"`
+	WorldSeatAssignments     []WorldSeatAssignment                 `json:"world_seat_assignments,omitempty"`
 	RegistrationEvidenceID   modulecore.EvidenceID                 `json:"registration_evidence_id"`
 	Rooms                    RoomRefs                              `json:"rooms"`
 	MeetingDeadlineAfterSecs int64                                 `json:"meeting_deadline_after_seconds"`

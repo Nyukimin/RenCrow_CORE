@@ -3,10 +3,12 @@ package taskmeeting
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"reflect"
 	"sort"
 	"strings"
@@ -101,6 +103,10 @@ func NewOccurrence(config ConfigSnapshot, key OccurrenceKey) (Meeting, error) {
 	if !config.Timing.Ready(scheduledAt) {
 		return Meeting{}, errors.New("scheduled slot is not ready under TaskTiming")
 	}
+	seatAssignments := worldSeatAssignmentsForOccurrence(key, config.RosterID, config.ConfiguredActors)
+	if len(seatAssignments) != len(config.ConfiguredActors) {
+		return Meeting{}, errors.New("configured meeting roster cannot be assigned to the measured WORLD seating groups")
+	}
 	deadlineAt, err := deriveMeetingDeadline(scheduledAt, config.Timing, config.MeetingDeadlineAfterSecs)
 	if err != nil {
 		return Meeting{}, err
@@ -120,6 +126,7 @@ func NewOccurrence(config ConfigSnapshot, key OccurrenceKey) (Meeting, error) {
 		TimelineEpoch:            config.TimelineEpoch,
 		Participants:             append([]string(nil), config.ConfiguredActors...),
 		WorldActorBindings:       append([]WorldActorBinding(nil), config.WorldActorBindings...),
+		WorldSeatAssignments:     seatAssignments,
 		RegistrationEvidenceID:   config.RegistrationEvidenceID,
 		Rooms:                    config.Rooms,
 		MeetingDeadlineAfterSecs: config.MeetingDeadlineAfterSecs,
@@ -151,6 +158,134 @@ func NewOccurrence(config ConfigSnapshot, key OccurrenceKey) (Meeting, error) {
 	}
 	meeting.EvidenceClaims = append(meeting.EvidenceClaims, claim)
 	return meeting, meeting.Validate()
+}
+
+var (
+	worldMeetingResidentActors = []string{"mio", "shiro", "kuro", "midori"}
+	worldMeetingCoderActors    = []string{"aka", "ao", "kin", "gin"}
+	worldMeetingRestSlots      = []string{"meeting-sofa-left", "meeting-sofa-center", "meeting-sofa-right", "meeting-chaise", "meeting-stool"}
+	worldMeetingStandSlots     = []string{"meeting-front-1", "meeting-front-2", "meeting-front-3", "meeting-front-4"}
+)
+
+func worldSeatAssignmentsForOccurrence(key OccurrenceKey, rosterID domaintask.TaskMeetingRosterID, participants []string) []WorldSeatAssignment {
+	residentSet := make(map[string]bool, len(worldMeetingResidentActors))
+	for _, actorID := range worldMeetingResidentActors {
+		residentSet[actorID] = true
+	}
+	coderSet := make(map[string]bool, len(worldMeetingCoderActors))
+	for _, actorID := range worldMeetingCoderActors {
+		coderSet[actorID] = true
+	}
+	groups := map[string][]string{"resident": {}, "coder": {}}
+	for _, actorID := range participants {
+		switch {
+		case residentSet[actorID]:
+			groups["resident"] = append(groups["resident"], actorID)
+		case coderSet[actorID]:
+			groups["coder"] = append(groups["coder"], actorID)
+		default:
+			return nil
+		}
+	}
+	sort.Strings(groups["resident"])
+	sort.Strings(groups["coder"])
+	if rosterID == domaintask.TaskMeetingRosterBookClub4 && len(groups["coder"]) != 0 ||
+		rosterID != domaintask.TaskMeetingRosterBookClub4 && (len(groups["resident"]) != len(worldMeetingResidentActors) || len(groups["coder"]) != len(worldMeetingCoderActors)) {
+		return nil
+	}
+	assignments := make(map[string]string, len(participants))
+	assignGroup := func(group string, actors, slots []string) {
+		sum := sha256.Sum256([]byte(key.String() + "|world-meeting-seats|" + group))
+		random := rand.New(rand.NewPCG(binary.BigEndian.Uint64(sum[:8]), binary.BigEndian.Uint64(sum[8:16])))
+		permutation := random.Perm(len(slots))
+		shuffled := make([]string, len(slots))
+		for index, source := range permutation {
+			shuffled[index] = slots[source]
+		}
+		for index, actorID := range actors {
+			assignments[actorID] = shuffled[index]
+		}
+	}
+	assignGroup("resident", groups["resident"], worldMeetingRestSlots)
+	if len(groups["coder"]) > 0 {
+		assignGroup("coder", groups["coder"], worldMeetingStandSlots)
+	}
+	result := make([]WorldSeatAssignment, 0, len(participants))
+	for _, actorID := range participants {
+		result = append(result, WorldSeatAssignment{ActorID: actorID, SlotID: assignments[actorID]})
+	}
+	return result
+}
+
+// WorldSeatAssignmentsForOccurrence reproduces the frozen seat allocation for
+// older occurrences that predate persisted assignments.
+func WorldSeatAssignmentsForOccurrence(key OccurrenceKey, participants []string) []WorldSeatAssignment {
+	return worldSeatAssignmentsForOccurrence(key, domaintask.TaskMeetingRosterForAudience(participants), participants)
+}
+
+// IsWorldMeetingSeatID reports whether a WORLD slot is reserved for meetings.
+func IsWorldMeetingSeatID(slotID string) bool {
+	for _, candidate := range worldMeetingRestSlots {
+		if slotID == candidate {
+			return true
+		}
+	}
+	for _, candidate := range worldMeetingStandSlots {
+		if slotID == candidate {
+			return true
+		}
+	}
+	return false
+}
+
+func validateWorldSeatAssignments(rosterID domaintask.TaskMeetingRosterID, participants []string, assignments []WorldSeatAssignment) error {
+	if len(assignments) == 0 {
+		return nil // Legacy occurrences retain their original actor-specific WORLD slots.
+	}
+	if len(assignments) != len(participants) {
+		return errors.New("meeting seat assignment must cover every frozen participant")
+	}
+	residentSet := make(map[string]bool, len(worldMeetingResidentActors))
+	for _, actorID := range worldMeetingResidentActors {
+		residentSet[actorID] = true
+	}
+	coderSet := make(map[string]bool, len(worldMeetingCoderActors))
+	for _, actorID := range worldMeetingCoderActors {
+		coderSet[actorID] = true
+	}
+	restSlots := make(map[string]bool, len(worldMeetingRestSlots))
+	for _, slotID := range worldMeetingRestSlots {
+		restSlots[slotID] = true
+	}
+	standSlots := make(map[string]bool, len(worldMeetingStandSlots))
+	for _, slotID := range worldMeetingStandSlots {
+		standSlots[slotID] = true
+	}
+	seenActors, seenSlots := map[string]bool{}, map[string]bool{}
+	residentCount, coderCount := 0, 0
+	for index, assignment := range assignments {
+		if assignment.ActorID != participants[index] || assignment.ActorID == "" || seenActors[assignment.ActorID] || seenSlots[assignment.SlotID] {
+			return errors.New("meeting seat assignments must follow the frozen roster and use unique slots")
+		}
+		allowed := residentSet[assignment.ActorID] && restSlots[assignment.SlotID] || coderSet[assignment.ActorID] && standSlots[assignment.SlotID]
+		if rosterID == domaintask.TaskMeetingRosterBookClub4 {
+			allowed = residentSet[assignment.ActorID] && restSlots[assignment.SlotID]
+		}
+		if !allowed {
+			return errors.New("meeting participant is assigned outside their measured WORLD seat group")
+		}
+		if residentSet[assignment.ActorID] {
+			residentCount++
+		} else if coderSet[assignment.ActorID] {
+			coderCount++
+		}
+		seenActors[assignment.ActorID], seenSlots[assignment.SlotID] = true, true
+	}
+	if rosterID == domaintask.TaskMeetingRosterBookClub4 && residentCount != 4 ||
+		rosterID != domaintask.TaskMeetingRosterBookClub4 && (residentCount != 4 || coderCount != 4) {
+		return errors.New("meeting roster does not match the measured WORLD seating groups")
+	}
+	return nil
 }
 
 // ValidTopic checks the canonical text that can be stored and spoken at a meeting.
@@ -336,6 +471,9 @@ func (meeting Meeting) Validate() error {
 	}
 	if !domaintask.TaskMeetingRosterAllows(meeting.RosterID, meeting.Participants) {
 		return errors.New("meeting snapshot must contain an authorized fixed roster")
+	}
+	if err := validateWorldSeatAssignments(meeting.RosterID, meeting.Participants, meeting.WorldSeatAssignments); err != nil {
+		return err
 	}
 	if meeting.RosterID == domaintask.TaskMeetingRosterBookClub4 {
 		if meeting.BookDiscussion == nil || meeting.BookDiscussion.Validate(meeting.Participants) != nil ||

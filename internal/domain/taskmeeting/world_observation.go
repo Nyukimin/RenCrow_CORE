@@ -43,6 +43,7 @@ type WorldObservationRequest struct {
 	Epoch                  uint64                   `json:"epoch"`
 	Audience               []string                 `json:"audience"`
 	ActorBindings          []WorldActorBinding      `json:"actor_bindings"`
+	SeatAssignments        []WorldSeatAssignment    `json:"seat_assignments,omitempty"`
 	Rooms                  RoomRefs                 `json:"rooms"`
 	Snapshot               WorldSnapshotObservation `json:"snapshot"`
 	ObservedAt             time.Time                `json:"observed_at"`
