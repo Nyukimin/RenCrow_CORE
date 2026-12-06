@@ -205,10 +205,16 @@ func (p *HTTPAnalysisPort) Analyze(ctx context.Context, request engine.AnalysisR
 	if slices.ContainsFunc(request.Collection.Documents, isMediaWikiWebRevision) {
 		question += "\nKeep claims focused on the facts the question requests. Include background only when needed to identify the subject or support the answer."
 	}
-	if slices.ContainsFunc(request.Collection.Documents, func(document contract.Document) bool {
-		return document.ProviderID == modulewebgather.RegisteredPrimaryProvider || document.ContentScope == modulewebgather.VerifiedExcerptScope
+	hasVerifiedExcerpt := slices.ContainsFunc(request.Collection.Documents, func(document contract.Document) bool {
+		return document.ContentScope == modulewebgather.VerifiedExcerptScope
+	})
+	if hasVerifiedExcerpt || slices.ContainsFunc(request.Collection.Documents, func(document contract.Document) bool {
+		return document.ProviderID == modulewebgather.RegisteredPrimaryProvider
 	}) {
 		question = focusedSourceQuestion(question, language)
+	}
+	if hasVerifiedExcerpt {
+		question += "\nEach claim should answer one explicitly requested fact. Omit qualifiers and background details that were not requested. Preserve exact numbers, ranges, and units as written. Check each requested value against the original passage separately."
 	}
 	metadata := analysisWireMetadata{RequestID: request.Envelope.RequestID, TraceID: request.Envelope.TraceID, TaskID: request.Envelope.TaskID, RunID: request.Envelope.RunID}
 	firstInput := documentUnderstandingInput{Question: question, Language: language, Paragraphs: paragraphs}

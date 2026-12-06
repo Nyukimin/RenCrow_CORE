@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	skillbootstrap "github.com/Nyukimin/RenCrow_CORE/internal/application/skillgovernance"
 	domaindci "github.com/Nyukimin/RenCrow_CORE/internal/domain/dci"
@@ -158,6 +160,7 @@ func (e *Explorer) ShouldTrigger(query string) bool {
 		return false
 	}
 	normalized := strings.ToLower(query)
+	sourcedFact := routing.ExplicitSourcedFactRequest(query)
 	for _, keyword := range e.cfg.ExplicitKeywords {
 		if keyword == "" {
 			continue
@@ -168,7 +171,33 @@ func (e *Explorer) ShouldTrigger(query string) bool {
 			// search local execution records. Keep independent DCI markers.
 			text = strings.ReplaceAll(text, "ブログ", " ")
 		}
+		if keyword == "ログ" && sourcedFact {
+			if containsDCILogTerm(text) {
+				return true
+			}
+			continue
+		}
 		if strings.Contains(text, strings.ToLower(keyword)) {
+			return true
+		}
+	}
+	return false
+}
+
+// A log keyword surrounded by Katakana forms part of a longer word.
+// A standalone occurrence or a separate explicit DCI marker still wins.
+func containsDCILogTerm(text string) bool {
+	const keyword = "ログ"
+	for offset := 0; offset < len(text); {
+		index := strings.Index(text[offset:], keyword)
+		if index < 0 {
+			return false
+		}
+		start := offset + index
+		offset = start + len(keyword)
+		before, _ := utf8.DecodeLastRuneInString(text[:start])
+		after, _ := utf8.DecodeRuneInString(text[offset:])
+		if !unicode.Is(unicode.Katakana, before) || !unicode.Is(unicode.Katakana, after) {
 			return true
 		}
 	}

@@ -1087,7 +1087,7 @@ func TestExplorerShouldTriggerOnlyExplicitKeywords(t *testing.T) {
 	}
 }
 
-func TestExplorerDistinguishesOfficialBlogFromExecutionLog(t *testing.T) {
+func TestExplorerDistinguishesIncidentalKatakanaFromExecutionLog(t *testing.T) {
 	explorer := newTestExplorer(Config{
 		Enabled:          true,
 		ExplicitKeywords: []string{"ログ", "原文", "grep"},
@@ -1101,6 +1101,10 @@ func TestExplorerDistinguishesOfficialBlogFromExecutionLog(t *testing.T) {
 		{"Example Publisherの公式ブログを取得したときの実行ログを調べて", true},
 		{"Example Publisherの公式ブログで紹介された実行ログの設定値を調べて。出典も教えて。", true},
 		{"ワークスペースで稼働ログをgrepして", true},
+		{"「共同制作の話」でプログラマーが選んだ作業手順は何？ 出典も教えて。", false},
+		{"プログラマーの作業で出た実行ログの時刻は何？ 出典も教えて。", true},
+		{"プログラマーの作業で使ったログファイル名は何？ 出典も教えて。", true},
+		{"カタログデータを生成したときの出力をgrepして", true},
 	} {
 		if got := explorer.ShouldTrigger(tc.query); got != tc.want {
 			t.Errorf("ShouldTrigger(%q)=%t, want %t", tc.query, got, tc.want)
