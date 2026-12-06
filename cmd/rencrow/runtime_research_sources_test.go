@@ -57,10 +57,8 @@ func TestGeneralResearchUsesPinnedWikiBodyOnlyAfterGoogle(t *testing.T) {
 				q := r.URL.Query()
 				var body string
 				switch {
-				case q.Get("srsearch") == "作品名 ゲーム":
-					body = `{"query":{"search":[{"pageid":7,"title":"Game"}]}}`
-				case q.Get("pageids") == "7":
-					body = `{"query":{"pages":[{"pageid":7,"title":"Game","fullurl":"` + canonical + `","revisions":[{"revid":99}]}]}}`
+				case q.Get("gsrsearch") == "作品名 ゲーム":
+					body = `{"query":{"pages":[{"pageid":7,"index":1,"title":"作品名","fullurl":"` + canonical + `","lastrevid":99}]}}`
 				case q.Get("oldid") == "99":
 					body = `{"parse":{"pageid":7,"title":"Game","revid":99,"text":"<p>Published for Example Console.</p>"}}`
 				default:
@@ -89,7 +87,7 @@ func TestGeneralResearchUsesPinnedWikiBodyOnlyAfterGoogle(t *testing.T) {
 				t.Fatal(err)
 			}
 			if blocked {
-				if wikiCalls != 3 || len(result.SearchPath) != 2 || result.SearchPath[1].ProviderID != provider.MediaWikiID || !strings.Contains(result.Report, pinned) || result.Candidates[0].URL != canonical {
+				if wikiCalls != 2 || len(result.SearchPath) != 2 || result.SearchPath[1].ProviderID != provider.MediaWikiID || !strings.Contains(result.Report, pinned) || result.Candidates[0].URL != canonical {
 					t.Fatalf("pinned secondary source missing: calls=%d result=%+v", wikiCalls, result)
 				}
 			} else if wikiCalls != 0 || len(result.SearchPath) != 1 || !strings.Contains(result.Report, "https://example.org/evidence") {

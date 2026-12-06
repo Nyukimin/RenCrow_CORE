@@ -299,7 +299,7 @@ func mioResearchTerminalResponse(result MioResearchTerminal) string {
 		receiptText = " Verified receipt digests: " + strings.Join(result.Receipts, ", ") + "."
 	}
 	if result.SecondarySearchAttempted {
-		receiptText += "\n\n補完検索にMediaWikiを使用しました。Wikipediaの記事は二次資料です。"
+		receiptText += "\n\n補完検索先はMediaWikiです。Wikipediaの記事は二次資料です。"
 	}
 	if result.Status == "succeeded" && strings.TrimSpace(result.Report) != "" {
 		return strings.TrimSpace(result.Report) + "\n\nResearch receipt: run " + result.RunID + ", status " + result.Status + "." + receiptText

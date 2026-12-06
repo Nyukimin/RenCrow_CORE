@@ -100,10 +100,18 @@ func (s *researchSources) Discover(ctx context.Context, req engine.DiscoveryRequ
 	wikiWeb := req.Provider.ProviderID == provider.MediaWikiID && slices.Equal(req.Request.SourceKinds, []string{"web"})
 	if wikiWeb {
 		req.Request.Query = researchMediaWikiQuery(req.Request.Objective, req.Request.Query)
+		req.Request.Limits.Candidates = min(3, req.Request.Limits.Candidates)
 	}
 	result, err := source.Discover(ctx, req)
 	if wikiWeb {
-		result.Candidates = result.Candidates[:min(3, len(result.Candidates))]
+		if title := researchQuotedWorkTitle(req.Request.Objective); title != "" && len(result.Candidates) > 0 {
+			best := result.Candidates[0].Title
+			if best == title || strings.HasPrefix(best, title+" (") {
+				// A top result matching the subject title is enough to begin
+				// body verification. Avoid opening incidental lower ranks.
+				result.Candidates = result.Candidates[:1]
+			}
+		}
 		for i := range result.Candidates {
 			result.Candidates[i].SourceKind = "web"
 		}
