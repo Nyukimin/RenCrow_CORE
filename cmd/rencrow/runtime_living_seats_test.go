@@ -4,18 +4,24 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/config"
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/worldread"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/agentheartbeat"
+	"github.com/Nyukimin/RenCrow_CORE/internal/application/agentroutine"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/taskmanager"
 	domaintask "github.com/Nyukimin/RenCrow_CORE/internal/domain/task"
 	taskpersistence "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/task"
+	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/systemjobcli"
+	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
 )
 
 type gameObserverSessionsReaderFunc func(context.Context) ([]gameObserverActiveAgentSession, error)
@@ -284,6 +290,148 @@ func TestCurrentActivitySnapshotFailureDoesNotBecomeAnEmptySeatSet(t *testing.T)
 	if observerReads != 0 {
 		t.Fatalf("GAMES observer reads during failed current-activity projections = %d, want zero", observerReads)
 	}
+}
+
+func TestActiveSystemJobsTargetAssignedActorDesks(t *testing.T) {
+	labels := []string{"ComfyUI保守", "ログ整理", "歌詞収集", "FxEmbedの取得確認"}
+	activities := make(map[string]domaintask.CurrentActivitySnapshot, len(agentHeartbeatActorIDs))
+	for index, actorID := range agentHeartbeatActorIDs {
+		participant := domaintask.ActivityParticipant{ActorID: actorID, IsCurrent: true, Revision: 1}
+		activities[actorID] = domaintask.CurrentActivitySnapshot{
+			Task: domaintask.Task{ModuleID: systemJobModuleID, Status: domaintask.StatusRunning,
+				Activity: &domaintask.ActivityMetadata{Kind: domaintask.ActivityKindRoutine, Label: labels[index%len(labels)],
+					Phase: "running", Revision: 1, Participants: []domaintask.ActivityParticipant{participant}}},
+			Participant: participant,
+		}
+	}
+
+	seats := buildCanonicalLivingSeatTargets(activities, nil)
+	for _, actorID := range agentHeartbeatActorIDs {
+		if got, want := seats[actorID], (livingSeatActivity{room: "living", slot: "desk-" + actorID, pose: "type"}); got != want {
+			t.Errorf("active system job seat for %s = %+v, want %+v", actorID, got, want)
+		}
+	}
+
+	queued := activities["mio"]
+	queued.Task.Status = domaintask.StatusQueued
+	activities["mio"] = queued
+	otherRoutine := activities["shiro"]
+	otherRoutine.Task.ModuleID = "agent_routine"
+	activities["shiro"] = otherRoutine
+	evaluating := activities["midori"]
+	evaluating.Task.Activity.Kind = domaintask.ActivityKindEvaluating
+	activities["midori"] = evaluating
+	notCurrent := activities["kuro"]
+	notCurrent.Participant.IsCurrent = false
+	activities["kuro"] = notCurrent
+	seats = buildCanonicalLivingSeatTargets(activities, nil)
+	for _, actorID := range []string{"mio", "shiro", "midori", "kuro"} {
+		if seat, exists := seats[actorID]; exists {
+			t.Errorf("non-active or non-system routine activity created a seat for %s: %+v", actorID, seat)
+		}
+	}
+}
+
+func TestRunningSystemJobProjectsSafeActivityAndOwnDesk(t *testing.T) {
+	ctx := context.Background()
+	cfg, deps, server := newRoutineHouseViewTestRuntime(t, true)
+	defer server.Close()
+	runtime := deps.agentRoutine
+	cfg.Heartbeat.Routine.SystemJobs.LyricsCollector = config.RoutineSystemJobConfig{Enabled: true, ActorID: "mio"}
+	var job scheduledSystemJob
+	for _, candidate := range systemJobsForConfig(cfg.Heartbeat.Routine.SystemJobs) {
+		if candidate.label == systemjobcli.JobLyricsCollector {
+			job = candidate
+			break
+		}
+	}
+	if job.title == "" {
+		t.Fatal("configured lyrics collector was not selected as a system job")
+	}
+	store, err := agentroutine.Open(filepath.Join(t.TempDir(), "routine.sqlite"))
+	if err != nil {
+		t.Fatalf("open routine checkpoint store: %v", err)
+	}
+	defer store.Close()
+	runtime.store = store
+	runtime.systemJobReleased = func(context.Context, string) (bool, error) { return true, nil }
+	runtime.systemJobRunner = systemJobRunnerFunc(func(runCtx context.Context, label string) error {
+		if label != job.label {
+			return fmt.Errorf("system job runner label = %q, want %q", label, job.label)
+		}
+		snapshots, err := runtime.tasks.SnapshotCurrentActivities(runCtx, []string{"mio"})
+		if err != nil {
+			return fmt.Errorf("read active system job Task: %w", err)
+		}
+		current, found := snapshots["mio"]
+		if !found || current.Task.ModuleID != systemJobModuleID || current.Task.Status != domaintask.StatusRunning {
+			return fmt.Errorf("active system job current Task = %+v, found=%t", current.Task, found)
+		}
+		kind, safeLabel, phase, _, valid := publicCurrentActivity(current)
+		if !valid || kind != "routine" || safeLabel != job.title || phase != "active" {
+			return fmt.Errorf("public current activity = %q/%q/%q valid=%t, want routine/%q/active", kind, safeLabel, phase, valid, job.title)
+		}
+		seats, ready, err := runtime.livingSeats(runCtx)
+		if err != nil || !ready {
+			return errors.Join(err, errors.New("living seat targets are unavailable"))
+		}
+		if got, want := seats["mio"], (livingSeatActivity{room: "living", slot: "desk-mio", pose: "type"}); got != want {
+			return fmt.Errorf("active system job seat = %+v, want %+v", got, want)
+		}
+		for actorID, seat := range seats {
+			if actorID != "mio" && seat.slot != "" {
+				return fmt.Errorf("passive activity for %s unexpectedly claimed a desk: %+v", actorID, seat)
+			}
+		}
+
+		actors := make([]worldread.Actor, 0, len(runtime.worldActorIDs))
+		for worldActorID, coreActorID := range runtime.worldActorIDs {
+			actor := worldread.Actor{ActorID: worldActorID, Present: true, RoomID: "room-" + coreActorID,
+				Position: [3]float64{1, 2, 0}, HasPosition: true, HomeSceneSHA256: routineHouseViewTestSceneSHA256}
+			if coreActorID == "mio" {
+				actor.RoomID, actor.SlotID = "living", "desk-mio"
+			}
+			actors = append(actors, actor)
+		}
+		view, err := runtimeRoutineHouseViewProject(runCtx, runtime, routineSnapshotRead{
+			snapshot: worldread.Snapshot{WorldID: "home-world", StateSeq: 45, Actors: actors,
+				HomeSceneSHA256: routineHouseViewTestSceneSHA256},
+			readAt: time.Date(2026, time.December, 6, 0, 0, 0, 0, time.UTC),
+		})
+		if err != nil {
+			return fmt.Errorf("project house view for active system job: %w", err)
+		}
+		if len(view.Actors) != len(agentHeartbeatActorIDs) {
+			return fmt.Errorf("house view actor count = %d, want %d", len(view.Actors), len(agentHeartbeatActorIDs))
+		}
+		for _, actor := range view.Actors {
+			if actor.ID != "mio" {
+				continue
+			}
+			if actor.CurrentActivity == nil || actor.CurrentActivity.Kind != "routine" || actor.CurrentActivity.Label != job.title ||
+				actor.CurrentActivity.Phase != "active" || actor.SeatID != "desk-mio" || actor.SeatAction != "type" {
+				return fmt.Errorf("Mio house view = %+v, want the safe routine label and desk-mio/type", actor)
+			}
+			return nil
+		}
+		return errors.New("house view omitted Mio")
+	})
+	checkpoint, err := store.SaveSystemJobCheckpoint(ctx, agentroutine.SystemJobCheckpoint{
+		ActorID: "mio", JobLabel: job.label, OccurrenceKey: "2026-12-06T00:00:00Z",
+		State: agentroutine.SystemJobCheckpointPlanned, TaskID: modulecore.NewTaskID(),
+	}, 0)
+	if err != nil {
+		t.Fatalf("save planned system job checkpoint: %v", err)
+	}
+	if err := runtime.runSystemJob(ctx, make(chan struct{}), "mio", job, checkpoint); err != nil {
+		t.Fatalf("run system job with projection assertions: %v", err)
+	}
+}
+
+type systemJobRunnerFunc func(context.Context, string) error
+
+func (f systemJobRunnerFunc) Run(ctx context.Context, label string) error {
+	return f(ctx, label)
 }
 
 func TestGameSessionSeatsYieldToWorkAndConversationSeats(t *testing.T) {

@@ -51,6 +51,10 @@ func buildCanonicalLivingSeatTargets(
 		switch snapshot.Task.Activity.Kind {
 		case domaintask.ActivityKindWork, domaintask.ActivityKindGame:
 			desired[actorID] = livingSeatActivity{"living", "desk-" + actorID, "type"}
+		case domaintask.ActivityKindRoutine:
+			if snapshot.Task.ModuleID == systemJobModuleID && snapshot.Task.Status == domaintask.StatusRunning {
+				desired[actorID] = livingSeatActivity{"living", "desk-" + actorID, "type"}
+			}
 		case domaintask.ActivityKindChat:
 			if seat, ok := conversations[actorID]; ok {
 				desired[actorID] = seat

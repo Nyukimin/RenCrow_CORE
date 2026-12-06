@@ -56,11 +56,20 @@ func FormatPublicCurrentActivity(kind, label, phase, actorID string, revision ui
 	case "evaluating":
 		result.Label, result.Phase = "次の活動を選択中", "waiting"
 	case "routine":
-		result.Label, result.Phase = "活動中", "active"
+		result.Label, result.Phase = publicRoutineLabel(label), "active"
 	default:
 		return PublicCurrentActivity{}, false
 	}
 	return result, true
+}
+
+func publicRoutineLabel(label string) string {
+	switch strings.TrimSpace(label) {
+	case "ComfyUI保守", "ログ整理", "歌詞収集", "FxEmbedの取得確認":
+		return strings.TrimSpace(label)
+	default:
+		return "活動中"
+	}
 }
 
 func publicWorkLabel(label string) string {
