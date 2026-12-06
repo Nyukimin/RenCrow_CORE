@@ -1887,6 +1887,41 @@ func (meeting Meeting) AdvanceReporter(guard Guard, now time.Time) (Meeting, err
 	return meeting.commit(next)
 }
 
+// RetryUnknownCurrentReportGeneration replaces only a terminally unknown
+// report request identity after an explicit owner retry. Its frozen input,
+// generation, epoch, scope, reports, answers, and delivery state remain intact.
+func (meeting Meeting) RetryUnknownCurrentReportGeneration(guard Guard, now time.Time, actorID, expectedRequestID, newRequestID string, receipt domaintask.TaskMeetingGenerationUnknownReference) (Meeting, error) {
+	if err := meeting.checkGuard(guard); err != nil {
+		return Meeting{}, err
+	}
+	turn := meeting.CurrentTurn
+	if meeting.Status != StatusReporting || turn == nil || turn.Kind != TurnReport || turn.MessageID != nil ||
+		turn.ActorID != actorID || actorID == "" || modulecore.RequestID(expectedRequestID).Validate() != nil ||
+		modulecore.RequestID(newRequestID).Validate() != nil || expectedRequestID == newRequestID ||
+		turn.GenerationRequestID != expectedRequestID || turn.Generation != meeting.Generation || turn.Epoch != meeting.Epoch ||
+		now.IsZero() || !now.Before(meeting.DeadlineAt) || validateGenerationIntent(turn) != nil {
+		return Meeting{}, ErrInvalidState
+	}
+	if err := receipt.Validate(); err != nil {
+		return Meeting{}, fmt.Errorf("invalid terminal generation receipt: %w", err)
+	}
+	proofScope := receipt.GenerationScope
+	if receipt.GenerationRequestID != modulecore.RequestID(expectedRequestID) || receipt.Purpose != domaintask.TaskMeetingPurposeReport ||
+		receipt.ActorID != actorID || receipt.OccurrenceKey != meeting.Key.String() || receipt.ConfigRevision != meeting.ScheduleRevision ||
+		proofScope.ScopeEvidenceID != turn.ScopeEvidenceID ||
+		proofScope.Generation != turn.Generation || proofScope.Epoch != turn.Epoch ||
+		receipt.RecordedAt.Before(meeting.ScheduledAt) || !receipt.RecordedAt.Before(meeting.DeadlineAt) || receipt.RecordedAt.After(now) {
+		return Meeting{}, ErrConflict
+	}
+	scope, found := meeting.scopeEvidenceByID(proofScope.ScopeEvidenceID)
+	if !found || scope.Generation != proofScope.Generation || scope.Epoch != proofScope.Epoch {
+		return Meeting{}, ErrConflict
+	}
+	next := meeting.clone()
+	next.CurrentTurn.GenerationRequestID = newRequestID
+	return meeting.commit(next)
+}
+
 // PrepareCurrentGeneration durably freezes the native request identity and
 // input digest before the participant executor can submit or recover a run.
 func (meeting Meeting) PrepareCurrentGeneration(guard Guard, requestID string, inputJSON []byte) (Meeting, error) {

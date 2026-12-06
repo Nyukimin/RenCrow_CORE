@@ -115,6 +115,10 @@ research:
   # permitted_providers: ["google_browser", "bing_rss"]  # 先頭の適格な provider を選択
   # provider_retention_allowed_hosts:
   #   google_browser: ["example.org"]  # 検索で見つけた本文の取得・保存を許可するホスト
+  # mediawiki_publisher_links を使う場合は permitted_providers に mediawiki と
+  # mediawiki_publisher_links を指定し、後者の provider_retention_allowed_hosts と
+  # primary_hosts に www.shinchosha.co.jp を指定する。書誌依頼の引用書名を
+  # MediaWikiで探し、新潮社の書籍ページ本文を取得する。
   semantic_index:
     enabled: false
     service_ref: "research_embedding_local"

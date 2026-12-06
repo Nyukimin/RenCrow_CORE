@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	domconv "github.com/Nyukimin/RenCrow_CORE/internal/domain/conversation"
+	"github.com/Nyukimin/RenCrow_CORE/internal/domain/routing"
 )
 
 // RealThreadBoundaryDetector classifies only explicit, unambiguous language
@@ -19,7 +20,7 @@ func (d *RealThreadBoundaryDetector) Detect(currentThread *domconv.Thread, newMe
 	if currentThread == nil || strings.TrimSpace(newMessage) == "" {
 		return domconv.ThreadBoundaryResult{Proposal: domconv.ThreadBoundaryUnknown}
 	}
-	message := stripQuotedAndCode(strings.TrimSpace(newMessage))
+	message := routing.StripQuotedAndCode(strings.TrimSpace(newMessage))
 	if message == "" {
 		return domconv.ThreadBoundaryResult{Proposal: domconv.ThreadBoundaryUnknown}
 	}
@@ -93,66 +94,4 @@ func isNegatedOrMentionedCue(message string, end int) bool {
 		}
 	}
 	return false
-}
-
-func stripQuotedAndCode(message string) string {
-	var builder strings.Builder
-	var closing rune
-	var closingBackticks int
-	runes := []rune(message)
-	for index := 0; index < len(runes); {
-		current := runes[index]
-		if current == '\n' && (closing == 0 || closing == '`') {
-			builder.WriteRune(current)
-		}
-		if closing != 0 {
-			if current == closing {
-				if closing == '`' {
-					count := 1
-					for index+count < len(runes) && runes[index+count] == '`' {
-						count++
-					}
-					if count >= closingBackticks {
-						closing = 0
-						closingBackticks = 0
-						index += count
-						continue
-					}
-				} else {
-					closing = 0
-				}
-			}
-			index++
-			continue
-		}
-		if current == '>' && (index == 0 || runes[index-1] == '\n') {
-			for index < len(runes) && runes[index] != '\n' {
-				index++
-			}
-			continue
-		}
-		switch current {
-		case '「':
-			closing = '」'
-		case '『':
-			closing = '』'
-		case '“':
-			closing = '”'
-		case '"':
-			closing = '"'
-		case '`':
-			closing = '`'
-			closingBackticks = 1
-			for index+closingBackticks < len(runes) && runes[index+closingBackticks] == '`' {
-				closingBackticks++
-			}
-		default:
-			builder.WriteRune(current)
-		}
-		if closing != 0 {
-			builder.WriteRune(' ')
-		}
-		index++
-	}
-	return builder.String()
 }

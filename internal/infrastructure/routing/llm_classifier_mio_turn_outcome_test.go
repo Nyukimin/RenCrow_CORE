@@ -61,6 +61,9 @@ func TestLLMClassifier_ClassifyWithMioTurnOutcomeUsesOneStrictVersionedGeneratio
 	if contract.Role != "system" || contract.Type != llm.PromptContextStable || contract.Metadata["runtime_context_kind"] != "classifier_mio_turn_outcome_contract" {
 		t.Fatalf("contract message = %#v, want stable Mio turn contract", contract)
 	}
+	if !strings.HasPrefix(contract.Content, mioWebRetrievalGuidance) {
+		t.Fatal("source selection must precede the general route policy")
+	}
 	for _, value := range []string{"schema_version", "3", "thread_boundary", "keep", "new", "unknown", "answer", "retrieve", "handoff", "conversation_memory", "user_memory", "knowledge_memory", "catalog", "glossary", "web_search", "owner", "scope"} {
 		if !strings.Contains(contract.Content, value) {
 			t.Errorf("contract prompt is missing %q", value)
@@ -73,21 +76,16 @@ func TestLLMClassifier_ClassifyWithMioTurnOutcomeUsesOneStrictVersionedGeneratio
 }
 
 func TestMioTurnOutcomeContractsDistinguishSourceVerificationFromWebLookup(t *testing.T) {
-	for _, version := range []int{2, 3} {
-		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
-			contract := mioTurnOutcomeJSONContract(version)
-			for _, rule := range []string{
-				`the relevant page URL must be discovered, select route "CHAT" (unless a route is fixed) and choose retrieve with exactly one request of source_kind "research"`,
-				`verify a single fact on one page`,
-				`For a simple read of a specific page supplied as a public HTTP(S) URL, use "web_search" with that exact URL in query`,
-				`For general Web searches or external fact lookups without a requested source, use "web_search"`,
-				`The Research owner normalizes the original user message`,
-			} {
-				if !strings.Contains(contract, rule) {
-					t.Errorf("Mio turn contract is missing %q", rule)
-				}
-			}
-		})
+	for _, rule := range []string{
+		`一つの事実の確認でも CHAT の retrieve を選び、source_kind "research" を1件だけ出力する`,
+		`記憶で答える answer や簡易取得の "web_search" に進まない`,
+		`利用者が提示した公開HTTP(S) URLのページを読むだけなら、そのURLをそのまま "web_search" の query にする`,
+		`確認先や根拠の提示を指定しない一般のWeb検索・外部情報の照会`,
+		`The Research owner normalizes the original user message`,
+	} {
+		if !strings.Contains(mioWebRetrievalGuidance, rule) {
+			t.Errorf("Mio Web retrieval guidance is missing %q", rule)
+		}
 	}
 }
 

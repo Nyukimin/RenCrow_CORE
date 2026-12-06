@@ -652,6 +652,12 @@ research:
 
 実装時は既存Config/manifestの命名・型・検証規則と照合。free条件未確認のProviderを既定availableにしない。`artifact_root_ref` は既存root解決の論理参照案であり実pathを引数で指定できない。モデルalias・provider別のendpoint/credentialは管理側設定のみ。`FIRECRAWL_CLOUD=off` を起動環境と結果テストで確認し、Cloudへの通信を許可設定に含めない。課金可能なsearch/外部AIは既定未接続、無料枠を使う場合もハード上限と利用条件が確認できないならdisable。
 
+### 207でGoogleがアクセス制限を返した場合の書籍検索
+
+出版社での確認を求める通常の会話は、MioからResearchに依頼する。Googleの結果ページがHTTP 429になった場合は探索失敗として記録する。書誌照会で対象の書名を一つ特定でき、代替providerと取得先が管理設定で許可されている場合は、同じrunの残りの検索予算で `mediawiki_publisher_links` を使用できる。
+
+初期対応は新潮社の紙書籍。MediaWikiの公開APIで作品記事の外部リンクを調べ、許可された書籍ページを取得する。書名・著者・発行形態・ISBNを出版社の本文と書誌表で照合し、回答には確認したページのURLを添える。Googleでの成否は代替経路での成否と別に `research.status` の探索記録に残す。受入ではMioにURLやISBNを与えず、通常の依頼、探索記録、出版社本文、最終回答を同じrunで照合する。
+
 ### 12.3 データ所有・冪等性・再開
 
 - 正本は既存CORE/Domain Owner。Toolsはcollection/analysis/report等のartifact・未import結果・再取得可能cacheを所有する。依頼に必要な成果物の原文を確定させるが、新しい汎用Knowledge DBを持たない。

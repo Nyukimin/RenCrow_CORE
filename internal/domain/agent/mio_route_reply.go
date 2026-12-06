@@ -737,7 +737,17 @@ func appendMioPreparedThreadBoundaryHint(messages []llm.Message, preparation *co
 	return result
 }
 
-func (m *MioAgent) classifyChatWithDraft(ctx context.Context, t conversation.TurnInput, evidence []routing.DecisionEvidence, fixedDecision *routing.Decision) (routing.Decision, *MioChatDraft, error) {
+func matchMioRouteRule(dictionary RuleDictionary, input conversation.TurnInput) (routing.Route, float64, bool, bool) {
+	if verifier, ok := dictionary.(interface {
+		MatchWithSourceVerification(conversation.TurnInput) (routing.Route, float64, bool, bool)
+	}); ok {
+		return verifier.MatchWithSourceVerification(input)
+	}
+	route, confidence, matched := dictionary.Match(input)
+	return route, confidence, matched, false
+}
+
+func (m *MioAgent) classifyChatWithDraft(ctx context.Context, t conversation.TurnInput, evidence []routing.DecisionEvidence, fixedDecision *routing.Decision, research *MioRetrievalRequest) (routing.Decision, *MioChatDraft, error) {
 	userMessage := t.MessageText()
 	draft := &MioChatDraft{
 		turnID:      string(t.TurnID()),
@@ -798,6 +808,13 @@ func (m *MioAgent) classifyChatWithDraft(ctx context.Context, t conversation.Tur
 		recallPack, messages = projectChatRecallPack(prepared.RecallPack)
 	}
 	draft.recallPack = recallPack
+	if research != nil && fixedDecision != nil {
+		draft.boundary = conversation.ThreadBoundaryUnknown
+		draft.outcome = MioTurnOutcome{Kind: MioTurnOutcomeRetrieve, Requests: []MioRetrievalRequest{*research}}
+		draft.ready = true
+		keepPreparation = true
+		return *fixedDecision, draft, nil
+	}
 	if exactReply, ok := exactSharedRecallAnswer(userMessage, recallPack); ok {
 		if fixedDecision != nil {
 			// A fixed dictionary CHAT route already supplies the route decision.

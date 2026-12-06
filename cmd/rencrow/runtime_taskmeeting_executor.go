@@ -197,6 +197,7 @@ func (e *runtimeTaskMeetingOccurrenceExecutor) executePinnedOccurrence(ctx conte
 	store, ok := e.deps.workstreamStore.(interface {
 		LoadOrCreateMeetingOccurrence(context.Context, domainmeeting.StoreAccess, domainmeeting.OccurrenceKey, domainmeeting.Meeting) (domainmeeting.OccurrenceRecord, error)
 		SaveMeetingOccurrence(context.Context, domainmeeting.StoreAccess, domainmeeting.OccurrenceKey, domainmeeting.Guard, string, domainmeeting.Meeting) (domainmeeting.OccurrenceRecord, error)
+		FindMeetingOccurrence(context.Context, domainmeeting.StoreAccess, domainmeeting.OccurrenceKey) (domainmeeting.Meeting, bool, error)
 	})
 	if !ok || store == nil {
 		return "", meetingapp.ErrUnavailable

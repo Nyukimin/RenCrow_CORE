@@ -24,13 +24,17 @@ const runtimeLivingMeetingManualIdentityScanLimit = 1000
 var runtimeLivingMeetingManualAdmissionMu sync.Mutex
 
 type runtimeLivingMeetingManualRequest struct {
-	RequestID      string `json:"request_id"`
-	Topic          string `json:"topic,omitempty"`
-	RosterID       string `json:"roster_id,omitempty"`
-	BookTitle      string `json:"book_title,omitempty"`
-	BoardThreadID  string `json:"board_thread_id,omitempty"`
-	BoardChannelID string `json:"board_channel_id,omitempty"`
-	FacilitatorID  string `json:"facilitator_id,omitempty"`
+	Action            string `json:"action,omitempty"`
+	RequestID         string `json:"request_id"`
+	OccurrenceKey     string `json:"occurrence_key,omitempty"`
+	ActorID           string `json:"actor_id,omitempty"`
+	ExpectedRequestID string `json:"expected_request_id,omitempty"`
+	Topic             string `json:"topic,omitempty"`
+	RosterID          string `json:"roster_id,omitempty"`
+	BookTitle         string `json:"book_title,omitempty"`
+	BoardThreadID     string `json:"board_thread_id,omitempty"`
+	BoardChannelID    string `json:"board_channel_id,omitempty"`
+	FacilitatorID     string `json:"facilitator_id,omitempty"`
 }
 
 func runtimeLivingMeetingManualScheduleIDs(ctx context.Context, store interface {
@@ -108,6 +112,14 @@ func runtimeLivingMeetingManualAdmissionHandler(cfg *config.Config, deps *Depend
 		}
 		request, err := decodeRuntimeLivingMeetingManualRequest(w, r)
 		if err != nil {
+			http.Error(w, "invalid meeting request", http.StatusBadRequest)
+			return
+		}
+		if request.Action == runtimeLivingMeetingRetryUnknownReportAction {
+			runtimeLivingMeetingRetryUnknownReport(w, r, cfg, deps, executor, request)
+			return
+		}
+		if request.Action != "" || request.OccurrenceKey != "" || request.ActorID != "" || request.ExpectedRequestID != "" {
 			http.Error(w, "invalid meeting request", http.StatusBadRequest)
 			return
 		}

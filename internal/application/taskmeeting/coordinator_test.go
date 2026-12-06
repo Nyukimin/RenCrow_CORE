@@ -38,6 +38,15 @@ type coordinatorTestStore struct {
 	saves  int
 }
 
+func (p *coordinatorTestStore) FindMeetingOccurrence(_ context.Context, _ domainmeeting.StoreAccess, key domainmeeting.OccurrenceKey) (domainmeeting.Meeting, bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.record.PayloadHash == "" || p.record.Meeting.Key != key {
+		return domainmeeting.Meeting{}, false, nil
+	}
+	return p.record.Meeting, true, nil
+}
+
 func (p *coordinatorTestStore) LoadOrCreateMeetingOccurrence(_ context.Context, _ domainmeeting.StoreAccess, _ domainmeeting.OccurrenceKey, initial domainmeeting.Meeting) (domainmeeting.OccurrenceRecord, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -464,6 +473,23 @@ func TestOpenDueReplayDoesNotResumeAndUnavailablePortsFailClosed(t *testing.T) {
 	}
 	if first.Ready || !first.Unbound || len(first.Unavailable) != 4 {
 		t.Fatalf("missing runtime ports were not exposed as unavailable: %+v", first)
+	}
+}
+
+func TestRetryUnknownReportDoesNotCreateMissingOccurrence(t *testing.T) {
+	ctx, schedule, occurrence, config, access := coordinatorFixture(t)
+	store := &coordinatorTestStore{}
+	coordinator := NewCoordinator(coordinatorTestConfig(config), coordinatorTestAuthority{access}, store,
+		coordinatorTestParticipants{}, coordinatorTestWorld{}, &coordinatorTestConversation{}, nil)
+	_, err := coordinator.RetryUnknownReportGeneration(ctx, ScheduledInput{Schedule: schedule, Occurrence: occurrence}, "kuro",
+		string(modulecore.NewRequestID()), string(modulecore.NewRequestID()), domaintask.TaskMeetingGenerationUnknownReference{})
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("retry for a missing occurrence error = %v, want ErrUnavailable", err)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.record.PayloadHash != "" || store.loads != 0 || store.saves != 0 {
+		t.Fatalf("missing occurrence was created or changed: record=%+v loads=%d saves=%d", store.record, store.loads, store.saves)
 	}
 }
 

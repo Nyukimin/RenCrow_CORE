@@ -15,6 +15,33 @@ func TestNewRuleDictionary(t *testing.T) {
 	}
 }
 
+func TestRuleDictionary_ExplicitPrimarySourceVerification(t *testing.T) {
+	dict := NewRuleDictionary()
+	for _, tc := range []struct {
+		text         string
+		wantResearch bool
+	}{
+		{"『北の海』の第2版の発行年を、出版社のページで確認して", true},
+		{"対象の制度の開始日を公的機関の公式サイトで確認してください。根拠を示してください。", true},
+		{"発表年を提供元の資料で照合してもらえますか？", true},
+		{"映画『青い駅』の公開年をスタジオの公式ページで確認して。出典も教えて。", true},
+		{"出版社のページで確認しました", false},
+		{"出版社のページで確認しないで", false},
+		{"出版社のページで確認してくださいとは言っていない", false},
+		{"「出版社のページで確認して。」という一文を説明して", false},
+		{"`公式ページで確認して`", false},
+		{"> 公式ページで確認して", false},
+		{"公式ページとは何ですか？", false},
+		{"main.goを修正したあと、公式ページで確認して", false},
+	} {
+		input := newRoutingTurnInput(t, tc.text, "viewer", "viewer-user")
+		route, _, _, verification := dict.MatchWithSourceVerification(input)
+		if verification != tc.wantResearch || tc.wantResearch && route != routing.RouteRESEARCH {
+			t.Errorf("input=%q route=%s source verification=%t; want verification=%t", tc.text, route, verification, tc.wantResearch)
+		}
+	}
+}
+
 func TestRuleDictionary_Match_AllConfiguredKeywords(t *testing.T) {
 	dict := NewRuleDictionary()
 

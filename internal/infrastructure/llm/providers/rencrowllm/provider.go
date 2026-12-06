@@ -189,7 +189,7 @@ func (p *GatewayProvider) Generate(ctx context.Context, req llm.GenerateRequest)
 		metadata["logical_outcome_stream"] = req.LogicalOutcomeStream
 		gatewayReq["stream"] = true
 	}
-	if err := addResponseFormat(gatewayReq, req.ResponseFormat); err != nil {
+	if err := addResponseFormat(gatewayReq, req.ResponseFormat, req.ResponseJSONSchema); err != nil {
 		return llm.GenerateResponse{}, err
 	}
 	if err := addReasoningEffort(gatewayReq, req.ReasoningEffort); err != nil {
@@ -906,12 +906,22 @@ func decodeGatewayError(status int, body []byte) error {
 	return &GatewayError{Status: status, Message: http.StatusText(status), CanRetry: status >= 500}
 }
 
-func addResponseFormat(payload map[string]interface{}, format llm.ResponseFormat) error {
+func addResponseFormat(payload map[string]interface{}, format llm.ResponseFormat, schema json.RawMessage) error {
+	if len(schema) > 0 {
+		var object map[string]json.RawMessage
+		if format != llm.ResponseFormatJSONObject || json.Unmarshal(schema, &object) != nil || len(object) == 0 {
+			return fmt.Errorf("response JSON schema requires json_object and a nonempty schema object")
+		}
+	}
 	switch format {
 	case llm.ResponseFormatText:
 		return nil
 	case llm.ResponseFormatJSONObject:
-		payload["response_format"] = map[string]any{"type": string(format)}
+		responseFormat := map[string]any{"type": string(format)}
+		if len(schema) > 0 {
+			responseFormat["schema"] = schema
+		}
+		payload["response_format"] = responseFormat
 		return nil
 	default:
 		return fmt.Errorf("unsupported response format %q", format)

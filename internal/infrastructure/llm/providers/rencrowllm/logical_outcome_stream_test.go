@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/domain/llm"
+	domainrouting "github.com/Nyukimin/RenCrow_CORE/internal/domain/routing"
+	infrarouting "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/routing"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 func logicalOutcomeRequest(onToken llm.StreamCallback, onEvent llm.LogicalOutcomeEventCallback) llm.GenerateRequest {
@@ -149,6 +152,60 @@ func TestGatewayProviderLogicalOutcomeStreamV2CarriesOnlyTerminalBoundaryMetadat
 	metadata, _ := gatewayRequest["rencrow"].(map[string]any)
 	if metadata["logical_outcome_stream"] != llm.LogicalOutcomeStreamV2 {
 		t.Fatalf("rencrow.logical_outcome_stream = %#v, want %q", metadata["logical_outcome_stream"], llm.LogicalOutcomeStreamV2)
+	}
+}
+
+func TestGatewayProviderSendsMioLogicalOutcomeSchema(t *testing.T) {
+	var request map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		writeLogicalSSE(w, "event: retrieval_request\n", `data: {"schema_version":3,"route":"CHAT","requests":[{"source_kind":"research","query":"publisher record","references":[],"information_needed":"publication identifier"}],"thread_boundary":"unknown"}`+"\n\n", "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	provider := NewGatewayProviderWithOptions("", "mio", server.URL, time.Second)
+	classifier := infrarouting.NewLLMClassifier(provider, "")
+	fixedRoute := domainrouting.RouteCHAT
+	classification, err := classifier.ClassifyWithMioTurnOutcome(context.Background(), llm.GenerateRequest{
+		LogicalOutcomeStream:  llm.LogicalOutcomeStreamV2,
+		OnLogicalOutcomeEvent: func(llm.LogicalOutcomeEvent) error { return nil },
+	}, &fixedRoute)
+	if err != nil || len(classification.Outcome.Requests) != 1 || classification.Outcome.Requests[0].SourceKind != "research" {
+		t.Fatalf("classification = %+v, err = %v", classification, err)
+	}
+	format, _ := request["response_format"].(map[string]any)
+	if format["type"] != "json_object" || format["schema"] == nil {
+		t.Fatalf("response_format = %v, want json_object with the Mio outcome schema", format)
+	}
+	compiler := jsonschema.NewCompiler()
+	const resource = "urn:rencrow:mio-outcome-test"
+	if err := compiler.AddResource(resource, format["schema"]); err != nil {
+		t.Fatal(err)
+	}
+	schema, err := compiler.Compile(resource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		content string
+		valid   bool
+	}{
+		{`{"schema_version":3,"route":"CHAT","outcome":{"kind":"retrieve","requests":[{"source_kind":"research","query":"record","references":[],"information_needed":"identifier"}]},"thread_boundary":"unknown"}`, true},
+		{`{"schema_version":3,"route":"CHAT","outcome":{"kind":"answer","text":"Hello!"},"thread_boundary":"keep"}`, true},
+		{`{"schema_version":3,"route":"CHAT","outcome":{"kind":"retrieve","text":"An answer","requests":[]},"thread_boundary":"unknown"}`, false},
+		{`{"schema_version":2,"route":"CHAT","outcome":{"kind":"answer","text":"Hello!"},"thread_boundary":"keep"}`, false},
+		{`{"schema_version":3,"route":"PLAN","outcome":{"kind":"handoff"},"thread_boundary":"new"}`, false},
+		{`{"schema_version":3,"route":"CHAT","outcome":{"kind":"retrieve","requests":[{"source_kind":"unregistered","query":"record","references":[],"information_needed":"identifier"}]},"thread_boundary":"unknown"}`, false},
+	} {
+		var outcome any
+		if err := json.Unmarshal([]byte(tc.content), &outcome); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(outcome); (err == nil) != tc.valid {
+			t.Errorf("schema.Validate(%s) = %v, want valid=%t", tc.content, err, tc.valid)
+		}
 	}
 }
 

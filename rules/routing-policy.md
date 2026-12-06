@@ -54,6 +54,8 @@ command、test、build、deploy、health checkなど運用処理の実行。Rule
 ### RESEARCH
 外部情報の深い調査、資料収集、仕様確認。RuleDictionary例は「リサーチ」「情報を集」「ドキュメントを探」「ウェブ検索で」「原文を取得」「情報収集」。実ActorはMioで、RESEARCH pathから調査応答を作る。Coderへの割当routeではない。
 
+一次資料で事実を確認する明示依頼は、既存の作業ルールに該当しない場合に辞書で確定する。Mioのcombined CHATでは、同じResearch ownerへ型付きの取得要求を渡し、その確定結果を会話に返す。引用・コード内の記述と、確認を依頼していない文はこのルールに含めない。
+
 ### CODE
 より具体的なcoder slotが指定されていない汎用code依頼。`/code`またはclassifierがroute文字列を返した場合に選ばれ得る。通常の自然文code edit ruleはCODE2へ分類する。実ActorはShiroで、CODEはenabled、ready、idleのslotからround-robin選択する。候補全員が利用不能ならその状態を返す。
 

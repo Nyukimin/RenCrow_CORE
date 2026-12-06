@@ -52,7 +52,7 @@ func (c *autonomousExecutionCoordinator) Execute(ctx context.Context, input doma
 		return "", err
 	}
 	sessionID, channel, chatID := turnInputMetadata(input)
-	maxRepair := c.maxRepair()
+	maxRepair := autonomousRouteRepairLimit(route, c.maxRepair())
 	if input.BackendSelection() != domainconversation.BackendSelectionNone {
 		// A turn selected for shiro_native_coding_v1 is delegated once. The repair
 		// loop would start a second Harness Task for the same request (after an
@@ -96,6 +96,15 @@ func (c *autonomousExecutionCoordinator) Execute(ctx context.Context, input doma
 		return result.Response, err
 	}
 	return result.Response, nil
+}
+
+func autonomousRouteRepairLimit(route routing.Route, configured int) int {
+	if route == routing.RouteRESEARCH {
+		// Research owns retries and recovery under the bound run identity.
+		// Generic repair rewrites the request and conflicts with the existing run.
+		return 0
+	}
+	return configured
 }
 
 // verifyNativeCodingAttempt is the verification of an attempt of a turn that was
