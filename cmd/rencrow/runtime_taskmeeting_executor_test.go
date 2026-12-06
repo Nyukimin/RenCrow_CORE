@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -86,14 +87,18 @@ func TestRuntimeLivingManualTopicMeetingRunsEightActorsThroughNativeOwners(t *te
 }
 
 func TestRuntimeLivingManualBookMeetingRunsFourActorsThroughNativeOwners(t *testing.T) {
-	runNativeMeetingFixtureMode(t, "注文の多い料理店", true)
+	runNativeMeetingFixtureMode(t, "注文の多い料理店", true, false)
+}
+
+func TestRuntimeLivingBookMeetingRecoversUnknownReport(t *testing.T) {
+	runNativeMeetingFixtureMode(t, "注文の多い料理店", true, true)
 }
 
 func runNativeMeetingFixture(t *testing.T, topic string) {
-	runNativeMeetingFixtureMode(t, topic, false)
+	runNativeMeetingFixtureMode(t, topic, false, false)
 }
 
-func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode bool) {
+func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode, recoverKuro bool) {
 	t.Helper()
 	setTaskMeetingWorldReadCredential(t)
 	ctx := context.Background()
@@ -166,7 +171,7 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode bool) {
 		t.Fatalf("bind Transport owner to shared queue: %v", err)
 	}
 	transportManager := transportmanager.New(transportStore, actionOwner.manager)
-	provider := &runtimeTaskMeetingFakeProvider{expectedTopic: topic}
+	provider := &runtimeTaskMeetingFakeProvider{expectedTopic: topic, failBookKuro: recoverKuro}
 	bookFacilitatorID := "shiro"
 	if bookMode {
 		provider.concernActor = "midori"
@@ -315,6 +320,47 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode bool) {
 	if err != nil || len(statuses) != 1 || statuses[0].ActorID != statusActor || statuses[0].TaskRef != publicTask.TaskID || statuses[0].Status != domaintask.StatusRunning {
 		t.Fatalf("public self status projection = %+v err=%v, want only the exact public self Task", statuses, err)
 	}
+	ownerCtx, err := executor.withOwnerScope(ctx, resolved.meetingCoordinatorActorID(), resolved.Key.String()+"|verify")
+	if err != nil {
+		t.Fatalf("bind occurrence verification scope: %v", err)
+	}
+	access, err := (runtimeTaskMeetingAuthority{snapshot: resolved}).AuthorizeOccurrence(ownerCtx, resolved.Key, resolved.Config)
+	if err != nil {
+		t.Fatalf("authorize result read: %v", err)
+	}
+	var deliveredBeforeRetry []domainmeeting.Report
+	if recoverKuro {
+		if _, err := executor.ExecuteScheduledOccurrence(ctx, schedule, due); err == nil || provider.failedBookRun == "" {
+			t.Fatalf("Kuro invalid report did not stop execution: %v", err)
+		}
+		stopped, found, err := workstreamStore.FindMeetingOccurrence(ownerCtx, access, resolved.Key)
+		if err != nil || !found || len(stopped.Reports) != 2 || stopped.CurrentTurn == nil || stopped.CurrentTurn.ActorID != "kuro" {
+			t.Fatalf("unexpected meeting after failed report: %+v err=%v", stopped, err)
+		}
+		deliveredBeforeRetry = stopped.Reports
+		deps.taskMeetingOccurrenceExecutor = executor
+		retry := runtimeLivingMeetingManualRequest{
+			Action: runtimeLivingMeetingRetryUnknownReportAction, RequestID: string(modulecore.NewRequestID()), OccurrenceKey: key.String(),
+			ActorID: stopped.CurrentTurn.ActorID, ExpectedRequestID: stopped.CurrentTurn.GenerationRequestID,
+		}
+		body, err := json.Marshal(retry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		handler := withInteractionProfileGuard(runtimeLivingMeetingViewHandler(cfg, deps))
+		for n, want := range []int{http.StatusAccepted, http.StatusConflict} {
+			req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1"+runtimeLivingMeetingViewPath, strings.NewReader(string(body)))
+			req.RemoteAddr = "127.0.0.1:1234"
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-RenCrow-Client", "RenCrow_PORTAL")
+			req.Header.Set(interactionProfileHeader, "portal-living")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, req)
+			if response.Code != want {
+				t.Fatalf("retry %d returned %d: %s", n, response.Code, response.Body.String())
+			}
+		}
+	}
 	if !bookMode {
 		if _, err := executor.ExecuteScheduledOccurrence(ctx, schedule, due); !errors.Is(err, boardcommunication.ErrUnknownOutcome) {
 			t.Fatalf("lost BOARD publication response must remain pending: calls=%d reports=%d answers=%d err=%v", provider.calls, provider.reportCalls, provider.answerCalls, err)
@@ -327,20 +373,17 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode bool) {
 	if result, err := executor.ExecuteScheduledOccurrence(ctx, schedule, due); err != nil || result != taskMeetingSchedulerSafeSummary {
 		t.Fatalf("execute native %d-actor occurrence: result=%q err=%v provider_calls=%d report_calls=%d", actorCount, result, err, provider.calls, provider.reportCalls)
 	}
-	ownerCtx, err := executor.withOwnerScope(ctx, resolved.meetingCoordinatorActorID(), resolved.Key.String()+"|verify")
-	if err != nil {
-		t.Fatalf("bind occurrence verification scope: %v", err)
-	}
-	access, err := (runtimeTaskMeetingAuthority{snapshot: resolved}).AuthorizeOccurrence(ownerCtx, resolved.Key, resolved.Config)
-	if err != nil {
-		t.Fatalf("authorize result read: %v", err)
-	}
 	meeting, found, err := workstreamStore.FindMeetingOccurrence(ownerCtx, access, resolved.Key)
 	if err != nil || !found {
 		t.Fatalf("read persisted meeting: found=%t err=%v", found, err)
 	}
 	if meeting.Status != domainmeeting.StatusCompleted || meeting.FinishEvidence == nil || meeting.FinishEvidence.TranscriptArtifactID.Validate() != nil || len(meeting.Reports) != actorCount || len(meeting.Answers) != 1 {
 		t.Fatalf("meeting terminal projection status=%s reports=%d answers=%d finish=%+v", meeting.Status, len(meeting.Reports), len(meeting.Answers), meeting.FinishEvidence)
+	}
+	for i, report := range deliveredBeforeRetry {
+		if !reflect.DeepEqual(report, meeting.Reports[i]) {
+			t.Fatalf("retry changed prior delivery %d", i)
+		}
 	}
 	var published strings.Builder
 	if bookMode {
@@ -385,23 +428,34 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode bool) {
 	if !strings.Contains(published.String(), meeting.Answers[0].Utterance.Body) {
 		t.Fatal("native BOARD minutes omitted canonical concern answer")
 	}
-	var selfReport *domainmeeting.Report
-	for index := range meeting.Reports {
-		report := &meeting.Reports[index]
-		if report.Utterance.ActorID == statusActor {
-			selfReport = report
-			continue
+	if bookMode {
+		for _, report := range meeting.Reports {
+			if report.Current.State != domainmeeting.ReportFieldNone || report.Next.State != domainmeeting.ReportFieldUndecided || report.Current.TaskRef != nil || report.Next.TaskRef != nil {
+				t.Fatalf("book report retained work status: %+v", report)
+			}
 		}
-		if report.Current.State != domainmeeting.ReportFieldUndecided || report.Next.State != domainmeeting.ReportFieldUndecided || report.Current.TaskRef != nil || report.Next.TaskRef != nil {
-			t.Fatalf("actor %s inferred no work from its partial public status view: current=%+v next=%+v", report.Utterance.ActorID, report.Current, report.Next)
+	} else {
+		var selfReport *domainmeeting.Report
+		for index := range meeting.Reports {
+			report := &meeting.Reports[index]
+			if report.Utterance.ActorID == statusActor {
+				selfReport = report
+				continue
+			}
+			if report.Current.State != domainmeeting.ReportFieldUndecided || report.Next.State != domainmeeting.ReportFieldUndecided || report.Current.TaskRef != nil || report.Next.TaskRef != nil {
+				t.Fatalf("actor %s inferred no work from its partial public status view: current=%+v next=%+v", report.Utterance.ActorID, report.Current, report.Next)
+			}
 		}
-	}
-	if selfReport == nil || selfReport.Current.State != "in_progress" || selfReport.Current.TaskRef == nil || *selfReport.Current.TaskRef != publicTask.TaskID || selfReport.Current.Text != "Working on a public task." || selfReport.Next.State != domainmeeting.ReportFieldUndecided {
-		t.Fatalf("report did not use its supplied public self status: %+v", selfReport)
-	}
-	for _, expected := range []string{"native owner report", "Current: in_progress — Working on a public task.", "Next: undecided"} {
-		if !strings.Contains(selfReport.Utterance.Body, expected) {
-			t.Fatalf("canonical report body omitted structured field %q: %q", expected, selfReport.Utterance.Body)
+		if selfReport == nil || selfReport.Current.State != "in_progress" || selfReport.Current.TaskRef == nil || *selfReport.Current.TaskRef != publicTask.TaskID || selfReport.Current.Text != "Working on a public task." || selfReport.Next.State != domainmeeting.ReportFieldUndecided {
+			t.Fatalf("report did not use its supplied public self status: %+v", selfReport)
+		}
+		for _, expected := range []string{"native owner report", "Current: in_progress — Working on a public task.", "Next: undecided"} {
+			if !strings.Contains(selfReport.Utterance.Body, expected) {
+				t.Fatalf("canonical report body omitted structured field %q: %q", expected, selfReport.Utterance.Body)
+			}
+		}
+		if !strings.Contains(selfReport.Utterance.Body, "Need review timeline before release.") {
+			t.Fatal("canonical report omitted the fixture concern")
 		}
 	}
 	if bookMode {
@@ -409,8 +463,6 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode bool) {
 		if finalReport.Utterance.ActorID != "midori" || len(finalReport.Concerns) != 1 || finalReport.Concerns[0].Description != "Need review timeline before release." || meeting.Answers[0].Utterance.ActorID != bookFacilitatorID {
 			t.Fatalf("four-person close turn did not route the final participant's concern to %s: final=%+v answer=%+v", bookFacilitatorID, finalReport, meeting.Answers[0])
 		}
-	} else if !strings.Contains(selfReport.Utterance.Body, "Need review timeline before release.") {
-		t.Fatal("canonical report omitted the fixture concern")
 	}
 	statusesAfterControls, err := executor.taskMeetingShareableStatuses(ctx, statusActor)
 	if err != nil || len(statusesAfterControls) != 1 || statusesAfterControls[0].TaskRef != publicTask.TaskID || statusesAfterControls[0].Status != domaintask.StatusRunning {
@@ -444,8 +496,12 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode bool) {
 			t.Fatalf("actor %s context did not persist all real message consumptions: status=%s/%s consumed=%d err=%v", actorID, contextTask.Status, contextRun.Status, len(shared.TaskMeetingConsumedMessages), err)
 		}
 	}
-	if provider.calls != actorCount+1 {
-		t.Fatalf("LLM effect calls=%d want %d reports plus one substantive answer", provider.calls, actorCount)
+	wantCalls := actorCount + 1
+	if recoverKuro {
+		wantCalls++
+	}
+	if provider.calls != wantCalls {
+		t.Fatalf("LLM effect calls=%d want %d", provider.calls, wantCalls)
 	}
 	assertRuntimeTaskMeetingActionTransportLineage(t, ctx, taskStore, executor.authorizeTaskState(resolved), actionOwner.manager, transportManager, rootTask, meeting, provider.lineage)
 	active := -1
@@ -527,7 +583,7 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode bool) {
 	if result, err := executor.ExecuteScheduledOccurrence(ctx, schedule, due); err != nil || result != taskMeetingSchedulerSafeSummary {
 		t.Fatalf("replay completed occurrence after owner restart: result=%q err=%v", result, err)
 	}
-	if provider.calls != actorCount+1 || len(provider.lineage) != actorCount+1 {
+	if provider.calls != wantCalls || len(provider.lineage) != actorCount+1 {
 		t.Fatalf("completed receipt replay repeated provider work: calls=%d lineage=%d", provider.calls, len(provider.lineage))
 	}
 	if bookMode && bookBoard.sendCount() != bookBoardSendsBeforeReplay {
@@ -777,6 +833,8 @@ func assertRuntimeTaskMeetingActionTransportLineage(
 }
 
 type runtimeTaskMeetingFakeProvider struct {
+	failBookKuro   bool
+	failedBookRun  modulecore.RunID
 	expectedTopic  string
 	concernActor   string
 	bookClosing    string
@@ -844,6 +902,32 @@ func (p *runtimeTaskMeetingFakeProvider) Generate(ctx context.Context, request l
 	}
 	if _, err := receiptOwner.CompleteResponse(ctx, transportRequest.RequestID, "fixture-llm-response"); err != nil {
 		return llm.GenerateResponse{}, err
+	}
+	if p.bookClosing != "" {
+		var prompt struct {
+			Purpose  domaintask.TaskMeetingPurpose            `json:"purpose"`
+			ActorID  string                                   `json:"actor_id"`
+			Statuses []domainagent.TaskMeetingShareableStatus `json:"shareable_statuses"`
+		}
+		if err := json.Unmarshal([]byte(request.Messages[0].Content), &prompt); err != nil {
+			return llm.GenerateResponse{}, err
+		}
+		if prompt.Purpose == domaintask.TaskMeetingPurposeReport {
+			if len(prompt.Statuses) != 0 {
+				return llm.GenerateResponse{}, errors.New("book prompt disclosed a work status")
+			}
+			if prompt.ActorID == "kuro" && p.failBookKuro {
+				p.failBookKuro = false
+				p.failedBookRun = identity.RunID
+				return llm.GenerateResponse{Content: `{"body":"","concerns":[]}`}, nil
+			}
+			p.lineage = append(p.lineage, lineage)
+			p.reportCalls++
+			if prompt.ActorID == p.concernActor {
+				return llm.GenerateResponse{Content: `{"body":"native owner report","concerns":[{"description":"Need review timeline before release."}]}`}, nil
+			}
+			return llm.GenerateResponse{Content: `{"body":"native owner report","concerns":[]}`}, nil
+		}
 	}
 	p.lineage = append(p.lineage, lineage)
 	if strings.Contains(request.SystemPrompt, "Report schema:") {
