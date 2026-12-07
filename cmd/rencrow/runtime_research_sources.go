@@ -450,7 +450,7 @@ func configureResearchSources(cfg config.ResearchConfig, web *coreresearch.Adapt
 				}
 			}
 			if !slices.Contains(cfg.PermittedProviders, provider.MediaWikiID) || len(routes.publisherPrefixes) == 0 {
-				return nil, nil, fmt.Errorf("Research provider %q requires MediaWiki and explicit retention and primary host approval for a supported work source", id)
+				return nil, nil, fmt.Errorf("Research provider %q requires MediaWiki and configured retention and primary host allowlists for a supported work source", id)
 			}
 			source, err := provider.NewMediaWiki(cfg.MediaWikiSite, provider.Policy{}, nil)
 			if err != nil {
@@ -465,7 +465,7 @@ func configureResearchSources(cfg config.ResearchConfig, web *coreresearch.Adapt
 			for name, index := range cfg.MovieCreditCatalogs {
 				retained, primary := policy(context.Background(), c.Candidate{ProviderID: id, SourceKind: "web", URL: index})
 				if name == "" || strings.TrimSpace(name) != name || !retained || !primary {
-					return nil, nil, fmt.Errorf("Research %q requires a named HTTPS movie catalog on an explicitly approved primary and retention host", id)
+					return nil, nil, fmt.Errorf("Research %q requires a named HTTPS movie catalog whose host is listed in the configured primary and provider retention host allowlists", id)
 				}
 			}
 			routes.movieCreditCatalogs = cfg.MovieCreditCatalogs

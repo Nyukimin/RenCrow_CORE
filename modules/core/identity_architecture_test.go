@@ -1223,6 +1223,109 @@ func TestStep15SchedulerLegacyFieldsAreBanned(t *testing.T) {
 	canonicalArchitectureFail(t, "Step15 owner packages must not retain legacy Scheduler/Heartbeat identity fields", violations)
 }
 
+// TaskMeeting occurrence identity retains its request ID independently of the
+// retired Step16 queue checkpoint receipt request identity. These exceptions
+// pin that separate contract to the current persistence readers and validator.
+const (
+	step16TaskMeetingPersistencePath        = "internal/infrastructure/persistence/workstream/task_meeting.go"
+	step16TaskMeetingMinutesPersistencePath = "internal/infrastructure/persistence/workstream/task_meeting_minutes.go"
+)
+
+type step16TokenAllowance struct {
+	relative string
+	function string
+	tokens   []string
+	line     string
+}
+
+var step16TaskMeetingTokenAllowances = []step16TokenAllowance{
+	{relative: step16TaskMeetingPersistencePath, function: "findMeetingOccurrence", tokens: []string{"request_id"}, line: strings.TrimSpace("\tquery := `SELECT payload FROM artifact WHERE workstream_id = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.artifact_type') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.schedule_id') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.local_date') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.slot') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.timezone') END = ? AND COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.request_id') END, '') = ?`")},
+	{relative: step16TaskMeetingPersistencePath, function: "findMeetingOccurrence", tokens: []string{"RequestID"}, line: strings.TrimSpace("\trows, err := queryer.QueryContext(ctx, query, workstreamID, taskMeetingOccurrenceArtifactType, string(key.ScheduleID), key.LocalDate, key.Slot, key.Timezone, key.RequestID)")},
+	{relative: step16TaskMeetingPersistencePath, function: "meetingOccurrenceExistsOutsideWorkstream", tokens: []string{"request_id"}, line: strings.TrimSpace("\tquery := `SELECT 1 FROM artifact WHERE COALESCE(workstream_id, '') <> ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.artifact_type') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.schedule_id') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.local_date') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.slot') END = ? AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.timezone') END = ? AND COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload, '$.payload.key.request_id') END, '') = ? LIMIT 1`")},
+	{relative: step16TaskMeetingPersistencePath, function: "meetingOccurrenceExistsOutsideWorkstream", tokens: []string{"RequestID"}, line: strings.TrimSpace("\terr := queryer.QueryRowContext(ctx, query, workstreamID, taskMeetingOccurrenceArtifactType, string(key.ScheduleID), key.LocalDate, key.Slot, key.Timezone, key.RequestID).Scan(&one)")},
+	{relative: step16TaskMeetingMinutesPersistencePath, function: "ListTaskMeetingOccurrenceSummaries", tokens: []string{"request_id"}, line: strings.TrimSpace("\t\tselection += ` AND COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.key.request_id') END,'')=''`")},
+	{relative: step16TaskMeetingMinutesPersistencePath, function: "findTaskMeetingOccurrenceWorkstream", tokens: []string{"request_id"}, line: strings.TrimSpace("\t\tAND COALESCE(CASE WHEN json_valid(a.payload) THEN json_extract(a.payload,'$.payload.key.request_id') END,'')=?")},
+	{relative: step16TaskMeetingMinutesPersistencePath, function: "findTaskMeetingOccurrenceWorkstream", tokens: []string{"RequestID"}, line: strings.TrimSpace("\t\townerUserID, string(key.ScheduleID), key.LocalDate, key.Slot, key.Timezone, key.RequestID)")},
+	{relative: step16TaskMeetingMinutesPersistencePath, function: "findTaskMeetingMinutesReference", tokens: []string{"request_id", "RequestID"}, line: strings.TrimSpace("\trows, err := db.QueryContext(ctx, `SELECT artifact_id,created_at,payload FROM artifact WHERE workstream_id=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.artifact_type') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.schedule_id') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.local_date') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.slot') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.timezone') END=? AND COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.request_id') END,'')=?`, string(workstreamID), taskMeetingMinutesArtifactType, string(summary.Key.ScheduleID), summary.Key.LocalDate, summary.Key.Slot, summary.Key.Timezone, summary.Key.RequestID)")},
+	{relative: step16TaskMeetingMinutesPersistencePath, function: "validateTaskMeetingMinutesOccurrenceProof", tokens: []string{"RequestID"}, line: strings.TrimSpace("\t\t\tproof.RequestID != transcript.TranscriptRequestID || proof.RegistrationEvidenceID != ref.RegistrationEvidenceID || proof.ConfigRevision != ref.ConfigRevision ||")},
+	{relative: step16TaskMeetingMinutesPersistencePath, function: "findTaskMeetingMinutesTx", tokens: []string{"request_id", "RequestID"}, line: strings.TrimSpace("\trows, err := tx.QueryContext(ctx, `SELECT artifact_id,created_at,payload FROM artifact WHERE workstream_id=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.artifact_type') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.schedule_id') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.local_date') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.slot') END=? AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.timezone') END=? AND COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.payload.transcript.occurrence_key.request_id') END,'')=? ORDER BY created_at`, workstreamID, taskMeetingMinutesArtifactType, string(key.ScheduleID), key.LocalDate, key.Slot, key.Timezone, key.RequestID)")},
+	{relative: step16TaskMeetingMinutesPersistencePath, function: "validateTaskMeetingMinutesTranscript", tokens: []string{"RequestID"}, line: strings.TrimSpace("\t\t(transcript.Topic == \"\") != (transcript.Proposer == \"\") || (transcript.Topic == \"\") != (transcript.OccurrenceKey.RequestID == \"\") || transcript.Topic != \"\" && (!domainmeeting.ValidTopic(transcript.Topic) || transcript.Proposer != domainmeeting.TopicProposer) ||")},
+}
+
+func step16FunctionNameAtLine(file *ast.File, fileSet *token.FileSet, lineNumber int) string {
+	if file == nil || fileSet == nil {
+		return ""
+	}
+	for _, declaration := range file.Decls {
+		function, ok := declaration.(*ast.FuncDecl)
+		if !ok || function.Body == nil {
+			continue
+		}
+		startLine := fileSet.Position(function.Body.Pos()).Line
+		endLine := fileSet.Position(function.Body.End()).Line
+		if lineNumber >= startLine && lineNumber <= endLine {
+			return function.Name.Name
+		}
+	}
+	return ""
+}
+
+func step16TaskMeetingRequestIDTokenAllowed(relative string, function string, token string, line string) bool {
+	trimmed := strings.TrimSpace(line)
+	for _, allowance := range step16TaskMeetingTokenAllowances {
+		if allowance.relative != relative || allowance.function != function || allowance.line != trimmed {
+			continue
+		}
+		for _, allowedToken := range allowance.tokens {
+			if token == allowedToken {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestStep16TaskMeetingRequestIDAllowanceIsNarrow(t *testing.T) {
+	allowedLine := func(relative string, function string, token string) string {
+		t.Helper()
+		for _, allowance := range step16TaskMeetingTokenAllowances {
+			if allowance.relative != relative || allowance.function != function {
+				continue
+			}
+			for _, allowedToken := range allowance.tokens {
+				if allowedToken == token {
+					return allowance.line
+				}
+			}
+		}
+		t.Fatalf("missing test allowance for %s:%s:%s", relative, function, token)
+		return ""
+	}
+	keyLine := allowedLine(step16TaskMeetingPersistencePath, "findMeetingOccurrence", "RequestID")
+	sqlLine := allowedLine(step16TaskMeetingPersistencePath, "findMeetingOccurrence", "request_id")
+	proofLine := allowedLine(step16TaskMeetingMinutesPersistencePath, "validateTaskMeetingMinutesOccurrenceProof", "RequestID")
+	tests := []struct {
+		name, relative, function, token, line string
+		want                                  bool
+	}{
+		{name: "approved key selector", relative: step16TaskMeetingPersistencePath, function: "findMeetingOccurrence", token: "RequestID", line: keyLine, want: true},
+		{name: "approved occurrence SQL path", relative: step16TaskMeetingPersistencePath, function: "findMeetingOccurrence", token: "request_id", line: sqlLine, want: true},
+		{name: "approved proof correlation", relative: step16TaskMeetingMinutesPersistencePath, function: "validateTaskMeetingMinutesOccurrenceProof", token: "RequestID", line: proofLine, want: true},
+		{name: "same-line receipt selector", relative: step16TaskMeetingPersistencePath, function: "findMeetingOccurrence", token: "RequestID", line: strings.Replace(keyLine, "key.RequestID)", "key.RequestID, receipt.RequestID)", 1), want: false},
+		{name: "same-line alternate SQL field", relative: step16TaskMeetingPersistencePath, function: "findMeetingOccurrence", token: "request_id", line: strings.Replace(sqlLine, "'$.payload.key.request_id'", "'$.payload.key.request_id', '$.payload.receipt.request_id'", 1), want: false},
+		{name: "same proof line with extra receipt", relative: step16TaskMeetingMinutesPersistencePath, function: "validateTaskMeetingMinutesOccurrenceProof", token: "RequestID", line: proofLine + " receipt.RequestID != \"\" ||", want: false},
+		{name: "wrong function scope", relative: step16TaskMeetingPersistencePath, function: "otherFunction", token: "RequestID", line: keyLine, want: false},
+		{name: "wrong file scope", relative: "internal/infrastructure/persistence/workstream/other.go", function: "findMeetingOccurrence", token: "RequestID", line: keyLine, want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := step16TaskMeetingRequestIDTokenAllowed(test.relative, test.function, test.token, test.line); got != test.want {
+				t.Fatalf("request ID allowance = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
 func TestStep16QueueCheckpointReceiptLegacyFieldsAreBanned(t *testing.T) {
 	repoRoot := canonicalArchitectureRepoRoot(t)
 	superagentTokens := []string{
@@ -1246,23 +1349,22 @@ func TestStep16QueueCheckpointReceiptLegacyFieldsAreBanned(t *testing.T) {
 		return strings.Contains(relative, "step16queuecheckpointreceiptmigration") ||
 			strings.Contains(relative, "rencrow-step16-queue-checkpoint-receipt-migrate")
 	}
-	allowToken := func(relative string, lineNumber int, token string) bool {
+	allowToken := func(relative string, function string, lineNumber int, token string, line string) bool {
 		if relative == "internal/infrastructure/persistence/superagent/sqlite_store.go" &&
 			token == "queue_id" && strings.Contains(lineAt(repoRoot, relative, lineNumber), "RENAME COLUMN") {
 			return true
 		}
-		// Meeting minutes references correlate the artifact to the transcript
-		// request. This is not the retired queue checkpoint receipt identity.
-		if relative == "internal/infrastructure/persistence/workstream/task_meeting_minutes.go" &&
-			token == "RequestID" && strings.TrimSpace(lineAt(repoRoot, relative, lineNumber)) ==
-			"proof.RequestID != transcript.TranscriptRequestID || proof.RegistrationEvidenceID != ref.RegistrationEvidenceID || proof.ConfigRevision != ref.ConfigRevision ||" {
-			return true
-		}
-		return false
+		return step16TaskMeetingRequestIDTokenAllowed(relative, function, token, line)
 	}
 	checkContent := func(relative string, content []byte, tokens []string) {
 		if shouldSkip(relative) {
 			return
+		}
+		var fileSet *token.FileSet
+		var parsed *ast.File
+		if relative == step16TaskMeetingPersistencePath || relative == step16TaskMeetingMinutesPersistencePath {
+			fileSet = token.NewFileSet()
+			parsed, _ = parser.ParseFile(fileSet, relative, content, 0)
 		}
 		for lineNumber, line := range strings.Split(string(content), "\n") {
 			trimmed := strings.TrimSpace(line)
@@ -1271,7 +1373,8 @@ func TestStep16QueueCheckpointReceiptLegacyFieldsAreBanned(t *testing.T) {
 			}
 			for _, token := range tokens {
 				if canonicalSourceContainsToken(line, token) {
-					if allowToken(relative, lineNumber+1, token) {
+					function := step16FunctionNameAtLine(parsed, fileSet, lineNumber+1)
+					if allowToken(relative, function, lineNumber+1, token, line) {
 						continue
 					}
 					violations = append(violations, fmt.Sprintf("%s:%d:legacy-step16:%s", relative, lineNumber+1, token))

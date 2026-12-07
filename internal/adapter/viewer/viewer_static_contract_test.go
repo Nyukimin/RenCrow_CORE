@@ -805,7 +805,7 @@ func TestViewerStaticContractInvestmentUsesTradeOwnerProjection(t *testing.T) {
 		t.Fatalf("read investment.js: %v", err)
 	}
 	js := string(data)
-	if !strings.Contains(js, "fetch('/viewer/trade/status") {
+	if !strings.Contains(js, "return read('/viewer/trade/status')") {
 		t.Fatal("Investment tab must read the canonical RenCrow_TRADE status projection")
 	}
 	for _, forbidden := range []string{
