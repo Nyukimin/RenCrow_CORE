@@ -19,6 +19,23 @@ func (f searchBrowserStub) Run(ctx context.Context, req browseractor.RunRequest)
 	return f(ctx, req)
 }
 
+func TestGoogleBrowserSearchHardCapsResults(t *testing.T) {
+	provider := NewGoogleBrowserSearchProvider(searchBrowserStub(func(_ context.Context, req browseractor.RunRequest) (browseractor.RunResponse, error) {
+		page := &browseractor.Capture{Kind: "links", SourceURL: req.StartURL}
+		for i := range 15 {
+			page.Links = append(page.Links, browseractor.CaptureLink{
+				URL: fmt.Sprintf("https://example.org/%d", i), Title: fmt.Sprintf("Result %d", i),
+			})
+		}
+		return browseractor.RunResponse{Status: browseractor.StatusCompleted, FinalURL: req.StartURL,
+			Actions: []browseractor.ActionResult{{Type: "capture", Status: browseractor.StatusCompleted, Capture: page}}}, nil
+	}))
+	got, err := provider.Search(context.Background(), modulewebgather.SearchRequest{Query: "query", Limit: 20})
+	if err != nil || len(got.Results) != 10 {
+		t.Fatalf("got %d results, want 10: %v", len(got.Results), err)
+	}
+}
+
 func TestGoogleBrowserSearchCapturesOnlyFirstPage(t *testing.T) {
 	query := "映画 本 & 著者"
 	inViewport := true

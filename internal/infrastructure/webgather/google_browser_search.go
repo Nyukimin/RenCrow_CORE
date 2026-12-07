@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/Nyukimin/RenCrow_CORE/modules/browseractor"
 	modulewebgather "github.com/Nyukimin/RenCrow_CORE/modules/webgather"
@@ -26,11 +27,12 @@ type searchBrowserRunner interface {
 }
 
 type GoogleBrowserSearchProvider struct {
-	browser searchBrowserRunner
+	browser  searchBrowserRunner
+	cooldown googleCooldown
 }
 
 func NewGoogleBrowserSearchProvider(browser searchBrowserRunner) *GoogleBrowserSearchProvider {
-	return &GoogleBrowserSearchProvider{browser: browser}
+	return &GoogleBrowserSearchProvider{browser: browser, cooldown: googleCooldown{now: time.Now}}
 }
 
 func (p *GoogleBrowserSearchProvider) Search(ctx context.Context, req modulewebgather.SearchRequest) (modulewebgather.SearchResponse, error) {
@@ -38,6 +40,19 @@ func (p *GoogleBrowserSearchProvider) Search(ctx context.Context, req modulewebg
 	if p == nil || p.browser == nil || query == "" {
 		return modulewebgather.SearchResponse{}, modulewebgather.NewError(modulewebgather.ErrFetchFailed, "Google browser search requires a browser and query")
 	}
+	if err := ctx.Err(); err != nil {
+		return modulewebgather.SearchResponse{}, err
+	}
+	state, code := p.cooldown.begin()
+	if code != "" {
+		observation := &modulewebgather.BrowserSearchObservation{PageState: "cooldown", ErrorCode: code, HTTPStatus: state.LastHTTPStatus}
+		state.annotate(observation)
+		return modulewebgather.SearchResponse{Query: query, Provider: modulewebgather.GoogleBrowserSearchProvider, Browser: observation},
+			modulewebgather.NewError(modulewebgather.ErrFetchFailed, "Google browser search: "+code)
+	}
+	var observation *modulewebgather.BrowserSearchObservation
+	var retryAfter string
+	defer func() { p.cooldown.finish(observation, retryAfter) }()
 	params := url.Values{"q": {query}}
 	if language := strings.TrimSpace(req.Language); language != "" {
 		params.Set("hl", language)
@@ -50,11 +65,12 @@ func (p *GoogleBrowserSearchProvider) Search(ctx context.Context, req modulewebg
 		return modulewebgather.SearchResponse{}, modulewebgather.NewError(modulewebgather.ErrFetchFailed, "Google browser search could not allocate temporary receipts")
 	}
 	defer os.RemoveAll(artifacts)
+	startURL := GoogleBrowserSearchOrigin + "/search?" + params.Encode()
 
 	response, err := p.browser.Run(ctx, browseractor.RunRequest{
 		SchemaVersion:  browseractor.SchemaVersion,
 		Goal:           "Read the first Google web search results page",
-		StartURL:       GoogleBrowserSearchOrigin + "/search?" + params.Encode(),
+		StartURL:       startURL,
 		Headless:       true,
 		AllowedOrigins: []string{GoogleBrowserSearchOrigin},
 		ArtifactDir:    artifacts,
@@ -62,13 +78,11 @@ func (p *GoogleBrowserSearchProvider) Search(ctx context.Context, req modulewebg
 		MaskSecrets:    true,
 		Actions: []browseractor.Action{
 			{Type: "open"},
-			{Type: "capture", Selector: googleResultScope, Value: "links", CaptureText: true},
+			{Type: "capture", Selector: googleResultScope, Value: "links", CaptureText: true, LinkSelector: "a[href]:has(h3)",
+				LinkContainerSelector: ".MjjYud, .g", LinkSnippetSelector: "[data-sncf], .VwiC3b, .IsZvec"},
 		},
 	})
-	if ctx.Err() != nil {
-		return modulewebgather.SearchResponse{}, ctx.Err()
-	}
-	observation := &modulewebgather.BrowserSearchObservation{HTTPStatus: response.DocumentHTTPStatus}
+	observation = &modulewebgather.BrowserSearchObservation{HTTPStatus: response.DocumentHTTPStatus}
 	search := modulewebgather.SearchResponse{Query: query, Provider: modulewebgather.GoogleBrowserSearchProvider, Browser: observation}
 	fail := func(state string) (modulewebgather.SearchResponse, error) {
 		observation.PageState = state
@@ -93,14 +107,19 @@ func (p *GoogleBrowserSearchProvider) Search(ctx context.Context, req modulewebg
 	}
 	if page, parseErr := url.Parse(response.FinalURL); parseErr == nil && page.User == nil && page.Scheme == "https" {
 		switch {
-		case strings.EqualFold(page.Host, "consent.google.com"):
+		case strings.EqualFold(page.Host, "consent.google.com") && observation.HTTPStatus != http.StatusTooManyRequests:
 			return fail("consent")
 		case strings.EqualFold(page.Host, "www.google.com") && strings.HasPrefix(page.Path, "/sorry/"):
+			retryAfter = googleRetryAfterReceipt(artifacts, startURL, response.FinalURL)
 			return fail("challenge")
 		}
 	}
 	if observation.HTTPStatus == http.StatusTooManyRequests {
+		retryAfter = googleRetryAfterReceipt(artifacts, startURL, response.FinalURL)
 		return fail("rate_limited")
+	}
+	if ctx.Err() != nil {
+		return modulewebgather.SearchResponse{}, ctx.Err()
 	}
 	if observation.HTTPStatus >= http.StatusBadRequest {
 		return fail("http_error")
@@ -161,6 +180,7 @@ func googleSearchResults(links []browseractor.CaptureLink, limit int) ([]modulew
 	if limit <= 0 {
 		limit = modulewebgather.DefaultSearchLimit
 	}
+	limit = min(limit, modulewebgather.GoogleBrowserResultLimit)
 	results := make([]modulewebgather.SearchResult, 0, len(links))
 	observed := make([]modulewebgather.BrowserSearchLinkObservation, 0, len(links))
 	seen := make(map[string]bool, len(links))
@@ -180,7 +200,7 @@ func googleSearchResults(links []browseractor.CaptureLink, limit int) ([]modulew
 		}
 		seen[destination] = true
 		results = append(results, modulewebgather.SearchResult{
-			URL: destination, Title: title, Rank: len(results) + 1, SourceEngine: modulewebgather.GoogleBrowserSearchProvider,
+			URL: destination, Title: title, Snippet: strings.TrimSpace(link.Snippet), Rank: len(results) + 1, SourceEngine: modulewebgather.GoogleBrowserSearchProvider,
 		})
 	}
 	return results, observed

@@ -27,6 +27,7 @@ type SearchRequest struct {
 	Freshness string `json:"freshness"`
 	Namespace string `json:"namespace"`
 	Refresh   bool   `json:"refresh"`
+	CacheOnly bool   `json:"-"`
 }
 
 type SearchResult struct {
@@ -50,6 +51,9 @@ type BrowserSearchObservation struct {
 	PageState        string                         `json:"page_state"`
 	HTTPStatus       int                            `json:"http_status,omitempty"`
 	ErrorCode        string                         `json:"error_code,omitempty"`
+	CacheHit         bool                           `json:"cache_hit"`
+	RestObservedAt   *time.Time                     `json:"rest_observed_at,omitempty"`
+	RestUntil        *time.Time                     `json:"rest_until,omitempty"`
 	CaptureTruncated bool                           `json:"capture_truncated,omitempty"`
 	Links            []BrowserSearchLinkObservation `json:"links,omitempty"`
 }

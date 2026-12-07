@@ -69,6 +69,15 @@ func ValidateAction(action Action) error {
 	if action.CaptureText && (action.Type != "capture" || action.Value != "links") {
 		return fmt.Errorf("capture_text requires link capture")
 	}
+	if action.LinkSelector != "" && (action.Type != "capture" || action.Value != "links" || strings.TrimSpace(action.LinkSelector) == "") {
+		return fmt.Errorf("link_selector requires a CSS selector on a link capture")
+	}
+	if action.LinkContainerSelector != "" || action.LinkSnippetSelector != "" {
+		if action.Type != "capture" || action.Value != "links" ||
+			strings.TrimSpace(action.LinkContainerSelector) == "" || strings.TrimSpace(action.LinkSnippetSelector) == "" {
+			return fmt.Errorf("link snippet capture requires both CSS selectors on a link capture")
+		}
+	}
 	switch strings.TrimSpace(action.Type) {
 	case "open", "snapshot", "close":
 		return nil

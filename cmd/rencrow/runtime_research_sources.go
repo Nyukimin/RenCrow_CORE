@@ -82,6 +82,8 @@ type researchSources struct {
 	publisherLinks            researchPublisherLinkFinder
 	googleResultLinks         researchGoogleResultLinks
 	googleCustomSearchEnabled bool
+	googleBrowserEnabled      bool
+	searxng                   c.Capability
 	publisherPrefixes         map[string]bool
 	movieCreditCatalogs       map[string]string
 	registeredPrimary         *registeredPrimaryDiscovery
@@ -89,6 +91,14 @@ type researchSources struct {
 }
 
 func (s *researchSources) discoveryEligible(input engine.DiscoveryRequest) bool {
+	if s.googleBrowserEnabled && input.Request.Provider == "" {
+		switch input.Provider.ProviderID {
+		case "searxng", "bing_rss", "bing_news_rss", "yacy", "local_cache":
+			// Google owns the ordinary web slot. Explicit requests keep
+			// their configured provider and specialized routes stay eligible.
+			return false
+		}
+	}
 	if input.FollowUp {
 		switch input.Provider.ProviderID {
 		case modulewebgather.GoogleBrowserSearchProvider, modulewebgather.GoogleCustomSearchProvider, modulewebgather.PublicWebSearchProvider, "bing_rss", "bing_news_rss", "searxng", "yacy", "local_cache":
@@ -154,7 +164,13 @@ func (s *researchSources) Discover(ctx context.Context, req engine.DiscoveryRequ
 			req.Request.Query = googlePublisherSearchQuery(req.Request, title, prefix)
 		}
 	}
-	result, err := source.Discover(ctx, req)
+	var result engine.DiscoveryResult
+	var err error
+	if req.Provider.ProviderID == modulewebgather.GoogleBrowserSearchProvider && s.googleBrowserEnabled {
+		result, err = s.discoverGoogleOrSearXNG(ctx, source, req)
+	} else {
+		result, err = source.Discover(ctx, req)
+	}
 	if officialGoogle && err == nil && result.Code == "" && title != "" {
 		result.Candidates, err = s.googlePublisherCandidates(ctx, req, result.Candidates, title, prefix)
 		if err != nil {
@@ -171,7 +187,9 @@ func (s *researchSources) Discover(ctx context.Context, req engine.DiscoveryRequ
 		} else if len(result.Candidates) > 0 && routing.ExplicitNamedPublisherFeed(req.Request.Objective) {
 			feeds, feedErr := s.registeredPrimary.matchingFeeds(ctx, req.Request.Objective)
 			if feedErr != nil {
-				return engine.DiscoveryResult{Code: "registry_unavailable", Browser: result.Browser}, feedErr
+				result.Candidates = nil
+				result.Code = "registry_unavailable"
+				return result, feedErr
 			}
 			result.Candidates = slices.DeleteFunc(result.Candidates, func(candidate c.Candidate) bool {
 				target := primaryRegisteredURL(candidate.URL)
@@ -208,6 +226,40 @@ func (s *researchSources) Discover(ctx context.Context, req engine.DiscoveryRequ
 			retained, primary := s.policy(ctx, candidate)
 			return !retained || !primary
 		})
+	}
+	return result, err
+}
+
+func (s *researchSources) discoverGoogleOrSearXNG(ctx context.Context, source researchSourcePort, req engine.DiscoveryRequest) (engine.DiscoveryResult, error) {
+	const google = modulewebgather.GoogleBrowserSearchProvider
+	var priorRest *c.BrowserSearchObservation
+	var searxngUnavailable bool
+	for _, attempt := range req.PriorAttempts {
+		if attempt.RequestedProviderID == google && attempt.FallbackReason == "google_resting" {
+			priorRest = attempt.Browser
+			searxngUnavailable = searxngUnavailable || attempt.Code == "searxng_unavailable"
+		}
+	}
+	req.CacheOnly = priorRest != nil
+	result, err := source.Discover(ctx, req)
+	browser := result.Browser
+	if ctx.Err() != nil || browser == nil || (browser.PageState != "cooldown" && browser.ErrorCode != "google_rest_today") {
+		return result, err
+	}
+	if priorRest != nil && browser.RestObservedAt == nil {
+		browser = priorRest
+	}
+	if !s.searxng.Ready || searxngUnavailable {
+		return engine.DiscoveryResult{
+			ProviderID: "searxng", FallbackReason: "google_resting", Code: "searxng_unavailable", Browser: browser,
+		}, nil
+	}
+	req.Provider = s.searxng
+	req.CacheOnly = false
+	result, err = source.Discover(ctx, req)
+	result.ProviderID, result.FallbackReason, result.Browser = "searxng", "google_resting", browser
+	if err != nil {
+		result.Code = "searxng_unavailable"
 	}
 	return result, err
 }
@@ -373,6 +425,10 @@ func configureResearchSources(cfg config.ResearchConfig, web *coreresearch.Adapt
 			}
 			fetchText = directFetchReady
 		case modulewebgather.GoogleBrowserSearchProvider:
+			if !cfg.GoogleBrowserEnabled() {
+				continue
+			}
+			routes.googleBrowserEnabled = true
 			fetchText = directFetchReady
 		case modulewebgather.PublicWebSearchProvider:
 			fetchText = directFetchReady
@@ -455,7 +511,11 @@ func configureResearchSources(cfg config.ResearchConfig, web *coreresearch.Adapt
 		default:
 			return nil, nil, fmt.Errorf("research provider %q is not a registered free acquisition route", id)
 		}
-		caps = append(caps, c.Capability{ProviderID: id, SourceKinds: kinds, Search: true, FetchText: fetchText, Enabled: true, Ready: true, FreeAllowed: true, RequiresURL: id == "rss_atom" || id == "sitemap"})
+		capability := c.Capability{ProviderID: id, SourceKinds: kinds, Search: true, FetchText: fetchText, Enabled: true, Ready: true, FreeAllowed: true, RequiresURL: id == "rss_atom" || id == "sitemap"}
+		caps = append(caps, capability)
+		if id == "searxng" {
+			routes.searxng = capability
+		}
 	}
 	return routes, caps, nil
 }
@@ -464,7 +524,7 @@ func configureResearchSources(cfg config.ResearchConfig, web *coreresearch.Adapt
 // administrator-owned. Give Research its own map so the worker's existing
 // web_gather search catalog retains its independent provider policy.
 func configureResearchSearchProviders(cfg *config.Config, webProviders map[string]modulewebgather.SearchProvider) (map[string]modulewebgather.SearchProvider, error) {
-	browser := slices.Contains(cfg.Research.PermittedProviders, modulewebgather.GoogleBrowserSearchProvider)
+	browser := cfg.Research.GoogleBrowserEnabled() && slices.Contains(cfg.Research.PermittedProviders, modulewebgather.GoogleBrowserSearchProvider)
 	official := slices.Contains(cfg.Research.PermittedProviders, modulewebgather.GoogleCustomSearchProvider)
 	if !browser && !official {
 		return webProviders, nil
@@ -478,7 +538,7 @@ func configureResearchSearchProviders(cfg *config.Config, webProviders map[strin
 	}
 	if browser {
 		runner := browseractorinfra.NewRunner(browserActorConfigFromRuntime(cfg.BrowserActor))
-		providers[modulewebgather.GoogleBrowserSearchProvider] = webgatherinfra.NewGoogleBrowserSearchProvider(runner)
+		providers[modulewebgather.GoogleBrowserSearchProvider] = webgatherinfra.NewGoogleBrowserSearchProvider(runner).WithPersistentCooldown(cfg.Research.ArtifactRoot)
 	}
 	if official {
 		if err := validateGoogleCustomSearchProjectLimit(cfg.Research); err != nil {

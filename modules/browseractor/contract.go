@@ -32,15 +32,18 @@ type RunRequest struct {
 }
 
 type Action struct {
-	Type        string `json:"type"`
-	CaptureText bool   `json:"capture_text,omitempty"`
-	Selector    string `json:"selector,omitempty"`
-	Value       string `json:"value,omitempty"`
-	Key         string `json:"key,omitempty"`
-	Name        string `json:"name,omitempty"`
-	TimeoutMS   int    `json:"timeout_ms,omitempty"`
-	StartMS     int64  `json:"start_ms,omitempty"`
-	MaxPlayMS   int    `json:"max_play_ms,omitempty"`
+	Type                  string `json:"type"`
+	CaptureText           bool   `json:"capture_text,omitempty"`
+	LinkSelector          string `json:"link_selector,omitempty"`
+	LinkContainerSelector string `json:"link_container_selector,omitempty"`
+	LinkSnippetSelector   string `json:"link_snippet_selector,omitempty"`
+	Selector              string `json:"selector,omitempty"`
+	Value                 string `json:"value,omitempty"`
+	Key                   string `json:"key,omitempty"`
+	Name                  string `json:"name,omitempty"`
+	TimeoutMS             int    `json:"timeout_ms,omitempty"`
+	StartMS               int64  `json:"start_ms,omitempty"`
+	MaxPlayMS             int    `json:"max_play_ms,omitempty"`
 }
 
 type RunResponse struct {
@@ -84,6 +87,7 @@ type Capture struct {
 type CaptureLink struct {
 	URL        string `json:"url"`
 	Title      string `json:"title"`
+	Snippet    string `json:"snippet,omitempty"`
 	InViewport *bool  `json:"in_viewport,omitempty"`
 }
 

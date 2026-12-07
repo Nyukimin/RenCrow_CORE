@@ -53,6 +53,10 @@ func buildResearchEngine(cfg *config.Config, searcher coreresearch.Searcher, fet
 	}
 	policyHash := sha256.Sum256(policyJSON)
 	ports := engine.Ports{Store: store, Discovery: routes, DiscoveryEligible: routes.discoveryEligible, Acquisition: routes, Owner: adapter, Capabilities: caps}
+	if routes.googleBrowserEnabled {
+		routes.searxng.Ready = routes.searxng.Enabled && strings.TrimSpace(cfg.WebGather.SearXNGBaseURL) != ""
+		ports.DiscoverySubstitutes = map[string]string{modulewebgather.GoogleBrowserSearchProvider: "searxng"}
+	}
 	if fetcher != nil && slices.Contains(cfg.Research.PermittedProviders, modulewebgather.PublicWebSearchProvider) {
 		routes.publicWeb = &publicWebDiscovery{
 			index:   webgatherinfra.NewMwmblSearch(cfg.Research.ArtifactRoot),

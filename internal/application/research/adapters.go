@@ -106,7 +106,8 @@ func (a *Adapters) Discover(ctx context.Context, input engine.DiscoveryRequest) 
 	searchRequest := modulewebgather.SearchRequest{
 		Query: input.Request.Query, Provider: provider, Limit: limit,
 		Language: input.Request.Language, Freshness: modulewebgather.DefaultSearchFreshness,
-		Refresh: engine.FreshAcquisition(ctx),
+		Refresh:   engine.FreshAcquisition(ctx),
+		CacheOnly: input.CacheOnly,
 	}
 	resp, err := a.searchWithAcquisitionLease(ctx, provider, input.Request.Query, searchRequest)
 	result := engine.DiscoveryResult{Browser: researchBrowserObservation(resp.Browser)}
@@ -137,7 +138,11 @@ func researchBrowserObservation(src *modulewebgather.BrowserSearchObservation) *
 	if src == nil {
 		return nil
 	}
-	dst := &c.BrowserSearchObservation{PageState: src.PageState, HTTPStatus: src.HTTPStatus, ErrorCode: src.ErrorCode, CaptureTruncated: src.CaptureTruncated}
+	dst := &c.BrowserSearchObservation{
+		PageState: src.PageState, HTTPStatus: src.HTTPStatus, ErrorCode: src.ErrorCode,
+		CacheHit: src.CacheHit, RestObservedAt: src.RestObservedAt, RestUntil: src.RestUntil,
+		CaptureTruncated: src.CaptureTruncated,
+	}
 	for _, link := range src.Links {
 		dst.Links = append(dst.Links, c.BrowserSearchLinkObservation(link))
 	}

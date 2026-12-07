@@ -56,7 +56,7 @@ google_search_worker:
 # Web 情報収集ツール
 # SearXNG は self-hosted endpoint を明示した場合だけ Worker tool / CLI で有効化される。
 web_gather:
-  searxng_base_url: ""
+  searxng_base_url: ""  # Mac self-hosted: http://127.0.0.1:8080
 
 # Webwright は RenCrow_Tools に分離した任意のブラウザ取得補助ツール。
 # uvx_from は外部取得を伴うため、使う場合だけ明示する。service PATH に依存させない場合は uvx_binary に絶対pathを指定する。
@@ -112,7 +112,9 @@ llm_gateway:
 research:
   enabled: false
   # artifact_root: "/absolute/path/to/RenCrow_Tools/research"
-  # permitted_providers: ["google_browser", "mediawiki"]  # 先頭の適格な provider を選択
+  # permitted_providers: ["google_browser", "searxng", "mediawiki"]
+  google_rest_on_429: true
+  google_index_cache_ttl_days: 7
   # Google公式APIの有償枠を使わない場合、既存Chatのキーが属するCloud projectで
   # 全利用者に適用される日次上限を1〜100に設定し、実際の上限値を確認してから有効にする。
   # permitted_providers: ["google_custom_search", "mediawiki_publisher_links", "mediawiki"]

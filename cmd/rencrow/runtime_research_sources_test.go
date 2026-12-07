@@ -4,10 +4,12 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/config"
 	coreresearch "github.com/Nyukimin/RenCrow_CORE/internal/application/research"
@@ -249,6 +251,7 @@ func (f researchSearchProviderFunc) Search(ctx context.Context, req modulewebgat
 type researchBrowserSearchFixture struct {
 	searches []string
 	empty    bool
+	limited  bool
 }
 
 func (f *researchBrowserSearchFixture) Run(_ context.Context, req browseractor.RunRequest) (browseractor.RunResponse, error) {
@@ -257,6 +260,9 @@ func (f *researchBrowserSearchFixture) Run(_ context.Context, req browseractor.R
 		return browseractor.RunResponse{}, err
 	}
 	f.searches = append(f.searches, page.Query().Get("q"))
+	if f.limited {
+		return browseractor.RunResponse{FinalURL: req.StartURL, DocumentHTTPStatus: http.StatusTooManyRequests}, nil
+	}
 	var links []browseractor.CaptureLink
 	if !f.empty {
 		links = []browseractor.CaptureLink{{URL: "https://example.org/evidence", Title: "Source"}}
@@ -270,6 +276,84 @@ func (f *researchBrowserSearchFixture) Run(_ context.Context, req browseractor.R
 	}, nil
 }
 
+func TestResearchGoogleRestRoutesAndPersistsSearXNGDiscovery(t *testing.T) {
+	const google = modulewebgather.GoogleBrowserSearchProvider
+	const source = "https://example.org/fallback"
+	ctx := context.Background()
+	calls := 0
+	searxng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != "/search" || r.URL.Query().Get("format") != "json" || r.URL.Query().Get("q") == "" {
+			t.Errorf("unexpected SearXNG request: %s", r.URL)
+		}
+		_, _ = io.WriteString(w, `{"results":[{"url":"`+source+`","title":"Fallback","content":"Discovery only","engine":"mojeek"}]}`)
+	}))
+	t.Cleanup(searxng.Close)
+	cfg := &config.Config{Research: config.ResearchConfig{
+		Enabled: true, ArtifactRoot: t.TempDir(), MediaWikiSite: "ja",
+		PermittedProviders: []string{google, "searxng", provider.MediaWikiID},
+	}, WebGather: config.WebGatherConfig{SearXNGBaseURL: searxng.URL}}
+	browser := &researchBrowserSearchFixture{}
+	makeSearch := func() *webgatherapp.SearchUseCase {
+		scoped := webgatherapp.NewResearchScopedSearchCache(webgather.NewGoogleIndexCache(cfg.Research.ArtifactRoot, 7*24*time.Hour), func(ctx context.Context) (webgatherapp.ResearchCacheScope, bool) {
+			env, ok := engine.ExecutionEnvelope(ctx)
+			return webgatherapp.ResearchCacheScope{DataScope: env.DataScope, OwnerID: env.OwnerID}, ok
+		})
+		return webgatherapp.NewSearchUseCase(nil, map[string]modulewebgather.SearchProvider{
+			google:    webgather.NewGoogleBrowserSearchProvider(browser).WithPersistentCooldown(cfg.Research.ArtifactRoot),
+			"searxng": webgather.NewSearXNGProvider(cfg.WebGather.SearXNGBaseURL),
+		}).WithGoogleIndexCache(scoped)
+	}
+	e, store, err := buildResearchEngine(cfg, makeSearch(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	wiki := &researchSourceSpy{}
+	e.Ports.Discovery.(*researchSources).sources[provider.MediaWikiID] = wiki
+	run := func(query string, kinds ...string) c.Result {
+		t.Helper()
+		env := c.Envelope{
+			TaskID: string(core.NewTaskID()), RunID: string(core.NewRunID()), TraceID: string(core.NewTraceID()),
+			RequestID: string(core.NewRequestID()), Actor: "mio", DataScope: "user", OwnerID: "user:test", PolicyRevision: e.PolicyRevision,
+		}
+		request := c.Request{SchemaVersion: c.RequestSchema, Objective: query, Query: query, Mode: "search_only", SourceKinds: kinds}
+		result, err := e.Run(ctx, env, request)
+		if err != nil || len(result.SearchPath) == 0 {
+			t.Fatalf("run %q = %+v, %v", query, result, err)
+		}
+		record, err := store.Load(ctx, result.RunID)
+		if err != nil || len(record.Result.SearchPath) != len(result.SearchPath) {
+			t.Fatalf("stored run = %+v, %v", record, err)
+		}
+		return record.Result
+	}
+	first := run("cached query", "web", provider.MediaWikiID)
+	if first.SearchPath[0].ProviderID != google || first.SearchPath[0].Browser.CacheHit || wiki.searched != 1 {
+		t.Fatalf("active result = %+v, wiki calls=%d", first.SearchPath, wiki.searched)
+	}
+	browser.limited = true
+	switched := run("new query", "web", provider.MediaWikiID)
+	attempt := switched.SearchPath[0]
+	if attempt.ProviderID != "searxng" || attempt.RequestedProviderID != google || attempt.FallbackReason != "google_resting" ||
+		attempt.Browser.HTTPStatus != http.StatusTooManyRequests || attempt.Browser.RestObservedAt == nil ||
+		len(switched.Candidates) != 1 || switched.Candidates[0].ProviderID != "searxng" || switched.Candidates[0].URL != source || wiki.searched != 2 {
+		t.Fatalf("switched result = %+v, wiki calls=%d", switched, wiki.searched)
+	}
+	// Replace the search and cache instances, as on process restart.
+	e.Ports.Discovery.(*researchSources).web = coreresearch.NewAdapters(makeSearch(), nil, nil)
+	cached := run("cached   query", "web")
+	if !cached.SearchPath[0].Browser.CacheHit || cached.SearchPath[0].ProviderID != google || len(browser.searches) != 2 || calls != 1 {
+		t.Fatalf("cached result = %+v, Google calls=%v SearXNG calls=%d", cached, browser.searches, calls)
+	}
+	searxng.Close()
+	degraded := run("another query", "web", provider.MediaWikiID)
+	if degraded.SearchPath[0].Code != "searxng_unavailable" || degraded.SearchPath[1].ProviderID != provider.MediaWikiID ||
+		degraded.Status == "running" || wiki.searched != 3 || len(browser.searches) != 2 {
+		t.Fatalf("degraded result = %+v, wiki calls=%d Google calls=%v", degraded, wiki.searched, browser.searches)
+	}
+}
+
 func TestResearchUsesConfiguredGoogleBrowserForOrdinarySearch(t *testing.T) {
 	ctx := context.Background()
 	const google = modulewebgather.GoogleBrowserSearchProvider
@@ -280,6 +364,21 @@ func TestResearchUsesConfiguredGoogleBrowserForOrdinarySearch(t *testing.T) {
 	if _, err := configureResearchSearchProviders(cfg, nil); err == nil {
 		t.Fatal("Google was configured without Browser Actor permission")
 	}
+	disabled := false
+	cfg.Research.GoogleRestOn429 = &disabled
+	if providers, err := configureResearchSearchProviders(cfg, nil); err != nil || providers[google] != nil {
+		t.Fatalf("disabled Google was wired: %v, %v", providers, err)
+	}
+	_, caps, err := configureResearchSources(cfg.Research, coreresearch.NewAdapters(nil, nil, nil), false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, capability := range caps {
+		if capability.ProviderID == google {
+			t.Fatal("disabled Google is still a discovery capability")
+		}
+	}
+	cfg.Research.GoogleRestOn429 = nil
 	cfg.BrowserActor.Enabled = true
 	cfg.BrowserActor.AllowedOrigins = []string{webgather.GoogleBrowserSearchOrigin}
 	var alternateSearches []modulewebgather.SearchRequest
@@ -311,24 +410,30 @@ func TestResearchUsesConfiguredGoogleBrowserForOrdinarySearch(t *testing.T) {
 			TaskID: string(core.NewTaskID()), RunID: string(core.NewRunID()), TraceID: string(core.NewTraceID()),
 			RequestID: string(core.NewRequestID()), Actor: "mio", DataScope: "user", OwnerID: "user:test", PolicyRevision: e.PolicyRevision,
 		}
-		expectedCalls, expectedProvider, expectedURL := 1, google, "https://example.org/evidence"
-		if browser.empty {
-			expectedCalls, expectedProvider, expectedURL = 2, "bing_rss", "https://example.org/alternate"
-		}
 		result, err := e.Run(ctx, env, request)
-		if err != nil || result.Status != "succeeded" || result.Counts.SearchCalls != expectedCalls ||
-			len(result.SearchPath) != expectedCalls || result.SearchTermination != "candidates_found" || len(result.Candidates) != 1 {
+		if err != nil || result.Counts.SearchCalls != 1 || len(result.SearchPath) != 1 ||
+			result.SearchPath[0].ProviderID != google || browser.searches[len(browser.searches)-1] != query {
 			t.Fatalf("Research result for %q = %+v, %v", query, result, err)
 		}
-		candidate := result.Candidates[0]
-		if candidate.ProviderID != expectedProvider || candidate.URL != expectedURL || browser.searches[len(browser.searches)-1] != query {
-			t.Fatalf("focused query or candidate provenance lost: %v, %+v", browser.searches, candidate)
+		if browser.empty {
+			if len(result.Candidates) != 0 || len(alternateSearches) != 0 {
+				t.Fatalf("ordinary discovery used a legacy fallback: %+v", result)
+			}
+			continue
 		}
-		if result.SearchPath[0].ProviderID != google || browser.empty && result.SearchPath[1].Trigger != "no_candidates" {
-			t.Fatalf("search path = %+v", result.SearchPath)
+		if result.Status != "succeeded" || result.SearchTermination != "candidates_found" || len(result.Candidates) != 1 ||
+			result.Candidates[0].ProviderID != google || result.Candidates[0].URL != "https://example.org/evidence" {
+			t.Fatalf("focused query or candidate provenance lost: %v, %+v", browser.searches, result)
 		}
 	}
-	if len(alternateSearches) != 1 || alternateSearches[0].Query != "書籍 吾輩は猫である" {
-		t.Fatalf("alternate searches = %+v", alternateSearches)
+	explicit := c.Request{SchemaVersion: c.RequestSchema, Objective: "Bing検索", Query: "明示検索", Mode: "search_only", Provider: "bing_rss"}
+	env := c.Envelope{
+		TaskID: string(core.NewTaskID()), RunID: string(core.NewRunID()), TraceID: string(core.NewTraceID()),
+		RequestID: string(core.NewRequestID()), Actor: "mio", DataScope: "user", OwnerID: "user:test", PolicyRevision: e.PolicyRevision,
+	}
+	result, err := e.Run(ctx, env, explicit)
+	if err != nil || len(result.Candidates) != 1 || result.Candidates[0].ProviderID != "bing_rss" ||
+		len(alternateSearches) != 1 || alternateSearches[0].Query != explicit.Query {
+		t.Fatalf("explicit Bing route = %+v, %v, searches=%+v", result, err, alternateSearches)
 	}
 }

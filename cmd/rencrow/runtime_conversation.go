@@ -368,6 +368,11 @@ func buildConversationRuntime(
 					log.Fatalf("Research search providers initialization failed: %v", researchErr)
 				}
 				researchSearchUseCase := webgatherapp.NewSearchUseCase(researchSearchCache, researchProviders)
+				if researchProviders[modulewebgather.GoogleBrowserSearchProvider] != nil {
+					ttl := time.Duration(cfg.Research.GoogleIndexTTLDays()) * 24 * time.Hour
+					index := webgatherinfra.NewGoogleIndexCache(cfg.Research.ArtifactRoot, ttl)
+					researchSearchUseCase.WithGoogleIndexCache(webgatherapp.NewResearchScopedSearchCache(index, researchScopeResolver))
+				}
 				researchFetchUseCase := webgatherapp.NewUseCase(
 					webgatherinfra.NewHTTPFetcher(),
 					webgatherinfra.NewResearchExtractor(os.Getenv("RENCROW_RESEARCH_PDF_PYTHON")),

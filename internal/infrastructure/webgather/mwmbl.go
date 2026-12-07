@@ -130,7 +130,7 @@ func updateMwmblQuota(path string, change func(*mwmblQuota) bool) error {
 		return err
 	}
 	defer lock.Close()
-	if err := lockMwmblQuota(lock); err != nil {
+	if err := lockSearchState(lock); err != nil {
 		return err
 	}
 	quota := mwmblQuota{}
@@ -145,21 +145,5 @@ func updateMwmblQuota(path string, change func(*mwmblQuota) bool) error {
 	if !change(&quota) {
 		return nil
 	}
-	encoded, err := json.Marshal(quota)
-	if err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".mwmbl-quota-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	if _, err := file.Write(encoded); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), path)
+	return writeSearchState(path, quota)
 }

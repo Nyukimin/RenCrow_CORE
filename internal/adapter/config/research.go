@@ -1,6 +1,7 @@
 package config
 
 const DefaultResearchSemanticIndexServiceRef = "research_embedding_local"
+const DefaultGoogleIndexCacheTTLDays = 7
 
 // ResearchConfig is administrative, never a model argument. Existing URL,
 // Task and data-owner policy still applies to every execution.
@@ -8,6 +9,8 @@ type ResearchConfig struct {
 	Enabled                             bool                             `yaml:"enabled"`
 	ArtifactRoot                        string                           `yaml:"artifact_root"`
 	PermittedProviders                  []string                         `yaml:"permitted_providers"`
+	GoogleRestOn429                     *bool                            `yaml:"google_rest_on_429" json:",omitempty"`
+	GoogleIndexCacheTTLDays             int                              `yaml:"google_index_cache_ttl_days" json:",omitempty"`
 	GoogleCustomSearchProjectDailyLimit int                              `yaml:"google_custom_search_project_daily_limit" json:",omitempty"`
 	RetentionAllowedHosts               []string                         `yaml:"retention_allowed_hosts"`
 	ProviderRetentionAllowedHosts       map[string][]string              `yaml:"provider_retention_allowed_hosts"`
@@ -21,6 +24,17 @@ type ResearchConfig struct {
 	ProviderAllowedLicenses             map[string][]string              `yaml:"provider_allowed_licenses"`
 	BoardDestinations                   []ResearchBoardDestinationConfig `yaml:"board_destinations"`
 	SemanticIndex                       ResearchSemanticIndexConfig      `yaml:"semantic_index"`
+}
+
+func (c ResearchConfig) GoogleBrowserEnabled() bool {
+	return c.GoogleRestOn429 == nil || *c.GoogleRestOn429
+}
+
+func (c ResearchConfig) GoogleIndexTTLDays() int {
+	if c.GoogleIndexCacheTTLDays == 0 {
+		return DefaultGoogleIndexCacheTTLDays
+	}
+	return c.GoogleIndexCacheTTLDays
 }
 
 // ResearchSemanticIndexConfig enables explicit indexing through a registered

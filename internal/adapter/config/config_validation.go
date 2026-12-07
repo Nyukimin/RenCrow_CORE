@@ -20,6 +20,9 @@ import (
 
 // Validate は設定の妥当性を検証
 func (c *Config) Validate() error {
+	if days := c.Research.GoogleIndexCacheTTLDays; days < 0 || days > int((1<<63-1)/(24*time.Hour)) {
+		return fmt.Errorf("research.google_index_cache_ttl_days must be a nonnegative duration in days")
+	}
 	switch strings.ToLower(strings.TrimSpace(c.ConversationRuntime.Version)) {
 	case "", "legacy", "v2":
 	default:
