@@ -1,6 +1,7 @@
 package architecture
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -47,26 +48,57 @@ var layeringExceptions = []layeringException{
 		RemovedBy: "permanent:shared-measurement-baseline",
 	},
 	{
-		Rule:      "L3",
-		From:      "internal/domain/agent/mio.go",
-		To:        "github.com/Nyukimin/RenCrow_CORE/internal/turntiming",
-		Symbols:   []string{"Mark", "WithBodyGenerationContext"},
+		Rule: "L3",
+		From: "internal/domain/agent/mio.go",
+		To:   "github.com/Nyukimin/RenCrow_CORE/internal/turntiming",
+		Symbols: []string{
+			"Mark",
+			"PointAgentInvocationStarted",
+			"PointClassificationEnded",
+			"PointClassificationStarted",
+			"PointGenerationProviderEnd",
+			"PointGenerationProviderStart",
+			"PointGenerationRequestReady",
+			"PointPromptPreparationEnded",
+			"PointPromptPreparationStarted",
+			"PointUserMemoryEnded",
+			"PointUserMemoryStarted",
+			"WithBodyGenerationContext",
+		},
 		Reason:    "shared measurement infrastructure; S-8 permits if no side effects or upper-layer dependencies",
 		RemovedBy: "permanent:shared-measurement-baseline",
 	},
 	{
-		Rule:      "L3",
-		From:      "internal/domain/agent/mio_chat_prompt.go",
-		To:        "github.com/Nyukimin/RenCrow_CORE/internal/turntiming",
-		Symbols:   []string{"Mark"},
+		Rule: "L3",
+		From: "internal/domain/agent/mio_chat_prompt.go",
+		To:   "github.com/Nyukimin/RenCrow_CORE/internal/turntiming",
+		Symbols: []string{
+			"Mark",
+			"PointBeginTurnEnded",
+			"PointBeginTurnStarted",
+			"PointPromptAssemblyStarted",
+			"PointRecallProjectionEnded",
+			"PointRecallProjectionStarted",
+		},
 		Reason:    "shared measurement infrastructure; S-8 permits if no side effects or upper-layer dependencies",
 		RemovedBy: "permanent:shared-measurement-baseline",
 	},
 	{
-		Rule:      "L3",
-		From:      "internal/domain/agent/mio_route_reply.go",
-		To:        "github.com/Nyukimin/RenCrow_CORE/internal/turntiming",
-		Symbols:   []string{"Mark", "WithBodyGenerationContext"},
+		Rule: "L3",
+		From: "internal/domain/agent/mio_route_reply.go",
+		To:   "github.com/Nyukimin/RenCrow_CORE/internal/turntiming",
+		Symbols: []string{
+			"Mark",
+			"PointClassificationEnded",
+			"PointClassificationStarted",
+			"PointConversationHeadPreparationEnded",
+			"PointConversationHeadPreparationStarted",
+			"PointGenerationProviderEnd",
+			"PointGenerationProviderStart",
+			"PointPromptPreparationEnded",
+			"PointPromptPreparationStarted",
+			"WithBodyGenerationContext",
+		},
 		Reason:    "shared measurement infrastructure; S-8 permits if no side effects or upper-layer dependencies",
 		RemovedBy: "permanent:shared-measurement-baseline",
 	},
@@ -155,10 +187,20 @@ var layeringExceptions = []layeringException{
 		RemovedBy: "R-5d",
 	},
 	{
-		Rule:      "L5",
-		From:      "internal/application/research/adapters.go",
-		To:        "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation/l1sqlite",
-		Symbols:   []string{"L1StagingItem", "L1PublicAcquisitionLease", "BuildL1Namespace"},
+		Rule: "L5",
+		From: "internal/application/research/adapters.go",
+		To:   "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation/l1sqlite",
+		Symbols: []string{
+			"BuildL1Namespace",
+			"CanonicalPublicAcquisitionURL",
+			"L1PublicAcquisitionLease",
+			"L1StagingItem",
+			"L1StagingKindExternalFetch",
+			"L1StagingStatusPending",
+			"L1StagingStatusValidated",
+			"NamespaceKindKnowledge",
+			"NamespaceKindUser",
+		},
 		Reason:    "port types written in concrete l1sqlite types; R-5d will extract business types",
 		RemovedBy: "R-5d",
 	},
@@ -171,26 +213,53 @@ var layeringExceptions = []layeringException{
 		RemovedBy: "R-5d",
 	},
 	{
-		Rule:      "L5",
-		From:      "internal/application/research/local_recall.go",
-		To:        "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation/l1sqlite",
-		Symbols:   []string{"L1ResearchStagingSearchResult", "L1StagingItem"},
+		Rule: "L5",
+		From: "internal/application/research/local_recall.go",
+		To:   "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation/l1sqlite",
+		Symbols: []string{
+			"L1ResearchRecallMaxLimit",
+			"L1ResearchStagingSearchResult",
+			"L1StagingItem",
+			"L1StagingKindExternalFetch",
+			"L1StagingStatusPending",
+		},
 		Reason:    "port types written in concrete l1sqlite types; R-5d will extract business types",
 		RemovedBy: "R-5d",
 	},
 	{
-		Rule:      "L5",
-		From:      "internal/application/research/refresh.go",
-		To:        "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation/l1sqlite",
-		Symbols:   []string{"L1ResearchWatch", "L1SourceRegistryEntry"},
+		Rule: "L5",
+		From: "internal/application/research/refresh.go",
+		To:   "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation/l1sqlite",
+		Symbols: []string{
+			"L1ResearchWatch",
+			"L1ResearchWatchDefaultRetry",
+			"L1ResearchWatchRefresh",
+			"L1SourceKindAtom",
+			"L1SourceKindRSS",
+			"L1SourceKindWebGather",
+			"L1SourceRegistryEntry",
+			"NamespaceKindUser",
+		},
 		Reason:    "port types written in concrete l1sqlite types; R-5d will extract business types",
 		RemovedBy: "R-5d",
 	},
 	{
-		Rule:      "L5",
-		From:      "internal/application/research/semantic_documents.go",
-		To:        "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation/l1sqlite",
-		Symbols:   []string{"L1ResearchVectorChunk"},
+		Rule: "L5",
+		From: "internal/application/research/semantic_documents.go",
+		To:   "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation/l1sqlite",
+		Symbols: []string{
+			"L1ResearchVectorCandidate",
+			"L1ResearchVectorChunk",
+			"L1ResearchVectorDocument",
+			"L1ResearchVectorMaxDimension",
+			"L1ResearchVectorReadAvailable",
+			"L1ResearchVectorReadEmpty",
+			"L1ResearchVectorReadMissing",
+			"L1ResearchVectorReadRequest",
+			"L1ResearchVectorReadResult",
+			"L1ResearchVectorReadTruncated",
+			"L1StagingItem",
+		},
 		Reason:    "port types written in concrete l1sqlite types; R-5d will extract business types",
 		RemovedBy: "R-5d",
 	},
@@ -211,18 +280,41 @@ var layeringExceptions = []layeringException{
 		RemovedBy: "R-5d",
 	},
 	{
-		Rule:      "L5",
-		From:      "internal/application/sourcefetcher/api_plan.go",
-		To:        "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation/l1sqlite",
-		Symbols:   []string{"L1SourceKindAtom", "L1SourceKindRSS", "L1SourceKindHTML", "L1SourceRegistryEntry"},
+		Rule: "L5",
+		From: "internal/application/sourcefetcher/api_plan.go",
+		To:   "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation/l1sqlite",
+		Symbols: []string{
+			"L1SourceKindGitHub",
+			"L1SourceKindHuggingFace",
+			"L1SourceKindMediaWiki",
+			"L1SourceRegistryEntry",
+		},
 		Reason:    "port types written in concrete l1sqlite types; R-5d will extract business types",
 		RemovedBy: "R-5d",
 	},
 	{
-		Rule:      "L5",
-		From:      "internal/application/sourcefetcher/registry_sweeper.go",
-		To:        "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation/l1sqlite",
-		Symbols:   []string{"L1NewsItem", "L1KnowledgeItem", "L1SourceFetchRecord"},
+		Rule: "L5",
+		From: "internal/application/sourcefetcher/registry_sweeper.go",
+		To:   "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation/l1sqlite",
+		Symbols: []string{
+			"L1KnowledgeItem",
+			"L1NewsArticleFetch",
+			"L1NewsArticleFetchCompletion",
+			"L1NewsArticleFetchStatusReady",
+			"L1NewsItem",
+			"L1SourceFetchPayload",
+			"L1SourceFetchStatusError",
+			"L1SourceFetchStatusOK",
+			"L1SourceKindAtom",
+			"L1SourceKindPyPI",
+			"L1SourceKindRSS",
+			"L1SourceKindWebGather",
+			"L1SourceRegistryEntry",
+			"L1StagingItem",
+			"L1StagingValidationPolicy",
+			"L1StagingValidationResult",
+			"PublicAcquisitionLeaseStore",
+		},
 		Reason:    "port types written in concrete l1sqlite types; R-5d will extract business types",
 		RemovedBy: "R-5d",
 	},
@@ -381,8 +473,7 @@ func repositoryRoot(t *testing.T) string {
 	return filepath.Dir(filepath.Dir(filepath.Dir(file)))
 }
 
-func goSourceFiles(t *testing.T, root string) []string {
-	t.Helper()
+func goSourceFiles(root string) ([]string, error) {
 	var files []string
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -405,9 +496,9 @@ func goSourceFiles(t *testing.T, root string) []string {
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("walk repository: %v", err)
+		return nil, err
 	}
-	return files
+	return files, nil
 }
 
 type violation struct {
@@ -564,21 +655,44 @@ func TestLayeringRulesDetectViolations(t *testing.T) {
 		exceptionsMap[key] = e
 	}
 
-	var violations []string
-	observed := make(map[string]bool)
+	observed, err := scanLayering(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	violations, stale := diffLayering(observed, layeringExceptions)
+	if len(violations) > 0 {
+		sort.Strings(violations)
+		t.Fatalf("new layering violations detected:\n  %s", strings.Join(violations, "\n  "))
+	}
+	if len(stale) > 0 {
+		sort.Strings(stale)
+		t.Fatalf("stale exceptions (import or symbol no longer referenced); remove them:\n  %s", strings.Join(stale, "\n  "))
+	}
+}
 
-	for _, relPath := range goSourceFiles(t, root) {
+type observedDep struct {
+	Rule    string
+	From    string
+	To      string
+	Symbols []string
+}
+
+func scanLayering(root string) ([]observedDep, error) {
+	var observed []observedDep
+	files, err := goSourceFiles(root)
+	if err != nil {
+		return nil, err
+	}
+	for _, relPath := range files {
 		fromLayer := fileLayer(relPath)
 		if fromLayer == "other" || fromLayer == "cmd" {
 			continue
 		}
-
 		absPath := filepath.Join(root, filepath.FromSlash(relPath))
 		file, err := parser.ParseFile(token.NewFileSet(), absPath, nil, 0)
 		if err != nil {
-			t.Fatalf("parse %s: %v", relPath, err)
+			return nil, fmt.Errorf("parse %s: %w", relPath, err)
 		}
-
 		for _, spec := range file.Imports {
 			importPath, err := strconv.Unquote(spec.Path.Value)
 			if err != nil {
@@ -588,33 +702,68 @@ func TestLayeringRulesDetectViolations(t *testing.T) {
 			if !isViolation {
 				continue
 			}
+			observed = append(observed, observedDep{
+				Rule:    rule,
+				From:    relPath,
+				To:      importPath,
+				Symbols: extractSymbols(file, importPath),
+			})
+		}
+	}
+	return observed, nil
+}
 
-			key := rule + "|" + relPath + "|" + importPath
-			observed[key] = true
+func exceptionKey(rule, from, to string) string {
+	return rule + "|" + from + "|" + to
+}
 
-			if _, ok := exceptionsMap[key]; !ok {
-				violations = append(violations, key+" (new violation)")
+func diffLayering(observed []observedDep, exceptions []layeringException) (violations, stale []string) {
+	exceptionsMap := map[string]layeringException{}
+	for _, e := range exceptions {
+		exceptionsMap[exceptionKey(e.Rule, e.From, e.To)] = e
+	}
+	seen := map[string]map[string]bool{}
+	for _, dep := range observed {
+		key := exceptionKey(dep.Rule, dep.From, dep.To)
+		set := map[string]bool{}
+		for _, sym := range dep.Symbols {
+			set[sym] = true
+		}
+		seen[key] = set
+		exc, ok := exceptionsMap[key]
+		if !ok {
+			violations = append(violations, key+" (new violation)")
+			continue
+		}
+		for _, sym := range dep.Symbols {
+			if !containsSymbol(exc.Symbols, sym) {
+				violations = append(violations, key+":"+sym+" (new symbol)")
 			}
 		}
 	}
-
-	var stale []string
-	for _, e := range layeringExceptions {
-		key := e.Rule + "|" + e.From + "|" + e.To
-		if !observed[key] {
-			stale = append(stale, key)
+	for _, e := range exceptions {
+		key := exceptionKey(e.Rule, e.From, e.To)
+		set, ok := seen[key]
+		if !ok {
+			stale = append(stale, key+" (import no longer referenced)")
+			continue
+		}
+		for _, sym := range e.Symbols {
+			if !set[sym] {
+				stale = append(stale, key+":"+sym+" (symbol no longer referenced)")
+			}
 		}
 	}
+	return violations, stale
+}
 
-	if len(violations) > 0 {
-		sort.Strings(violations)
-		t.Fatalf("new layering violations detected:\n  %s", strings.Join(violations, "\n  "))
+func containsSymbol(symbols []string, want string) bool {
+	for _, sym := range symbols {
+		if sym == want {
+			return true
+		}
 	}
-
-	if len(stale) > 0 {
-		sort.Strings(stale)
-		t.Fatalf("stale exceptions (no longer match any import); remove them:\n  %s", strings.Join(stale, "\n  "))
-	}
+	return false
 }
 
 func TestLayeringExceptionsHaveValidMetadata(t *testing.T) {
@@ -670,5 +819,58 @@ func TestLayeringDetectorSelfTest(t *testing.T) {
 				t.Errorf("got rule=%q, want %q", rule, tc.wantRule)
 			}
 		})
+	}
+}
+
+func TestLayeringSymbolDiffDetectsNewAndStaleSymbols(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "internal", "domain", "x")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	source := `package x
+import app "github.com/Nyukimin/RenCrow_CORE/internal/application/z"
+func f() { _ = app.Foo }
+`
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte(source), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	observed, err := scanLayering(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(observed) != 1 || observed[0].Rule != "L1" || len(observed[0].Symbols) != 1 || observed[0].Symbols[0] != "Foo" {
+		t.Fatalf("scan = %+v", observed)
+	}
+	base := []layeringException{{
+		Rule:      "L1",
+		From:      "internal/domain/x/a.go",
+		To:        "github.com/Nyukimin/RenCrow_CORE/internal/application/z",
+		Symbols:   []string{"Foo"},
+		Reason:    "fixture",
+		RemovedBy: "test",
+	}}
+	violations, stale := diffLayering(observed, base)
+	if len(violations) != 0 || len(stale) != 0 {
+		t.Fatalf("exact exception should pass, violations=%v stale=%v", violations, stale)
+	}
+
+	withExtra := append([]layeringException(nil), base...)
+	withExtra[0].Symbols = []string{"Bar"}
+	violations, stale = diffLayering(observed, withExtra)
+	if !containsSymbol(violations, exceptionKey("L1", "internal/domain/x/a.go", "github.com/Nyukimin/RenCrow_CORE/internal/application/z")+":Foo (new symbol)") {
+		t.Fatalf("new symbol not detected: %v", violations)
+	}
+	if !containsSymbol(stale, exceptionKey("L1", "internal/domain/x/a.go", "github.com/Nyukimin/RenCrow_CORE/internal/application/z")+":Bar (symbol no longer referenced)") {
+		t.Fatalf("stale symbol not detected: %v", stale)
+	}
+
+	violations, stale = diffLayering(observed, nil)
+	if len(violations) != 1 || !strings.Contains(violations[0], "(new violation)") {
+		t.Fatalf("missing exception should be a new violation, got %v", violations)
+	}
+	violations, stale = diffLayering(nil, base)
+	if len(stale) != 1 || !strings.Contains(stale[0], "(import no longer referenced)") {
+		t.Fatalf("unused exception should be stale, got %v", stale)
 	}
 }
