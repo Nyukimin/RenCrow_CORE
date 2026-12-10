@@ -20,7 +20,7 @@
 GOTOOLCHAIN=go1.26.12 go test -modfile=/tmp/rencrow-mod/go.mod -count=1 ./internal/application/orchestrator/ -run 'TestCurrentBehavior_ProcessMessage'
 ```
 
-どちらも終了コード 0（0.006s）。経路実行に必要な Task owner は、既存のテスト補助 `attachCanonicalTestTaskOwner` を使っている。全体の build、vet、テストは、この commit の後に追記する。
+どちらも終了コード 0（0.006s）。経路実行に必要な Task owner は、既存のテスト補助 `attachCanonicalTestTaskOwner` を使っている。この commit の後の全体検証（`/tmp/RenCrow_CORE`、Go 1.26.12、`-modfile=/tmp/rencrow-mod/go.mod`）は build 0、vet 0、test 1。run 21292、pass 21253、skip 38、fail 1。失敗は資料由来の `TestActiveRepositoryHasNoApprovalContract` のみ。R-2a のテスト 5 件だけ pass が増えている。
 
 ## 残存課題
 
