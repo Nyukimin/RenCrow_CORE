@@ -2,7 +2,6 @@ package viewer
 
 import (
 	"context"
-	"crypto/sha1"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -944,64 +943,6 @@ func normalizeMovieCatalogPreferenceRequest(req *movieCatalogPreferenceRequest) 
 		req.GeneratedBy = "viewer"
 	}
 	return nil
-}
-
-func movieCatalogSetPersonFavorite(db *sql.DB, req movieCatalogPreferenceRequest) error {
-	if err := initMovieCatalogPreferenceSchema(db); err != nil {
-		return err
-	}
-	if !req.Favorite {
-		_, err := db.Exec(`
-DELETE FROM movie_preference_signals
-WHERE target_id = ?
-  AND signal_type IN ('actor_affinity', 'person_affinity', 'director_affinity')
-  AND generated_by IN ('viewer', 'user')`, req.TargetID)
-		return err
-	}
-	evidence := map[string]any{
-		"source":       "viewer",
-		"target_id":    req.TargetID,
-		"target_label": req.TargetLabel,
-	}
-	evidenceJSON, err := json.Marshal(evidence)
-	if err != nil {
-		return err
-	}
-	_, err = db.Exec(`
-INSERT OR REPLACE INTO movie_preference_signals
-  (signal_id, signal_type, target_id, target_label, weight, evidence_json, generated_by, generated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
-		movieCatalogPreferenceSignalID(req.SignalType, req.TargetID),
-		req.SignalType,
-		req.TargetID,
-		req.TargetLabel,
-		req.Weight,
-		string(evidenceJSON),
-		req.GeneratedBy,
-	)
-	return err
-}
-
-func initMovieCatalogPreferenceSchema(db *sql.DB) error {
-	_, err := db.Exec(`
-CREATE TABLE IF NOT EXISTS movie_preference_signals (
-  signal_id TEXT PRIMARY KEY,
-  signal_type TEXT NOT NULL,
-  target_id TEXT,
-  target_label TEXT NOT NULL,
-  weight REAL NOT NULL DEFAULT 1.0,
-  evidence_json TEXT NOT NULL,
-  generated_by TEXT NOT NULL,
-  generated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-CREATE INDEX IF NOT EXISTS idx_movie_preference_signals_target ON movie_preference_signals(target_id);
-CREATE INDEX IF NOT EXISTS idx_movie_preference_signals_type ON movie_preference_signals(signal_type);`)
-	return err
-}
-
-func movieCatalogPreferenceSignalID(signalType string, targetID string) string {
-	sum := sha1.Sum([]byte(signalType + "\x1f" + targetID))
-	return fmt.Sprintf("pref_%x", sum[:10])
 }
 
 func movieCatalogWatchEvents(db *sql.DB, movieID string, limit int) ([]movieCatalogWatchEventItem, error) {
