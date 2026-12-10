@@ -34,4 +34,9 @@ go test -modfile=/tmp/rencrow-mod/go.mod -count=1 ./internal/adapter/viewer/ -ru
 go test -modfile=/tmp/rencrow-mod/go.mod -count=1 ./internal/application/moviecatalog/
 ```
 
-どちらも終了コード 0。全体テストは置き換え commit の後に追記する。
+どちらも終了コード 0。置き換え後の全体テスト（`/tmp/RenCrow_CORE`）は build 0、vet 0、test 1。run 21286、pass 21247、skip 38、fail 1。失敗は同じ承認契約検査だけで、置き換え前の全体テストと同じ件数である。
+
+## 残存課題
+
+- `movieCatalogTableExists` は視聴イベントなど、ほかの経路がまだ使う。
+- 補助関数の空白除去の差は、件数のリテラル引数では結果に出ない。空白付きの名前を渡す経路は作っていない。
