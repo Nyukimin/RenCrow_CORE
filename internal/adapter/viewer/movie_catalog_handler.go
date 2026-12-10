@@ -833,7 +833,7 @@ func movieCatalogPersonDetail(db *sql.DB, id string) (map[string]any, error) {
 	if err := db.QueryRow("SELECT person_id, name, url, COALESCE(profile_json, ''), COALESCE(biography, '') FROM people WHERE person_id = ?", id).Scan(&person.PersonID, &person.Name, &person.URL, &person.Profile, &person.Biography); err != nil {
 		return nil, err
 	}
-	preferenceCount, err := movieCatalogPersonPreferenceCount(db, id)
+	preferenceCount, err := moviecatalog.PersonPreferenceCount(db, id)
 	if err != nil {
 		return nil, err
 	}
@@ -896,20 +896,6 @@ LIMIT ?`, id, limit)
 		out = append(out, item)
 	}
 	return out, rows.Err()
-}
-
-func movieCatalogPersonPreferenceCount(db *sql.DB, personID string) (int, error) {
-	if !movieCatalogTableExists(db, "movie_preference_signals") {
-		return 0, nil
-	}
-	var n int
-	err := db.QueryRow(`
-SELECT COUNT(DISTINCT signal_id)
-FROM movie_preference_signals
-WHERE target_id = ?
-  AND signal_type IN ('actor_affinity', 'person_affinity', 'director_affinity')
-  AND weight > 0`, personID).Scan(&n)
-	return n, err
 }
 
 func normalizeMovieCatalogPreferenceRequest(req *movieCatalogPreferenceRequest) error {

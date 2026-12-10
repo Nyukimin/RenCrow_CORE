@@ -21,8 +21,17 @@
 GOTOOLCHAIN=go1.26.12 go test -modfile=/tmp/rencrow-mod/go.mod -count=1 ./internal/adapter/viewer/ -run TestCurrentBehavior_PersonDetailPreferenceCount
 ```
 
-終了コード 0。全体テストの結果は、この commit の後に追記する。
+終了コード 0。置き換え前の全体テスト（`/tmp/RenCrow_CORE`）は build 0、vet 0、test 1。run 21286、pass 21247、skip 38、fail 1。失敗は資料由来の `TestActiveRepositoryHasNoApprovalContract` のみ。特性テスト 5 件（親 1、子 4）が増えた分だけ pass が増えている。
 
 ## 置き換え
 
-この commit ではまだ置き換えていない。次の commit で `movieCatalogPersonDetail` の呼び出しを `moviecatalog.PersonPreferenceCount` に変え、`movieCatalogPersonPreferenceCount` だけを削除する。`movieCatalogTableExists` と `signal_id` は残す。
+`movieCatalogPersonDetail` の呼び出しを `moviecatalog.PersonPreferenceCount` に変えた。`movieCatalogPersonPreferenceCount` は削除した。`*.go` からの参照は 0 件。`movieCatalogTableExists`、`catalog_service.go` のスキーマ、`signal_id` は変えていない。
+
+置き換え後のパッケージテスト:
+
+```
+go test -modfile=/tmp/rencrow-mod/go.mod -count=1 ./internal/adapter/viewer/ -run 'TestCurrentBehavior_PersonDetailPreferenceCount|TestHandleMovieCatalog'
+go test -modfile=/tmp/rencrow-mod/go.mod -count=1 ./internal/application/moviecatalog/
+```
+
+どちらも終了コード 0。全体テストは置き換え commit の後に追記する。
