@@ -26,7 +26,15 @@ go test -modfile=/tmp/rencrow-mod/go.mod -count=1 ./internal/adapter/viewer/ ./i
 
 削除後の `rg` は、`*.go` では 0 件。計画と監査の文書には、削除対象としての名前が残っている。
 
-全体の build、vet、テストは、この commit の後に `/tmp/RenCrow_CORE` で実行し、結果を下に追記する。
+この commit の後、`/tmp/RenCrow_CORE` で全体を実行した。
+
+| コマンド | 終了コード |
+|---|---|
+| `go build -modfile=/tmp/rencrow-mod/go.mod ./...` | 0 |
+| `go vet -modfile=/tmp/rencrow-mod/go.mod ./...` | 0 |
+| `go test -modfile=/tmp/rencrow-mod/go.mod -count=1 -json ./...` | 1 |
+
+run 21281、pass 21242、skip 38、fail 1。失敗は A-1 の記録と同じ `TestActiveRepositoryHasNoApprovalContract` だけ。R-1a の前後で件数は変わっていない。
 
 ## 残存課題
 
