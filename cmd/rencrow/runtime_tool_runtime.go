@@ -266,6 +266,15 @@ func buildToolRuntimeWithCapabilities(
 		KnowledgeMemorySearcher:    knowledgeMemorySearcher,
 		KnowledgeMemorySearchReady: knowledgeMemorySearchReady,
 	}
+	if pythonPath := strings.TrimSpace(os.Getenv("RENCROW_NDLOCR_PYTHON")); pythonPath != "" {
+		helperPath := defaultRenCrowToolsPath("tools", "document", "ndlocr_lite", "run_ndlocr_lite.py")
+		workerToolRunnerCfg.NDLOCRLite = tools.NewNDLOCRLiteTool(cfg.WorkspaceDir, pythonPath, helperPath)
+		if workerToolRunnerCfg.NDLOCRLite.Ready() {
+			log.Printf("NDLOCR-Lite image.ocr Worker Tool enabled (offline probe passed)")
+		} else {
+			log.Printf("NDLOCR-Lite image.ocr Worker Tool unavailable: local offline runtime is not ready")
+		}
+	}
 	if movieCatalogLookup != nil {
 		chatToolRunnerCfg.MovieCatalogLookup = movieCatalogLookup
 		workerToolRunnerCfg.MovieCatalogLookup = movieCatalogLookup
@@ -329,9 +338,10 @@ func buildToolRuntimeWithCapabilities(
 		workerRunnerV2 = tools.NewCompositeRunnerV2(workerRunnerV2, runtimeToolRegistry, cfg.WorkspaceDir)
 		log.Printf("CompositeRunnerV2 enabled (ToolRegistry fallback for worker)")
 	}
+	imageOCRReady := workerToolRunnerCfg.NDLOCRLite != nil && workerToolRunnerCfg.NDLOCRLite.Ready()
 
 	var actionManager *actionmanager.Manager
-	if cfg.Security.Enabled || cfg.Subagent.Enabled {
+	if cfg.Security.Enabled || cfg.Subagent.Enabled || imageOCRReady {
 		var queueArgs []*persistencequeue.Queue[persistencequeue.PersistenceCommand]
 		if persistenceQueue != nil {
 			queueArgs = append(queueArgs, persistenceQueue)
@@ -353,16 +363,7 @@ func buildToolRuntimeWithCapabilities(
 			execRepo = repo
 		}
 
-		policy := securityinfra.NewPolicyEngine(securityinfra.PolicyConfig{
-			Mode:              cfg.Security.PolicyMode,
-			NetworkScope:      cfg.Security.NetworkScope,
-			NetworkAllowed:    cfg.Security.NetworkAllowlist,
-			DenyCommands:      cfg.Security.DenyCommands,
-			Workspace:         cfg.WorkspaceDir,
-			WorkspaceEnforced: cfg.Security.WorkspaceEnforced,
-			SandboxRoot:       filepath.Join(cfg.WorkspaceDir, cfg.Sandbox.Root),
-			SandboxWriteOnly:  cfg.Sandbox.Enabled && cfg.Sandbox.DenyOutsideSandboxWrite,
-		})
+		policy := runtimeToolPolicy(cfg)
 
 		if actionManager == nil {
 			log.Fatalf("action manager is required when security is enabled")
@@ -379,6 +380,16 @@ func buildToolRuntimeWithCapabilities(
 		chatRunnerV2 = securedChatRunner
 		workerRunnerV2 = securedWorkerRunner
 		log.Printf("Security policy runner enabled (mode=%s)", cfg.Security.PolicyMode)
+	} else if imageOCRReady {
+		if actionManager == nil {
+			log.Fatalf("action manager is required when image.ocr is enabled")
+		}
+		ocrPolicyRunner, err := securityinfra.NewPolicyRunner(workerRunnerV2, runtimeToolPolicy(cfg), nil, actionManager, "worker")
+		if err != nil {
+			log.Fatalf("Failed to create image.ocr policy runner: %v", err)
+		}
+		workerRunnerV2 = newImageOCRPolicyDispatcher(workerRunnerV2, ocrPolicyRunner)
+		log.Printf("image.ocr scoped policy runner enabled")
 	}
 
 	if cfg.ToolHarness.IsEnabled() {
@@ -470,6 +481,19 @@ func buildToolRuntimeWithCapabilities(
 		DataWriteRegistry:             dataWriteRegistry,
 		KnowledgeMemoryToolStore:      knowledgeMemoryToolStore,
 	}
+}
+
+func runtimeToolPolicy(cfg *config.Config) *securityinfra.PolicyEngine {
+	return securityinfra.NewPolicyEngine(securityinfra.PolicyConfig{
+		Mode:              cfg.Security.PolicyMode,
+		NetworkScope:      cfg.Security.NetworkScope,
+		NetworkAllowed:    cfg.Security.NetworkAllowlist,
+		DenyCommands:      cfg.Security.DenyCommands,
+		Workspace:         cfg.WorkspaceDir,
+		WorkspaceEnforced: cfg.Security.WorkspaceEnforced,
+		SandboxRoot:       filepath.Join(cfg.WorkspaceDir, cfg.Sandbox.Root),
+		SandboxWriteOnly:  cfg.Sandbox.Enabled && cfg.Sandbox.DenyOutsideSandboxWrite,
+	})
 }
 
 // googleSearchValue keeps the config file authoritative while allowing

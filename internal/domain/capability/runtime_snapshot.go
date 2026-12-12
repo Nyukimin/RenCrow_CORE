@@ -33,6 +33,7 @@ type RuntimeCapability struct {
 	Description string
 	Origin      string
 	Reason      string
+	SourceHash  string
 }
 
 // RuntimeCapabilitySnapshot はAgentが認識する実行時能力の一覧。
@@ -144,6 +145,7 @@ func normalizeCapability(raw RuntimeCapability) (RuntimeCapability, bool) {
 	raw.Description = normalizeMetadata(raw.Description)
 	raw.Origin = normalizeMetadata(raw.Origin)
 	raw.Reason = normalizeMetadata(raw.Reason)
+	raw.SourceHash = normalizeSourceHash(raw.SourceHash)
 	if raw.Status == CapabilityStatusUnavailable && raw.Reason == "" {
 		raw.Reason = emptyCapabilityReason
 	}
@@ -172,7 +174,23 @@ func preferCapability(candidate, current RuntimeCapability) bool {
 		}
 		return candidate.Description < current.Description
 	}
-	return candidate.Reason < current.Reason
+	if candidate.Reason != current.Reason {
+		return candidate.Reason < current.Reason
+	}
+	return candidate.SourceHash < current.SourceHash
+}
+
+func normalizeSourceHash(sourceHash string) string {
+	sourceHash = strings.ToLower(strings.TrimSpace(sourceHash))
+	if len(sourceHash) != 64 {
+		return ""
+	}
+	for _, character := range sourceHash {
+		if (character < '0' || character > '9') && (character < 'a' || character > 'f') {
+			return ""
+		}
+	}
+	return sourceHash
 }
 
 func capabilityKindRank(kind CapabilityKind) int {
@@ -205,6 +223,10 @@ func renderCapabilitySection(builder *strings.Builder, entries []RuntimeCapabili
 			builder.WriteString("\n  提供元: ")
 			builder.WriteString(entry.Origin)
 		}
+		if entry.SourceHash != "" {
+			builder.WriteString("\n  ソース SHA-256: ")
+			builder.WriteString(entry.SourceHash)
+		}
 		builder.WriteByte('\n')
 	}
 	if available == 0 {
@@ -221,6 +243,10 @@ func renderCapabilitySection(builder *strings.Builder, entries []RuntimeCapabili
 		builder.WriteString(entry.Name)
 		builder.WriteString("\n  理由: ")
 		builder.WriteString(entry.Reason)
+		if entry.SourceHash != "" {
+			builder.WriteString("\n  ソース SHA-256: ")
+			builder.WriteString(entry.SourceHash)
+		}
 		builder.WriteByte('\n')
 	}
 	if unavailable == 0 {

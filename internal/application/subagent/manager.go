@@ -243,6 +243,9 @@ func (m *Manager) mergeToolDefs(ctx context.Context) []llm.ToolDefinition {
 	copy(merged, m.toolDefs)
 
 	for _, entry := range entries {
+		if entry.Name == tool.ImageOCRToolID {
+			continue // image.ocr is reserved for the CORE-owned Worker capability.
+		}
 		if existing[entry.Name] {
 			continue // base ツールが優先
 		}

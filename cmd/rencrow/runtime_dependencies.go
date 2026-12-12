@@ -744,6 +744,7 @@ func newRuntimeCapabilityPromptSnapshotCache(discover runtimeCapabilityPromptDis
 func runtimeCapabilityPromptDiscoveryForRunner(
 	runner domaintool.RunnerV2,
 	client *mcp.MCPClient,
+	unavailableToolMetadata ...func() []domaintool.ToolMetadata,
 ) runtimeCapabilityPromptDiscovery {
 	return func(ctx context.Context) ([]domaintool.ToolMetadata, []runtimeMCPObservation, string) {
 		observations := observeGenericMCPClient(ctx, client)
@@ -753,6 +754,11 @@ func runtimeCapabilityPromptDiscoveryForRunner(
 		metadata, err := runner.ListTools(ctx)
 		if err != nil {
 			return nil, observations, "Worker Tool一覧を取得できません"
+		}
+		for _, loadUnavailable := range unavailableToolMetadata {
+			if loadUnavailable != nil {
+				metadata = append(metadata, loadUnavailable()...)
+			}
 		}
 		return metadata, observations, ""
 	}
@@ -851,9 +857,11 @@ func cloneRuntimeCapabilityToolMetadata(metadata []domaintool.ToolMetadata) []do
 	cloned := make([]domaintool.ToolMetadata, 0, len(metadata))
 	for _, item := range metadata {
 		cloned = append(cloned, domaintool.ToolMetadata{
-			ToolID:      item.ToolID,
-			Description: item.Description,
-			Origin:      item.Origin,
+			ToolID:            item.ToolID,
+			Description:       item.Description,
+			Origin:            item.Origin,
+			SourceHash:        item.SourceHash,
+			UnavailableReason: item.UnavailableReason,
 		})
 	}
 	return cloned
@@ -2125,7 +2133,7 @@ func buildDependenciesWithClassifierTestConfig(cfg *config.Config, classifierTes
 		}
 	}
 	runtimeCapabilitySnapshot := newRuntimeCapabilityPromptSnapshotCache(
-		runtimeCapabilityPromptDiscoveryForRunner(toolRuntime.WorkerRuntimeRunnerV2, mcpClient),
+		runtimeCapabilityPromptDiscoveryForRunner(toolRuntime.WorkerRuntimeRunnerV2, mcpClient, toolRuntime.WorkerRunnerV2.RuntimeUnavailableTools),
 	)
 	runtimeCapabilityRefreshCtx, runtimeCapabilityRefreshCancel := context.WithCancel(context.Background())
 	deps.runtimeCapabilityRefreshCancel = runtimeCapabilityRefreshCancel

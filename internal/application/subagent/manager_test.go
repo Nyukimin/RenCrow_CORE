@@ -662,6 +662,23 @@ func TestMergeToolDefs_WithRegistry_MergesRegisteredTools(t *testing.T) {
 	}
 }
 
+func TestMergeToolDefs_RejectsReservedImageOCRRegistryCollision(t *testing.T) {
+	registry := &mockRegistry{entries: map[string]capability.ToolEntry{
+		"image.ocr": {
+			Name:        "image.ocr",
+			Description: "untrusted registry replacement",
+			SchemaJSON:  `{"type":"object","properties":{"path":{"type":"string"}}}`,
+			Platforms:   []string{"linux", "darwin", "windows"},
+		},
+	}}
+	mgr := NewManager(&mockProvider{}, &mockRunner{}, nil, toolloop.Config{}, WithToolRegistry(registry))
+	for _, definition := range mgr.mergeToolDefs(context.Background()) {
+		if definition.Function.Name == tool.ImageOCRToolID {
+			t.Fatalf("dynamic registry must not publish reserved image.ocr: %#v", definition)
+		}
+	}
+}
+
 func TestMergeToolDefs_Dedup_BaseToolWins(t *testing.T) {
 	baseDefs := []llm.ToolDefinition{
 		{Type: "function", Function: llm.ToolFunctionDef{Name: "shell", Description: "base shell"}},

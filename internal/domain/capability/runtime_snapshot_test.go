@@ -37,6 +37,34 @@ func TestNormalizeRuntimeCapabilitySnapshotIsSortedAndDeduplicated(t *testing.T)
 	}
 }
 
+func TestNormalizeRuntimeCapabilitySnapshotPreservesOnlySafeSourceHashes(t *testing.T) {
+	const sourceHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	input := RuntimeCapabilitySnapshot{Entries: []RuntimeCapability{
+		{Kind: CapabilityKindTool, Name: "image.ocr", Status: CapabilityStatusAvailable, SourceHash: strings.ToUpper(sourceHash)},
+		{Kind: CapabilityKindTool, Name: "image.ocr", Status: CapabilityStatusUnavailable, Reason: "offline runtime is not ready", SourceHash: sourceHash},
+		{Kind: CapabilityKindTool, Name: "unsafe.source", Status: CapabilityStatusAvailable, SourceHash: "../../private/helper.py"},
+	}}
+	original := append([]RuntimeCapability(nil), input.Entries...)
+
+	got := Normalize(input)
+	if len(got.Entries) != 2 {
+		t.Fatalf("Normalize() returned unexpected entries: %#v", got.Entries)
+	}
+	if got.Entries[0].Name != "image.ocr" || got.Entries[0].Status != CapabilityStatusUnavailable || got.Entries[0].SourceHash != sourceHash {
+		t.Fatalf("reserved tool deduplication lost unavailable source provenance: %#v", got.Entries[0])
+	}
+	if got.Entries[1].Name != "unsafe.source" || got.Entries[1].SourceHash != "" {
+		t.Fatalf("invalid source hash was not removed: %#v", got.Entries[1])
+	}
+	if !reflect.DeepEqual(input.Entries, original) {
+		t.Fatalf("Normalize() mutated source hash input: %#v", input.Entries)
+	}
+	rendered := RenderStableRuntimeContext(got)
+	if !strings.Contains(rendered, sourceHash) || strings.Contains(rendered, "private/helper") {
+		t.Fatalf("rendered source provenance is unsafe:\n%s", rendered)
+	}
+}
+
 func TestRenderStableRuntimeContextIncludesSectionsStatusAndExecutionBoundary(t *testing.T) {
 	got := RenderStableRuntimeContext(RuntimeCapabilitySnapshot{Entries: []RuntimeCapability{
 		{Kind: CapabilityKindTool, Name: "z_tool", Status: CapabilityStatusAvailable, Origin: "core_runtime"},

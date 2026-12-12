@@ -61,13 +61,19 @@ func buildRuntimeCapabilitySnapshotWithSkills(
 		if strings.HasPrefix(strings.TrimSpace(metadata.ToolID), "mcp.") {
 			continue
 		}
-		entries = append(entries, capdomain.RuntimeCapability{
+		entry := capdomain.RuntimeCapability{
 			Kind:        capdomain.CapabilityKindTool,
 			Status:      capdomain.CapabilityStatusAvailable,
 			Name:        metadata.ToolID,
 			Description: metadata.Description,
 			Origin:      metadata.Origin,
-		})
+			SourceHash:  metadata.SourceHash,
+		}
+		if reason := strings.TrimSpace(metadata.UnavailableReason); reason != "" {
+			entry.Status = capdomain.CapabilityStatusUnavailable
+			entry.Reason = reason
+		}
+		entries = append(entries, entry)
 	}
 
 	governance := runtimeSkillGovernanceStates(skillManifests)

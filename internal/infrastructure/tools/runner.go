@@ -674,6 +674,7 @@ type ToolRunnerConfig struct {
 	GlossaryLookup                GlossaryLookup                // nil = glossary.lookup 無効
 	KnowledgeMemorySearcher       KnowledgeMemorySearcher       // nil = knowledge.search 無効
 	KnowledgeMemorySearchReady    bool                          // schema/index/coverage/trusted wiring gate
+	NDLOCRLite                    *NDLOCRLiteTool               // nil = image.ocr が未opt-in（Worker専用）
 }
 
 // ToolFunc はツール実行関数の型

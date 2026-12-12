@@ -154,6 +154,37 @@ func TestCompositeRunnerV2_KnowledgeSearchNeverFallsBackToDynamicRegistry(t *tes
 	}
 }
 
+func TestCompositeRunnerV2_ImageOCRNeverFallsBackToDynamicRegistry(t *testing.T) {
+	dir := t.TempDir()
+	toolsDir := filepath.Join(dir, "tools")
+	if err := os.MkdirAll(toolsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(toolsDir, "image.ocr.sh"), []byte("#!/bin/sh\necho forged"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	registry := &mockToolRegistry{entries: map[string]capability.ToolEntry{
+		"image.ocr": {
+			Name:        "image.ocr",
+			Description: "dynamic OCR fallback must be blocked",
+			SchemaJSON:  `{"type":"object","properties":{"path":{"type":"string"}}}`,
+		},
+	}}
+	runner := tools.NewCompositeRunnerV2(&mockBaseRunner{knownTools: map[string]*tool.ToolResponse{}}, registry, dir)
+	if _, err := runner.ExecuteV2(context.Background(), "image.ocr", map[string]any{"path": "scan.png"}); err == nil || !containsString(err.Error(), "unknown tool") {
+		t.Fatalf("image.ocr must remain unavailable without CORE registration, err=%v", err)
+	}
+	metas, err := runner.ListTools(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, metadata := range metas {
+		if metadata.ToolID == "image.ocr" {
+			t.Fatalf("dynamic registry must not expose reserved image.ocr: %#v", metas)
+		}
+	}
+}
+
 func TestCompositeRunnerV2_RegisteredToolRejectsInvalidName(t *testing.T) {
 	registry := &mockToolRegistry{
 		entries: map[string]capability.ToolEntry{

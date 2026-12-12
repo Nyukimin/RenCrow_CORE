@@ -52,10 +52,10 @@ func (c *CompositeRunnerV2) ExecuteV2(ctx context.Context, toolName string, args
 	if !isUnknownToolError(err) {
 		return nil, err
 	}
-	// knowledge.search is a CORE-owned bounded operation. If its indexed
-	// capability is unavailable, a dynamic registry entry must not turn the
-	// same name into an unscoped shell/database fallback.
-	if toolName == knowledgeSearchToolName {
+	// knowledge.search and image.ocr are CORE-owned capabilities. If either
+	// is unavailable in the Worker runner, a dynamic registry entry must not
+	// turn its reserved name into an unscoped fallback.
+	if toolName == knowledgeSearchToolName || toolName == tool.ImageOCRToolID {
 		return nil, err
 	}
 
@@ -90,9 +90,9 @@ func (c *CompositeRunnerV2) ListTools(ctx context.Context) ([]tool.ToolMetadata,
 	result := make([]tool.ToolMetadata, len(baseMetas))
 	copy(result, baseMetas)
 	for _, e := range entries {
-		if e.Name == knowledgeSearchToolName {
-			// Keep the CORE-owned name unavailable until its indexed scope gate
-			// is satisfied; never expose a dynamic replacement in the snapshot.
+		if e.Name == knowledgeSearchToolName || e.Name == tool.ImageOCRToolID {
+			// Keep CORE-owned names unavailable until their own readiness and
+			// execution gates are satisfied; never expose dynamic replacements.
 			continue
 		}
 		if existing[e.Name] {

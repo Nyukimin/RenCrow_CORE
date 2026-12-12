@@ -152,6 +152,9 @@ func (r *ToolRunner) registerOptionalTools() {
 	if r.config.KnowledgeMemorySearcher != nil && r.config.KnowledgeMemorySearchReady {
 		r.registerKnowledgeSearchTool()
 	}
+	if r.config.NDLOCRLite != nil && r.config.NDLOCRLite.Ready() {
+		r.toolsV2[tool.ImageOCRToolID] = r.executeNDLOCRLiteV2
+	}
 }
 
 func (r *ToolRunner) registerToolMetadata() {
@@ -438,6 +441,9 @@ func (r *ToolRunner) registerToolMetadata() {
 	}
 	if r.config.KnowledgeMemorySearcher != nil && r.config.KnowledgeMemorySearchReady {
 		r.metadata["knowledge.search"] = knowledgeSearchMetadata()
+	}
+	if r.config.NDLOCRLite != nil && r.config.NDLOCRLite.Ready() {
+		r.metadata[tool.ImageOCRToolID] = r.config.NDLOCRLite.Metadata()
 	}
 
 	if r.config.ToolRegistry != nil {

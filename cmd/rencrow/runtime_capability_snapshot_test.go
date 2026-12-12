@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -69,6 +70,45 @@ func TestBuildRuntimeCapabilityContextProjectsToolsSkillsAndMCPDeterministically
 	}
 	if strings.Contains(got, "/") || strings.Contains(got, "\\") {
 		t.Fatalf("rendered capability context contains a path separator:\n%s", got)
+	}
+}
+
+func TestRuntimeCapabilitySnapshotProjectsReservedToolSourceAndUnavailableReason(t *testing.T) {
+	const sourceHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	metadata := []domaintool.ToolMetadata{
+		{
+			ToolID:      domaintool.ImageOCRToolID,
+			Version:     "1.1.0",
+			Category:    "query",
+			Description: "Read text from a local raster image.",
+			Origin:      domaintool.OriginRenCrowTools,
+			SourceHash:  sourceHash,
+		},
+		{
+			ToolID:            domaintool.ImageOCRToolID,
+			Version:           "1.0.0",
+			Category:          "query",
+			Description:       "Read text from a local raster image.",
+			Origin:            domaintool.OriginRenCrowTools,
+			SourceHash:        sourceHash,
+			UnavailableReason: "NDLOCR-Lite offline runtime is not ready",
+		},
+	}
+	original := append([]domaintool.ToolMetadata(nil), metadata...)
+	snapshot := capdomain.Normalize(buildRuntimeCapabilitySnapshot(metadata, nil, nil))
+	entry, ok := findRuntimeCapability(snapshot, capdomain.CapabilityKindTool, domaintool.ImageOCRToolID)
+	if !ok || entry.Status != capdomain.CapabilityStatusUnavailable {
+		t.Fatalf("unavailable tool metadata was not projected fail-closed: %#v", snapshot.Entries)
+	}
+	if entry.Reason != "NDLOCR-Lite offline runtime is not ready" || entry.SourceHash != sourceHash {
+		t.Fatalf("reserved tool provenance = %#v", entry)
+	}
+	rendered := capdomain.RenderStableRuntimeContext(snapshot)
+	if !strings.Contains(rendered, "利用不可: image.ocr") || !strings.Contains(rendered, sourceHash) {
+		t.Fatalf("rendered snapshot omitted unavailable capability or safe source hash:\n%s", rendered)
+	}
+	if !reflect.DeepEqual(metadata, original) {
+		t.Fatalf("snapshot construction mutated metadata: %#v", metadata)
 	}
 }
 
