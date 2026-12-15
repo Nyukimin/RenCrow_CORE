@@ -280,7 +280,10 @@ func LookupLyrics(ctx context.Context, db *sql.DB, req LyricsRequest) (LyricsRes
 		}
 	case "syntax":
 		query := `SELECT feature_id,lyrics_source,language,analyzer,analyzer_version,feature_schema,token_count,line_count,vocabulary_size,features_json,generated_at
-FROM hobby_music_syntax_features WHERE song_item_id=? AND non_reconstructable=1`
+FROM hobby_music_syntax_features f WHERE f.song_item_id=? AND f.non_reconstructable=1
+AND EXISTS (SELECT 1 FROM hobby_music_lyrics l WHERE l.song_item_id=f.song_item_id
+AND l.source=f.lyrics_source AND l.language=f.language AND l.content_sha256=f.source_content_sha256
+AND NOT (l.storage_mode='reference_only' AND f.token_count=0 AND f.line_count=0 AND f.vocabulary_size=0))`
 		args := []any{result.Song.ItemID}
 		if language != "" {
 			query += ` AND language=?`
@@ -405,6 +408,7 @@ LEFT JOIN hobby_music_syntax_features f ON f.feature_id = (
   WHERE sf.song_item_id = l.song_item_id AND sf.lyrics_source = l.source
     AND sf.language = l.language AND sf.source_content_sha256 = l.content_sha256
     AND sf.non_reconstructable = 1
+    AND NOT (l.storage_mode='reference_only' AND sf.token_count=0 AND sf.line_count=0 AND sf.vocabulary_size=0)
   ORDER BY sf.generated_at DESC, sf.feature_id
   LIMIT 1
 )

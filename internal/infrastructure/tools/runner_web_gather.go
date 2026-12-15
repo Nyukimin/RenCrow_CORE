@@ -69,6 +69,9 @@ func (r *ToolRunner) executeWebGatherSearchAndFetchV2(ctx context.Context, args 
 	if err != nil {
 		return tool.NewError(tool.ErrValidationFailed, err.Error(), nil), nil
 	}
+	if modulewebgather.FeedDiscoveryAllowed(ctx, "bing_news_rss") {
+		req.Provider = "bing_news_rss"
+	}
 	resp, err := r.config.WebGatherSearchFetch.SearchAndFetch(ctx, req)
 	if err != nil {
 		code := tool.ErrInternalError
@@ -210,7 +213,7 @@ func webGatherSearchRequestFromArgs(args map[string]any) (modulewebgather.Search
 	if value, ok := args["provider"].(string); ok && strings.TrimSpace(value) != "" {
 		req.Provider = strings.TrimSpace(value)
 	}
-	if req.Provider != "bing_rss" && req.Provider != "bing_news_rss" && req.Provider != "local_cache" && req.Provider != "searxng" && req.Provider != "rss_atom" && req.Provider != "sitemap" && req.Provider != "yacy" {
+	if !modulewebgather.OrdinarySearchProvider(req.Provider) {
 		return req, fmt.Errorf("unsupported search provider: %s", req.Provider)
 	}
 	if n, ok := int64Arg(args["limit"]); ok && n > 0 {

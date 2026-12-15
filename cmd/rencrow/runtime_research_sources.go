@@ -91,9 +91,12 @@ type researchSources struct {
 }
 
 func (s *researchSources) discoveryEligible(input engine.DiscoveryRequest) bool {
+	if modulewebgather.IsFeedProvider(input.Provider.ProviderID) {
+		return false
+	}
 	if s.googleBrowserEnabled && input.Request.Provider == "" {
 		switch input.Provider.ProviderID {
-		case "searxng", "bing_rss", "bing_news_rss", "yacy", "local_cache":
+		case "searxng", "yacy", "local_cache":
 			// Google owns the ordinary web slot. Explicit requests keep
 			// their configured provider and specialized routes stay eligible.
 			return false
@@ -101,7 +104,7 @@ func (s *researchSources) discoveryEligible(input engine.DiscoveryRequest) bool 
 	}
 	if input.FollowUp {
 		switch input.Provider.ProviderID {
-		case modulewebgather.GoogleBrowserSearchProvider, modulewebgather.GoogleCustomSearchProvider, modulewebgather.PublicWebSearchProvider, "bing_rss", "bing_news_rss", "searxng", "yacy", "local_cache":
+		case modulewebgather.GoogleBrowserSearchProvider, modulewebgather.GoogleCustomSearchProvider, modulewebgather.PublicWebSearchProvider, "searxng", "yacy", "local_cache":
 		default:
 			return false
 		}
@@ -126,6 +129,9 @@ func (s *researchSources) discoveryEligible(input engine.DiscoveryRequest) bool 
 }
 
 func (s *researchSources) Discover(ctx context.Context, req engine.DiscoveryRequest) (engine.DiscoveryResult, error) {
+	if id := req.Provider.ProviderID; modulewebgather.IsFeedProvider(id) && !(id == "rss_atom" && engine.FreshAcquisition(ctx)) {
+		return engine.DiscoveryResult{Code: "blocked_by_policy"}, nil
+	}
 	if req.Provider.ProviderID == modulewebgather.PublicWebSearchProvider {
 		if s.publicWeb == nil {
 			return engine.DiscoveryResult{Code: "unavailable"}, nil
@@ -470,8 +476,13 @@ func configureResearchSources(cfg config.ResearchConfig, web *coreresearch.Adapt
 			}
 			routes.movieCreditCatalogs = cfg.MovieCreditCatalogs
 			fetchText = directFetchReady
-		case "bing_rss", "bing_news_rss", "rss_atom", "sitemap", "searxng", "yacy", "local_cache":
-			if id == "rss_atom" || id == "sitemap" {
+		case "bing_rss", "bing_news_rss":
+			// Tolerate old settings without scheduling a feed for ordinary searches.
+			continue
+		case "rss_atom":
+			kinds = []string{"rss"}
+		case "sitemap", "searxng", "yacy", "local_cache":
+			if id == "sitemap" {
 				kinds = append(kinds, "rss")
 			}
 		case provider.MediaWikiID:

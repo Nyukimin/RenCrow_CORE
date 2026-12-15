@@ -22,6 +22,8 @@ type stagingItemLookup interface {
 type ImportOptions struct {
 	Now            func() time.Time
 	LinkSummarizer *ExternalLinkSummarizer
+	// PreserveExisting keeps validation state and captures on a source replay, even without a summarizer.
+	PreserveExisting bool
 }
 
 type ImportResult struct {
@@ -35,6 +37,8 @@ type ImportedItem struct {
 	StagingID string
 	Domain    string
 	Status    string
+	RawHash   string
+	SourceURL string
 }
 
 type coreRecord struct {
@@ -65,7 +69,7 @@ func ImportKnowledgeCoreJSONL(ctx context.Context, store StagingStore, r io.Read
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 	var result ImportResult
 	var lookup stagingItemLookup
-	if opts.LinkSummarizer != nil {
+	if opts.LinkSummarizer != nil || opts.PreserveExisting {
 		lookup, _ = store.(stagingItemLookup)
 	}
 	linkSummaryCache := map[string]map[string]interface{}{}
@@ -101,10 +105,13 @@ func ImportKnowledgeCoreJSONL(ctx context.Context, store StagingStore, r io.Read
 			if found {
 				existing = &foundItem
 				preserveExistingStagingState(&item, foundItem)
-				if opts.LinkSummarizer != nil {
+				if opts.LinkSummarizer != nil || opts.PreserveExisting {
 					preserveExistingExternalCaptures(&item, foundItem)
 				}
 			}
+		}
+		if opts.PreserveExisting && opts.LinkSummarizer == nil && existing != nil {
+			mergeExistingStagingMetadata(&item, *existing)
 		}
 		if opts.LinkSummarizer != nil {
 			counts, summaryErr := opts.LinkSummarizer.applyExternalLinkSummaries(ctx, &item, existing, now, linkSummaryCache)
@@ -138,6 +145,8 @@ func ImportKnowledgeCoreJSONL(ctx context.Context, store StagingStore, r io.Read
 			StagingID: saved.ID,
 			Domain:    strings.TrimPrefix(saved.Namespace, "kb:"),
 			Status:    saved.ValidationStatus,
+			RawHash:   saved.RawHash,
+			SourceURL: saved.SourceURL,
 		})
 	}
 	if err := scanner.Err(); err != nil {

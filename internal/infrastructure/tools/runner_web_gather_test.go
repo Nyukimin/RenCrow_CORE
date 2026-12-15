@@ -2,8 +2,12 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/Nyukimin/RenCrow_CORE/internal/application/newsbrief"
 	modulewebgather "github.com/Nyukimin/RenCrow_CORE/modules/webgather"
 )
 
@@ -154,25 +158,42 @@ func TestToolRunner_WebGatherSearchV2(t *testing.T) {
 	}
 }
 
-func TestToolRunner_WebGatherSearchV2AllowsFeedProviders(t *testing.T) {
-	searcher := &fakeWebGatherToolSearcher{resp: modulewebgather.SearchResponse{
-		Query:       "https://example.com/feed.xml",
-		Provider:    "rss_atom",
-		Diagnostics: map[string]any{"error": ""},
-	}}
-	runner := NewToolRunner(ToolRunnerConfig{WebGatherSearcher: searcher})
-	resp, err := runner.ExecuteV2(context.Background(), "web_gather.search", map[string]any{
-		"query":    "https://example.com/feed.xml",
-		"provider": "rss_atom",
-	})
+func TestOrdinarySearchRunnerRefusesFeedInputsAndHidesThem(t *testing.T) {
+	search := &fakeWebGatherToolSearcher{}
+	both := &fakeWebGatherToolSearchAndFetcher{}
+	runner := NewToolRunner(ToolRunnerConfig{WebGatherSearcher: search, WebGatherSearchFetch: both})
+	metas, err := runner.ListTools(t.Context())
 	if err != nil {
-		t.Fatalf("ExecuteV2 failed: %v", err)
+		t.Fatal(err)
 	}
-	if resp.IsError() {
-		t.Fatalf("expected success, got %v", resp.Error)
+	count := 0
+	for _, meta := range metas {
+		if meta.ToolID != "web_gather.search" && meta.ToolID != "web_gather.search_and_fetch" {
+			continue
+		}
+		count++
+		raw, _ := json.Marshal(meta.Parameters)
+		for _, id := range []string{"bing_rss", "bing_news_rss", "rss_atom"} {
+			if strings.Contains(string(raw), id) || strings.Contains(meta.Description, "Bing RSS") {
+				t.Errorf("advertised feed %s for %s", id, meta.ToolID)
+			}
+			resp, err := runner.ExecuteV2(t.Context(), meta.ToolID, map[string]any{"query": "film", "provider": id, "freshness": "day", "namespace": "news:live"})
+			if err != nil || !resp.IsError() {
+				t.Errorf("%s accepted %s: %+v %v", meta.ToolID, id, resp, err)
+			}
+		}
 	}
-	if searcher.req.Provider != "rss_atom" {
-		t.Fatalf("expected rss_atom provider, got %+v", searcher.req)
+	if count != 2 || search.req.Query != "" || both.req.Query != "" {
+		t.Errorf("bad metadata or unexpected dispatch: %d %+v %+v", count, search.req, both.req)
+	}
+}
+
+func TestOrdinarySearchNewsCollectorRemainsSeparate(t *testing.T) {
+	both := &fakeWebGatherToolSearchAndFetcher{resp: modulewebgather.SearchAndFetchResponse{Items: []modulewebgather.SearchAndFetchItem{{SearchResult: modulewebgather.SearchResult{URL: "https://example.org/news", Snippet: "feed only"}, Fetch: modulewebgather.FetchResponse{Status: "ok"}}}}}
+	runner := NewToolRunner(ToolRunnerConfig{WebGatherSearchFetch: both})
+	brief, err := newsbrief.NewToolCollectorWithProvider(runner, "bing_news_rss").Collect(t.Context(), "今日のニュース", time.Now())
+	if err != nil || both.req.Provider != "bing_news_rss" || len(brief.Items) != 1 || brief.Items[0].SourceReadStatus != "search_result_only" || brief.Items[0].Summary != "" || brief.Status != "partial" {
+		t.Fatalf("live discovery mislabeled as evidence: %+v %+v %v", both.req, brief, err)
 	}
 }
 

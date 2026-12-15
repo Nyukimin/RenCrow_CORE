@@ -554,3 +554,36 @@ var _ interface {
 	sourcefetcher.RegistryStore
 	sourcefetcher.RegistrySourceLister
 } = (*webGatherSourceRunnerStub)(nil)
+
+func TestOrdinarySearchCLIAndHobbyNeverUseFeeds(t *testing.T) {
+	if routineHobbySearchProvider(nil) == "bing_rss" || routineHobbySearchProvider(&config.Config{}) == "bing_rss" {
+		t.Error("hobby defaults to Bing RSS")
+	}
+	for _, id := range []string{"bing_rss", "bing_news_rss", "rss_atom"} {
+		if isAllowedWebGatherSearchProvider(id) {
+			t.Errorf("CLI permits %q", id)
+		}
+	}
+	if modulewebgather.DefaultSearchProvider == "bing_rss" {
+		t.Fatal("CLI unsafe default; refusing real network")
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/search" || r.URL.Query().Get("q") != "film" {
+			t.Error("wrong route")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"url":"https://example.org/doc","engine":"test"}]}`))
+	}))
+	defer server.Close()
+	for _, cmd := range []string{"search", "search-and-fetch"} {
+		var out, stderr bytes.Buffer
+		fetcher := &fakeWebGatherFetcher{}
+		if code := runWebGatherCommand([]string{cmd, "film", "--json"}, webGatherCLIDeps{Fetcher: fetcher, SearXNGBaseURL: server.URL}, &out, &stderr); code != 0 || !strings.Contains(out.String(), "\"provider\": \"searxng\"") || cmd == "search-and-fetch" && fetcher.req.URL != "https://example.org/doc" {
+			t.Errorf("%s did not use configured provider: %s %s", cmd, out.String(), stderr.String())
+		}
+		out.Reset()
+		if code := runWebGatherCommand([]string{cmd, "film", "--json"}, webGatherCLIDeps{Fetcher: fetcher}, &out, &stderr); code == 0 || !strings.Contains(out.String(), "not configured") {
+			t.Errorf("%s missing config accepted: %s %s", cmd, out.String(), stderr.String())
+		}
+	}
+}

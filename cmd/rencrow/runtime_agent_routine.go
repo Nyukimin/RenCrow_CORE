@@ -2559,7 +2559,7 @@ func (r *agentRoutineRuntime) searchHobby(ctx context.Context, prepared routineP
 
 func routineHobbySearchProvider(cfg *config.Config) string {
 	if cfg == nil {
-		return "bing_rss"
+		return modulewebgather.DefaultSearchProvider
 	}
 	if strings.TrimSpace(cfg.WebGather.SearXNGBaseURL) != "" {
 		return "searxng"
@@ -2567,7 +2567,7 @@ func routineHobbySearchProvider(cfg *config.Config) string {
 	if strings.TrimSpace(cfg.WebGather.YaCyBaseURL) != "" {
 		return "yacy"
 	}
-	return "bing_rss"
+	return modulewebgather.DefaultSearchProvider
 }
 
 func truncateRoutineRunes(value string, limit int) string {

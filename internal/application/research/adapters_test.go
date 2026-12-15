@@ -187,7 +187,7 @@ func TestSearXNGDiscoveryKeepsConfiguredProviderThroughPinnedEngine(t *testing.T
 	}
 }
 
-func TestRefreshDiscoveryBypassesWarmSearchCacheAndOrdinaryDiscoveryDoesNot(t *testing.T) {
+func TestRefreshDiscoveryBypassesWarmSearchCacheAndOrdinaryDiscoveryRefusesFeed(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
 	l1, err := l1sqlite.NewL1SQLiteStore(filepath.Join(root, "l1.db"))
@@ -211,8 +211,8 @@ func TestRefreshDiscoveryBypassesWarmSearchCacheAndOrdinaryDiscoveryDoesNot(t *t
 	capability := c.Capability{ProviderID: "rss_atom", SourceKinds: []string{"rss"}, Search: true, FetchText: true, Enabled: true, Ready: true, FreeAllowed: true}
 	ordinaryRequest := c.Request{Query: feedURL, SourceKinds: []string{"rss"}, Limits: c.Limits{Candidates: 4}}
 	ordinary, err := owner.Discover(ctx, engine.DiscoveryRequest{Request: ordinaryRequest, Provider: capability})
-	if err != nil || len(ordinary.Candidates) != 1 || ordinary.Candidates[0].URL != staleURL || search.calls != 0 {
-		t.Fatalf("ordinary discovery did not reuse the warm cache: candidates=%+v calls=%d err=%v", ordinary.Candidates, search.calls, err)
+	if err == nil || len(ordinary.Candidates) != 0 || search.calls != 0 {
+		t.Fatalf("ordinary discovery used the warm feed cache: candidates=%+v calls=%d err=%v", ordinary.Candidates, search.calls, err)
 	}
 	env := c.Envelope{TaskID: "tsk_11111111-1111-7111-8111-111111111111", RunID: "run_11111111-1111-7111-8111-111111111111", TraceID: "trc_11111111-1111-7111-8111-111111111111", RequestID: "req_11111111-1111-7111-8111-111111111111", Actor: "research-test", OwnerID: "owner-a", DataScope: "user", PolicyRevision: "fixture.v1"}
 	refreshRequest, err := engine.NormalizeRefreshPlan(c.Request{
@@ -238,8 +238,8 @@ func TestRefreshDiscoveryBypassesWarmSearchCacheAndOrdinaryDiscoveryDoesNot(t *t
 		t.Fatalf("refresh discovery reused the stale search result: result=%+v provider_calls=%d search_request=%+v err=%v", result, search.calls, search.request, err)
 	}
 	_, err = owner.Discover(ctx, engine.DiscoveryRequest{Request: c.Request{Query: "https://example.org/uncached.xml", SourceKinds: []string{"rss"}, Limits: c.Limits{Candidates: 4}}, Provider: capability})
-	if err != nil || search.request.Refresh || search.calls != 2 {
-		t.Fatalf("ordinary live discovery was marked fresh: request=%+v calls=%d err=%v", search.request, search.calls, err)
+	if err == nil || !search.request.Refresh || search.calls != 1 {
+		t.Fatalf("ordinary search performed new feed discovery: request=%+v calls=%d err=%v", search.request, search.calls, err)
 	}
 }
 

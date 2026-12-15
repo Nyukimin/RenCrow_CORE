@@ -70,6 +70,9 @@ func (c *L1SearchCache) SearchLocal(ctx context.Context, query string, limit int
 	var out []modulewebgather.SearchResult
 	seen := map[string]bool{}
 	for _, entry := range entries {
+		if modulewebgather.IsFeedProvider(entry.Provider) {
+			continue
+		}
 		if !entry.ExpiresAt.IsZero() && !now.IsZero() && !entry.ExpiresAt.After(now) {
 			continue
 		}
@@ -78,6 +81,9 @@ func (c *L1SearchCache) SearchLocal(ctx context.Context, query string, limit int
 			continue
 		}
 		for _, result := range results {
+			if modulewebgather.IsFeedProvider(result.SourceEngine) {
+				continue
+			}
 			if len(queryTokens) > 0 && !matchesSearchResult(queryTokens, result) {
 				continue
 			}

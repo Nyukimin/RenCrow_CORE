@@ -52,6 +52,21 @@ func (u *SearchUseCase) Search(ctx context.Context, req modulewebgather.SearchRe
 		err := modulewebgather.NewError(modulewebgather.ErrFetchFailed, "web gather search usecase is not configured")
 		return searchFailure(req, err, start), err
 	}
+	if req.Provider == modulewebgather.DefaultSearchProvider {
+		switch {
+		case u.providers["searxng"] != nil:
+			req.Provider = "searxng"
+		case u.providers["yacy"] != nil:
+			req.Provider = "yacy"
+		default:
+			err := modulewebgather.NewError(modulewebgather.ErrFetchFailed, "ordinary search provider is not configured: set searxng or yacy, or supply a direct URL")
+			return searchFailure(req, err, start), err
+		}
+	}
+	if modulewebgather.IsFeedProvider(req.Provider) && !modulewebgather.FeedDiscoveryAllowed(ctx, req.Provider) {
+		err := modulewebgather.NewError(modulewebgather.ErrBlockedByPolicy, "feed discovery is unavailable for ordinary search")
+		return searchFailure(req, err, start), err
+	}
 	now := u.now()
 	if req.Provider == "local_cache" {
 		if u.cache == nil {
@@ -62,6 +77,10 @@ func (u *SearchUseCase) Search(ctx context.Context, req modulewebgather.SearchRe
 		if err != nil {
 			wrapped := modulewebgather.WrapError(modulewebgather.ErrCacheError, "failed to search local cache", err)
 			return searchFailure(req, wrapped, start), wrapped
+		}
+		results, err = searchCandidates(ctx, req.Provider, results)
+		if err != nil {
+			return searchFailure(req, err, start), err
 		}
 		resp := modulewebgather.SearchResponse{
 			Query:    req.Query,
@@ -85,7 +104,11 @@ func (u *SearchUseCase) Search(ctx context.Context, req modulewebgather.SearchRe
 		req.Query = strings.Join(strings.Fields(req.Query), " ")
 		req.Limit = min(req.Limit, modulewebgather.GoogleBrowserResultLimit)
 	}
+	provider := u.providers[req.Provider]
 	useCache := cache != nil && req.Provider != modulewebgather.GoogleCustomSearchProvider
+	if scoped, ok := provider.(interface{ SkipSearchCache() bool }); ok && scoped.SkipSearchCache() {
+		useCache = false
+	}
 	if useCache && (!req.Refresh || google) {
 		results, hit, err := cache.Get(ctx, req.Provider, req.Query, now)
 		if err != nil {
@@ -96,6 +119,10 @@ func (u *SearchUseCase) Search(ctx context.Context, req modulewebgather.SearchRe
 			log.Printf("web_gather.google_index_cache read_failed")
 		}
 		if hit {
+			results, err = searchCandidates(ctx, req.Provider, results)
+			if err != nil {
+				return searchFailure(req, err, start), err
+			}
 			resp := modulewebgather.SearchResponse{
 				Query:    req.Query,
 				Provider: req.Provider,
@@ -119,7 +146,6 @@ func (u *SearchUseCase) Search(ctx context.Context, req modulewebgather.SearchRe
 		resp.Browser = &modulewebgather.BrowserSearchObservation{PageState: "cooldown", ErrorCode: "google_rest_today"}
 		return resp, err
 	}
-	provider := u.providers[req.Provider]
 	if provider == nil {
 		err := modulewebgather.NewError(modulewebgather.ErrFetchFailed, "search provider is not configured: "+req.Provider)
 		return searchFailure(req, err, start), err
@@ -135,6 +161,10 @@ func (u *SearchUseCase) Search(ctx context.Context, req modulewebgather.SearchRe
 		failure.Browser = resp.Browser
 		return failure, err
 	}
+	resp.Results, err = searchCandidates(ctx, req.Provider, resp.Results)
+	if err != nil {
+		return searchFailure(req, err, start), err
+	}
 	resp.Query = req.Query
 	resp.Provider = req.Provider
 	resp.Results = nonNilSearchResults(limitSearchResults(resp.Results, providerRequest.Limit))
@@ -146,7 +176,8 @@ func (u *SearchUseCase) Search(ctx context.Context, req modulewebgather.SearchRe
 	if _, ok := resp.Diagnostics["error"]; !ok {
 		resp.Diagnostics["error"] = ""
 	}
-	if useCache && (len(resp.Results) > 0 || google && resp.Browser != nil && resp.Browser.PageState == "no_results") {
+	partial, _ := resp.Diagnostics["partial"].(bool)
+	if useCache && !partial && (len(resp.Results) > 0 || google && resp.Browser != nil && resp.Browser.PageState == "no_results") {
 		if err := cache.Save(ctx, req.Provider, req.Query, resp.Results, 6*time.Hour); err != nil {
 			if !google {
 				wrapped := modulewebgather.WrapError(modulewebgather.ErrCacheError, "failed to save search cache", err)
@@ -226,4 +257,22 @@ func searchErrorCode(err error) modulewebgather.ErrorCode {
 		return wgErr.Code
 	}
 	return modulewebgather.ErrFetchFailed
+}
+
+// The sitemap decoder also understands RSS/Atom. Check the real row source
+// before displaying, caching or following URLs, including pre-policy rows.
+func searchCandidates(ctx context.Context, provider string, rows []modulewebgather.SearchResult) ([]modulewebgather.SearchResult, error) {
+	if modulewebgather.FeedDiscoveryAllowed(ctx, provider) || len(rows) == 0 {
+		return rows, nil
+	}
+	out := make([]modulewebgather.SearchResult, 0, len(rows))
+	for _, row := range rows {
+		if !modulewebgather.IsFeedProvider(row.SourceEngine) {
+			out = append(out, row)
+		}
+	}
+	if len(out) == 0 {
+		return nil, modulewebgather.NewError(modulewebgather.ErrBlockedByPolicy, "only feed results returned for ordinary search")
+	}
+	return out, nil
 }

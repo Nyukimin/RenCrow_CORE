@@ -165,3 +165,9 @@ func looksLikeBotChallenge(contentType string, body []byte) bool {
 	}
 	return len(body) <= 64*1024 && strings.Contains(text, "verify you are human") && strings.Contains(text, "captcha")
 }
+
+// NewAnonymousNoRedirectFetcher supports explicit, approved public API endpoints.
+// Its caller must own the endpoint allowlist and the provider's usage conditions.
+func NewAnonymousNoRedirectFetcher() *HTTPFetcher {
+	return &HTTPFetcher{anonymousOnly: true}
+}

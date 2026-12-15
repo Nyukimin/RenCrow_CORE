@@ -1,0 +1,24 @@
+tech	Go HTTP Client CheckRedirect policy	https://pkg.go.dev/net/http	CheckRedirect
+tech	Python asyncio task timeout cancellation	https://docs.python.org/3/library/asyncio-task.html	CancelledError
+tech	Rust Option unwrap_or_else documentation	https://doc.rust-lang.org/std/option/enum.Option.html	unwrap_or_else
+tech	PostgreSQL transaction isolation read committed	https://www.postgresql.org/docs/current/transaction-iso.html	Read Committed
+tech	RFC 9110 HTTP semantics request methods	https://www.rfc-editor.org/rfc/rfc9110.html	Idempotent Methods
+tech	SQLite write ahead logging checkpoint	https://www.sqlite.org/wal.html	Checkpointing
+github	GitHub Go programming language source code	https://github.com/golang/go	Go programming language
+github	ripgrep GitHub recursive regex search tool	https://github.com/BurntSushi/ripgrep	recursively searches directories
+github	DuckDB GitHub analytical database system	https://github.com/duckdb/duckdb	analytical database system
+github	curl GitHub command line transfer data	https://github.com/curl/curl	transferring data with URL syntax
+github	Moby GitHub container framework	https://github.com/moby/moby	container ecosystem
+github	Kubernetes GitHub production grade container orchestration	https://github.com/kubernetes/kubernetes	containerized applications
+paper	Attention Is All You Need original paper Transformer	https://arxiv.org/abs/1706.03762	attention mechanisms
+paper	BERT pre-training deep bidirectional transformers paper	https://arxiv.org/abs/1810.04805	deep bidirectional representations
+paper	LoRA low rank adaptation large language models paper	https://arxiv.org/abs/2106.09685	trainable rank decomposition matrices
+paper	Retrieval augmented generation knowledge intensive NLP paper	https://arxiv.org/abs/2005.11401	parametric and non-parametric memory
+paper	FlashAttention fast memory efficient exact attention IO awareness	https://arxiv.org/abs/2205.14135	high bandwidth memory
+paper	Learning Transferable Visual Models From Natural Language Supervision CLIP	https://arxiv.org/abs/2103.00020	400 million
+ja	総務省 統計局 消費者物価指数 公式	https://www.stat.go.jp/data/cpi/index.html	本統計のデータを引用
+ja	デジタル庁 マイナンバー制度 公式	https://www.digital.go.jp/policies/mynumber	添付書類の省略
+ja	厚生労働省 人口動態調査 概要 公式	https://www.mhlw.go.jp/toukei/list/81-1.html	人口動態統計
+ja	気象庁 震度階級 関連解説表 計測震度	https://www.jma.go.jp/jma/kishou/know/shindo/kaisetsu.html	地震計には記録される
+ja	日本銀行 金融政策決定会合の運営	https://www.boj.or.jp/mopo/mpmsche_minu/index.htm	議事要旨
+ja	内閣府 国民の祝日について	https://www8.cao.go.jp/chosei/shukujitsu/gaiyou.html	成人の日

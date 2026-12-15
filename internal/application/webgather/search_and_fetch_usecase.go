@@ -52,6 +52,9 @@ func (u *SearchAndFetchUseCase) SearchAndFetch(ctx context.Context, req modulewe
 		Namespace: req.Namespace,
 		Refresh:   req.Refresh,
 	})
+	if searchResp.Provider != "" && req.Provider == modulewebgather.DefaultSearchProvider {
+		req.Provider = searchResp.Provider
+	}
 	if err != nil {
 		resp := searchAndFetchFailure(req, err, start)
 		resp.Diagnostics["search"] = searchResp.Diagnostics

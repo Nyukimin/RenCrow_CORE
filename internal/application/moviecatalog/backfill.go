@@ -189,14 +189,14 @@ ON CONFLICT(url) DO UPDATE SET status=excluded.status, fetched_at=excluded.fetch
 		return result, fmt.Errorf("%w: crawler returned no staged artifact", ErrCrawlerProtocol)
 	}
 	defer os.Remove(crawlResult.ArtifactPath)
-	imported, err := ImportCrawlArtifact(ctx, db, crawlResult, target.URL)
+	imported, err := importBackfillTarget(ctx, db, crawlResult, target)
+	result.ImportedMovies = imported.Movies
+	result.ImportedPeople = imported.People
+	result.ImportedEdges = imported.Edges
 	if err != nil {
 		result.Status = "error"
 		return result, err
 	}
-	result.ImportedMovies = imported.Movies
-	result.ImportedPeople = imported.People
-	result.ImportedEdges = imported.Edges
 	result.Status = "fetched"
 	result.Output = joinImportOutput(result.Output, imported)
 	return result, nil

@@ -52,7 +52,16 @@ func (p *fakeXBookmarkCollectionProcess) Collect(_ context.Context, outputDir st
 	if p.err != nil {
 		return p.err
 	}
+	ids := []string{}
+	for _, record := range p.coreRecords {
+		id, _ := record["id"].(string)
+		id = strings.TrimPrefix(id, "x:")
+		if id != "" && strings.IndexFunc(id, func(r rune) bool { return r < '0' || r > '9' }) < 0 {
+			ids = append(ids, id)
+		}
+	}
 	for name, value := range map[string]any{
+		xBookmarkCursorName:  map[string]any{"known_ids": ids},
 		"rencrow_core.jsonl": p.coreRecords,
 		"report.json":        p.report,
 	} {
@@ -132,7 +141,7 @@ func TestXBookmarkHeartbeatRunnerDoesNotImportAfterCollectorFailure(t *testing.T
 
 func TestXBookmarkCLIArgsAreExplicitAndHeadless(t *testing.T) {
 	got := xBookmarkCLIArgs("/safe/export/run-1", 100)
-	want := []string{"--headless", "--output-dir", "/safe/export/run-1", "--max-scrolls", "100"}
+	want := []string{"--headless", "--output-dir", "/safe/export/run-1", "--state-file", filepath.Join("/safe/export/run-1", xBookmarkCursorName), "--max-scrolls", "100"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("args=%q, want %q", got, want)
 	}

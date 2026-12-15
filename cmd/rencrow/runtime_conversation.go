@@ -331,7 +331,6 @@ func buildConversationRuntime(
 		}
 		dailySourceFetcher = webGatherUseCase
 		webGatherProviders := map[string]modulewebgather.SearchProvider{}
-		webGatherProviders["bing_rss"] = webgatherinfra.NewBingRSSSearchProvider()
 		webGatherProviders["bing_news_rss"] = webgatherinfra.NewBingNewsRSSSearchProvider()
 		webGatherProviders["rss_atom"] = webgatherinfra.NewFeedDiscoveryProvider()
 		webGatherProviders["sitemap"] = webgatherinfra.NewFeedDiscoveryProvider()

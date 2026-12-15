@@ -63,7 +63,11 @@ func (c *ToolCollector) Collect(ctx context.Context, query string, now time.Time
 		"store_staging": false,
 	}
 	if c.provider != "" && toolName == liveNewsSearchAndFetchTool {
-		args["provider"] = c.provider
+		if c.provider == "bing_news_rss" {
+			ctx = modulewebgather.WithFeedDiscovery(ctx, c.provider)
+		} else {
+			args["provider"] = c.provider
+		}
 	}
 	resp, err := c.runner.ExecuteV2(ctx, toolName, args)
 	if err != nil {
@@ -125,9 +129,8 @@ func (c *ToolCollector) hasTool(ctx context.Context, wanted string) bool {
 }
 
 type searchItem struct {
-	Title   string `json:"title"`
-	Link    string `json:"link"`
-	Snippet string `json:"snippet"`
+	Title string `json:"title"`
+	Link  string `json:"link"`
 }
 
 func itemsFromSearchMetadata(metadata map[string]any) []domainnews.Item {
@@ -147,7 +150,7 @@ func itemsFromSearchMetadata(metadata map[string]any) []domainnews.Item {
 		if strings.TrimSpace(source.Title) == "" && strings.TrimSpace(source.Link) == "" {
 			continue
 		}
-		items = append(items, makeLiveItem(index, source.Title, source.Link, source.Snippet, "search_result_only"))
+		items = append(items, makeLiveItem(index, source.Title, source.Link, "", "search_result_only"))
 	}
 	return items
 }
@@ -172,15 +175,14 @@ func itemsFromSearchAndFetch(result any) []domainnews.Item {
 			link = strings.TrimSpace(item.SearchResult.URL)
 		}
 		body := strings.TrimSpace(item.Fetch.TextPreview)
-		if body == "" {
-			body = strings.TrimSpace(item.SearchResult.Snippet)
-		}
 		if title == "" && link == "" {
 			continue
 		}
 		readStatus := "search_result_only"
 		if strings.EqualFold(strings.TrimSpace(item.Fetch.Status), "ok") && body != "" {
 			readStatus = "fetched"
+		} else {
+			body = ""
 		}
 		items = append(items, makeLiveItem(index, title, link, body, readStatus))
 	}

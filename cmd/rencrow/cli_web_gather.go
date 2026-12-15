@@ -172,9 +172,6 @@ func runWebGatherCommand(args []string, deps webGatherCLIDeps, out io.Writer, er
 			return 2
 		}
 		providers := map[string]modulewebgather.SearchProvider{}
-		providers["bing_rss"] = webgatherinfra.NewBingRSSSearchProvider()
-		providers["bing_news_rss"] = webgatherinfra.NewBingNewsRSSSearchProvider()
-		providers["rss_atom"] = webgatherinfra.NewFeedDiscoveryProvider()
 		providers["sitemap"] = webgatherinfra.NewFeedDiscoveryProvider()
 		if strings.TrimSpace(searxngURL) != "" {
 			providers["searxng"] = webgatherinfra.NewSearXNGProvider(searxngURL)
@@ -229,9 +226,6 @@ func runWebGatherCommand(args []string, deps webGatherCLIDeps, out io.Writer, er
 			return 1
 		}
 		providers := map[string]modulewebgather.SearchProvider{}
-		providers["bing_rss"] = webgatherinfra.NewBingRSSSearchProvider()
-		providers["bing_news_rss"] = webgatherinfra.NewBingNewsRSSSearchProvider()
-		providers["rss_atom"] = webgatherinfra.NewFeedDiscoveryProvider()
 		providers["sitemap"] = webgatherinfra.NewFeedDiscoveryProvider()
 		if strings.TrimSpace(searxngURL) != "" {
 			providers["searxng"] = webgatherinfra.NewSearXNGProvider(searxngURL)
@@ -641,12 +635,7 @@ func parseWebGatherSearchAndFetchArgs(args []string) (modulewebgather.SearchAndF
 }
 
 func isAllowedWebGatherSearchProvider(value string) bool {
-	switch strings.TrimSpace(value) {
-	case "bing_rss", "bing_news_rss", "local_cache", "searxng", "rss_atom", "sitemap", "yacy":
-		return true
-	default:
-		return false
-	}
+	return modulewebgather.OrdinarySearchProvider(strings.TrimSpace(value))
 }
 
 func parseWebGatherRegisterURLArgs(args []string) (l1sqlite.L1SourceRegistryEntry, bool, error) {

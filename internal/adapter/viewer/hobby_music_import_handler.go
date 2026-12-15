@@ -6,11 +6,14 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 )
+
+var errMusicSourceConflict = errors.New("music source identity or evidence conflict")
 
 type hobbyMusicArtifact struct {
 	Format           string `json:"format"`
@@ -83,6 +86,10 @@ func HandleHobbyMusicImport(opts HobbyGraphOptions) http.HandlerFunc {
 		defer tx.Rollback()
 		for _, a := range req.Records {
 			if err = importHobbyMusicArtifact(r.Context(), tx, a); err != nil {
+				if errors.Is(err, errMusicSourceConflict) {
+					http.Error(w, "music source conflict", http.StatusConflict)
+					return
+				}
 				http.Error(w, "music import failed", 500)
 				return
 			}
@@ -121,6 +128,17 @@ func importHobbyMusicArtifact(ctx context.Context, tx *sql.Tx, a hobbyMusicArtif
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	artistID := "music:artist:" + musicID(a.Provider, a.Artist)
 	songID := "music:song:" + musicID(a.Provider, a.SourceRecordID)
+	if a.StorageMode == "reference_only" && a.RightsStatus == "unknown" && a.ContentSHA256 == "" {
+		// A metadata refresh is not evidence that an earlier hash was revoked.
+		// Explicit restriction updates still pass through the normal rights path.
+		var hashed int
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hobby_music_lyrics WHERE source=? AND source_record_id=? AND language=? AND storage_mode='hash_only')`, a.Provider, a.SourceRecordID, a.Language).Scan(&hashed); err != nil {
+			return err
+		}
+		if hashed != 0 {
+			return errMusicSourceConflict
+		}
+	}
 	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO hobby_items(item_id,category,item_type,title,normalized_title,canonical_source,canonical_url,created_at,updated_at) VALUES (?, 'music','artist',?,?,?, '',?,?)`, artistID, a.Artist, strings.ToLower(a.Artist), a.Provider, now, now)
 	if err != nil {
 		return err
@@ -142,6 +160,9 @@ WHERE NOT EXISTS (
 )`, "music:lyrics:"+musicID(a.Provider, a.SourceRecordID, a.Language), songID, a.Provider, a.SourceRecordID, a.CanonicalURL, a.Language, a.RightsStatus, a.LicenseReference, a.StorageMode, nullIfEmpty(a.LyricsText), a.ContentSHA256, a.ParsedAt, now)
 	if err != nil {
 		return err
+	}
+	if a.StorageMode == "reference_only" && a.Syntax.TokenCount == 0 && a.Syntax.LineCount == 0 && a.Syntax.VocabularySize == 0 {
+		return nil
 	}
 	featureJSON, _ := json.Marshal(a.Syntax)
 	_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO hobby_music_syntax_features(feature_id,song_item_id,lyrics_source,language,analyzer,analyzer_version,feature_schema,token_count,line_count,vocabulary_size,features_json,source_content_sha256,non_reconstructable,generated_at)

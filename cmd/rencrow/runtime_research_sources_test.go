@@ -432,8 +432,29 @@ func TestResearchUsesConfiguredGoogleBrowserForOrdinarySearch(t *testing.T) {
 		RequestID: string(core.NewRequestID()), Actor: "mio", DataScope: "user", OwnerID: "user:test", PolicyRevision: e.PolicyRevision,
 	}
 	result, err := e.Run(ctx, env, explicit)
-	if err != nil || len(result.Candidates) != 1 || result.Candidates[0].ProviderID != "bing_rss" ||
-		len(alternateSearches) != 1 || alternateSearches[0].Query != explicit.Query {
+	if result.Status == "succeeded" || len(result.Candidates) != 0 || len(alternateSearches) != 0 {
 		t.Fatalf("explicit Bing route = %+v, %v, searches=%+v", result, err, alternateSearches)
+	}
+}
+
+func TestOrdinarySearchResearchDoesNotAdvertiseFeedFallback(t *testing.T) {
+	cfg := config.ResearchConfig{PermittedProviders: []string{"bing_rss", "bing_news_rss", "rss_atom", "searxng"}}
+	routes, caps, err := configureResearchSources(cfg, coreresearch.NewAdapters(nil, nil, nil), false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var watch, ordinary bool
+	for _, capability := range caps {
+		switch capability.ProviderID {
+		case "bing_rss", "bing_news_rss":
+			t.Errorf("legacy RSS in capabilities: %+v", capability)
+		case "rss_atom":
+			watch = len(capability.SourceKinds) == 1 && capability.SourceKinds[0] == "rss" && !routes.discoveryEligible(engine.DiscoveryRequest{Provider: capability})
+		case "searxng":
+			ordinary = routes.discoveryEligible(engine.DiscoveryRequest{Provider: capability})
+		}
+	}
+	if !watch || !ordinary {
+		t.Fatalf("wrong provider scope: %+v", caps)
 	}
 }
