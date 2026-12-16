@@ -551,6 +551,24 @@ function movieDbPersonRelatedCategoryTabsHTML(personID, selectedCategory) {
     '</div>';
 }
 
+function movieDbEditorialReferencesHTML(value) {
+  if (!Array.isArray(value)) return '';
+  const labels = { editorial_note: '編集ノート', official: '公式資料', lyrics: '歌詞へのリンク',
+    chords: 'コード資料へのリンク', interview: 'インタビューへのリンク', liner_notes: 'ライナーノーツへのリンク' };
+  const entries = value.slice(0, 20).map((entry) => {
+    if (!entry || !Object.prototype.hasOwnProperty.call(labels, entry.kind)) return '';
+    let src;
+    try { src = new URL(entry.url); } catch (_) { return ''; }
+    if (src.protocol !== 'https:' || src.username || src.password) return '';
+    const editorial = entry.kind === 'editorial_note' && entry.editorial_note_ja
+      ? '<p>' + esc(String(entry.editorial_note_ja)) + '</p>' : '';
+    return '<li><strong>' + esc(labels[entry.kind]) + '</strong> ' + editorial +
+      '<a href="' + escAttr(src.href) + '" target="_blank" rel="noopener noreferrer">' +
+      esc(String(entry.title || src.hostname)) + '</a></li>';
+  }).filter(Boolean);
+  return entries.length ? '<h6>編集ノート・関連資料</h6><ul>' + entries.join('') + '</ul>' : '';
+}
+
 function movieDbRenderPersonRelatedItemsHTML(data) {
   const payload = data || {};
   const items = Array.isArray(payload.items) ? payload.items : [];
@@ -573,6 +591,7 @@ function movieDbRenderPersonRelatedItemsHTML(data) {
       '<h5>' + esc(displayName) + '</h5>' +
       '<div class="movie-db-person-related-name-original">原名: ' + esc(nameOriginal) + '</div>' +
       '<p>' + esc(summary) + '</p>' +
+      movieDbEditorialReferencesHTML(item && item.editorial_references) +
       '<div class="movie-db-person-related-meta">' +
         '<span>summary_state: ' + esc(summaryState) + '</span>' +
         '<span>' + esc(relation) + ' / ' + esc(source) + '</span>' +

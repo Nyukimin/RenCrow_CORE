@@ -88,26 +88,27 @@ type CatalogImportResult = ImportResult
 // Lookup. It deliberately contains only columns covered by named indexes and
 // fixed joins; it never exposes arbitrary JSON payload search.
 type RelatedCatalogItem struct {
-	RelationID           string `json:"relation_id"`
-	PersonRefID          string `json:"person_ref_id"`
-	MovieCatalogPersonID string `json:"movie_catalog_person_id"`
-	Category             string `json:"category"`
-	RelationType         string `json:"relation_type"`
-	Source               string `json:"source"`
-	EvidenceURL          string `json:"evidence_url"`
-	ValidationState      string `json:"validation_state"`
-	ItemID               string `json:"item_id"`
-	ItemType             string `json:"item_type"`
-	DisplayName          string `json:"display_name"`
-	NameOriginal         string `json:"name_original"`
-	NameJA               string `json:"name_ja,omitempty"`
-	NameState            string `json:"name_state"`
-	NameJASourceURL      string `json:"name_ja_source_url,omitempty"`
-	SourceRecordID       string `json:"source_record_id"`
-	CanonicalURL         string `json:"canonical_url"`
-	SummaryJA            string `json:"summary_ja,omitempty"`
-	SummaryState         string `json:"summary_state"`
-	SummarySourceURL     string `json:"summary_source_url,omitempty"`
+	RelationID           string                `json:"relation_id"`
+	PersonRefID          string                `json:"person_ref_id"`
+	MovieCatalogPersonID string                `json:"movie_catalog_person_id"`
+	Category             string                `json:"category"`
+	RelationType         string                `json:"relation_type"`
+	Source               string                `json:"source"`
+	EvidenceURL          string                `json:"evidence_url"`
+	ValidationState      string                `json:"validation_state"`
+	ItemID               string                `json:"item_id"`
+	ItemType             string                `json:"item_type"`
+	DisplayName          string                `json:"display_name"`
+	NameOriginal         string                `json:"name_original"`
+	NameJA               string                `json:"name_ja,omitempty"`
+	NameState            string                `json:"name_state"`
+	NameJASourceURL      string                `json:"name_ja_source_url,omitempty"`
+	SourceRecordID       string                `json:"source_record_id"`
+	CanonicalURL         string                `json:"canonical_url"`
+	SummaryJA            string                `json:"summary_ja,omitempty"`
+	SummaryState         string                `json:"summary_state"`
+	SummarySourceURL     string                `json:"summary_source_url,omitempty"`
+	EditorialReferences  *[]EditorialReference `json:"editorial_references,omitempty"`
 }
 
 // SummaryCoverage is the bounded category-level projection of WorkSummary
@@ -961,8 +962,23 @@ LIMIT ?`, movieCatalogPersonID, category, limit)
 	if err := rows.Close(); err != nil {
 		return LookupResult{}, fmt.Errorf("close person related catalog rows: %w", err)
 	}
+	hasEditorial := false
+	if category == CategoryNovel || category == CategoryMusic {
+		if err := hobbyDB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='hobby_editorial_references')").Scan(&hasEditorial); err != nil {
+			return LookupResult{}, fmt.Errorf("inspect editorial reference feature: %w", err)
+		}
+	}
 	for index := range items {
 		item := &items[index]
+		if hasEditorial && item.ValidationState == "validated" {
+			refs, err := ListEditorialReferences(ctx, hobbyDB, item.Category, item.ItemID)
+			if err != nil {
+				return LookupResult{}, fmt.Errorf("read editorial references: %w", err)
+			}
+			if len(refs) != 0 {
+				item.EditorialReferences = &refs
+			}
+		}
 		summary, found, err := lookupBestSummaryAt(ctx, hobbyDB, item.Category, item.ItemID, now)
 		if err != nil {
 			return LookupResult{}, err

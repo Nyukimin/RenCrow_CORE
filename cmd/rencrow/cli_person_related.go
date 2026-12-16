@@ -27,13 +27,17 @@ func cmdPersonRelated() {
 		sub = strings.ToLower(strings.TrimSpace(args[0]))
 	}
 	switch sub {
+	case "editorial-import", "editorial-list":
+		if code := runPersonRelatedEditorial(sub, args[1:], os.Stdin, os.Stdout, os.Stderr); code != 0 {
+			os.Exit(code)
+		}
 	case "collect-batch":
 		code := runPersonRelatedCollectBatch(args[1:], os.Stdout, os.Stderr)
 		if code != 0 {
 			os.Exit(code)
 		}
 	default:
-		fmt.Fprintln(os.Stderr, "usage: rencrow person-related collect-batch [--familiarity known|all] [--categories csv] [--interval DURATION] [--max-steps N] [--max-duration DURATION] [--limit-persons N] [--json]")
+		fmt.Fprintln(os.Stderr, "usage: rencrow person-related editorial-import --apply < batch.json; editorial-list CATEGORY ITEM_ID; collect-batch [--familiarity known|all] [--categories csv] [--interval DURATION] [--max-steps N] [--max-duration DURATION] [--limit-persons N] [--json]")
 		os.Exit(1)
 	}
 }
