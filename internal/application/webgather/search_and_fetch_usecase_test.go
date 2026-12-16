@@ -91,3 +91,12 @@ func TestSearchAndFetchUseCaseSearchFailureFailsWholeRun(t *testing.T) {
 		t.Fatalf("unexpected failure response: %+v", resp)
 	}
 }
+
+func TestSearchAndFetchPassesW3MToResultPagesOnly(t *testing.T) {
+	s := &fakeSearchAndFetchSearcher{resp: modulewebgather.SearchResponse{Provider: "searxng", Results: []modulewebgather.SearchResult{{URL: "https://example.org/book"}}}}
+	f := &fakeSearchAndFetchFetcher{}
+	_, err := NewSearchAndFetchUseCase(s, f).SearchAndFetch(t.Context(), modulewebgather.SearchAndFetchRequest{Query: "book", Provider: "searxng", Extractor: modulewebgather.W3MExtractor})
+	if err != nil || s.req.Provider != "searxng" || len(f.reqs) != 1 || f.reqs[0].Extractor != modulewebgather.W3MExtractor || f.reqs[0].FetchProvider != modulewebgather.DefaultFetchProvider {
+		t.Fatalf("wrong discovery or read route: %+v %+v %v", s.req, f.reqs, err)
+	}
+}

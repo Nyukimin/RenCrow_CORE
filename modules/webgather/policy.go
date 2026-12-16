@@ -15,6 +15,7 @@ const (
 	DefaultNamespace         = "kb:web"
 	DefaultFetchProvider     = "http"
 	DefaultExtractor         = "html_basic"
+	W3MExtractor             = "w3m"
 	DefaultDiscoveryProvider = "direct_url"
 	DefaultToolName          = "rencrow-web-gather"
 	DefaultToolVersion       = "v0.1"

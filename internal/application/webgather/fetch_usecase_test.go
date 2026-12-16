@@ -415,3 +415,25 @@ func TestFetchURLMarksTruncatedJapaneseEvidence(t *testing.T) {
 		t.Fatal("long Japanese evidence was not bounded at a character boundary with an incomplete-coverage marker")
 	}
 }
+
+func TestW3MDisabledOrIncompatibleNeverFetches(t *testing.T) {
+	cases := []struct {
+		name, provider string
+		local          bool
+		want           modulewebgather.ErrorCode
+	}{
+		{"disabled", "http", false, modulewebgather.ErrExtractFailed},
+		{"local", "http", true, modulewebgather.ErrBlockedByPolicy},
+		{"browser", "webwright", false, modulewebgather.ErrBlockedByPolicy},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := &countingFetcher{}
+			u := NewUseCase(f, fakeExtractor{}, nil).WithFetchProvider("webwright", f)
+			resp, err := u.FetchURL(t.Context(), modulewebgather.FetchRequest{URL: "https://example.org/book", Extractor: "w3m", FetchProvider: c.provider, Policy: modulewebgather.FetchPolicy{AllowLocalhost: c.local}})
+			if err == nil || resp.ErrorCode != c.want || f.called != 0 {
+				t.Fatalf("unexpected fetch: %+v, %v, %d", resp, err, f.called)
+			}
+		})
+	}
+}

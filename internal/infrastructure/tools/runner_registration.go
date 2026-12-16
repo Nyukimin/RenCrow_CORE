@@ -229,7 +229,7 @@ func (r *ToolRunner) registerToolMetadata() {
 				"properties": map[string]any{
 					"url":            map[string]any{"type": "string"},
 					"fetch_provider": map[string]any{"type": "string", "enum": []any{"http", "webwright"}},
-					"extractor":      map[string]any{"type": "string", "enum": []any{"go_readability", "html_basic", "plain_text", "json_text"}},
+					"extractor":      map[string]any{"type": "string", "enum": []any{"go_readability", "html_basic", "plain_text", "json_text", "w3m"}, "description": "w3m optionally renders public HTTP HTML locally; not a search provider or sign-in browser."},
 					"namespace":      map[string]any{"type": "string"},
 					"source_id":      map[string]any{"type": "string"},
 					"store_staging":  map[string]any{"type": "boolean"},
@@ -282,7 +282,7 @@ func (r *ToolRunner) registerToolMetadata() {
 					"namespace":      map[string]any{"type": "string"},
 					"refresh":        map[string]any{"type": "boolean"},
 					"fetch_provider": map[string]any{"type": "string", "enum": []any{"http", "webwright"}},
-					"extractor":      map[string]any{"type": "string", "enum": []any{"go_readability", "html_basic", "plain_text", "json_text"}},
+					"extractor":      map[string]any{"type": "string", "enum": []any{"go_readability", "html_basic", "plain_text", "json_text", "w3m"}, "description": "w3m optionally renders public HTTP HTML locally; not a search provider or sign-in browser."},
 					"store_staging":  map[string]any{"type": "boolean"},
 					"policy": map[string]any{
 						"type": "object",
