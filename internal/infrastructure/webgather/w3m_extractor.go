@@ -176,7 +176,7 @@ func renderW3M(ctx context.Context, input []byte) (string, error) {
 	if err = os.WriteFile(config, nil, 0600); err != nil {
 		return "", wg.NewError(wg.ErrExtractFailed, "cannot initialize isolated w3m configuration")
 	}
-	cmd := exec.CommandContext(ctx, path, "-config", config, "-no-proxy", "-o", "use_cookie=0", "-o", "auto_image=0", "-T", "text/html", "-I", "UTF-8", "-O", "UTF-8", "-cols", "120", "-dump")
+	cmd := exec.CommandContext(ctx, path, "-config", config, "-no-proxy", "-o", "use_cookie=0", "-T", "text/html", "-I", "UTF-8", "-O", "UTF-8", "-cols", "120", "-dump")
 	cmd.Dir = dir
 	cmd.Env = []string{"HOME=" + dir, "W3M_DIR=" + dir, "TMPDIR=" + dir, "LANG=C.UTF-8", "TERM=dumb"}
 	cmd.Stdin = bytes.NewReader(input)
