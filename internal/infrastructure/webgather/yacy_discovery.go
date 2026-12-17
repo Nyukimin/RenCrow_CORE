@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -50,32 +51,61 @@ func (p *YaCyProvider) Search(ctx context.Context, req modulewebgather.SearchReq
 		return modulewebgather.SearchResponse{}, modulewebgather.WrapError(modulewebgather.ErrFetchFailed, "failed to query yacy", err)
 	}
 	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusTooManyRequests:
+		return modulewebgather.SearchResponse{}, modulewebgather.NewError(modulewebgather.ErrRateLimited, "yacy returned 429")
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return modulewebgather.SearchResponse{}, modulewebgather.NewError(modulewebgather.ErrBlockedByPolicy, "yacy access denied")
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return modulewebgather.SearchResponse{}, modulewebgather.NewError(modulewebgather.ErrHTTPStatus, fmt.Sprintf("yacy returned HTTP %d", resp.StatusCode))
 	}
-	var payload yacySearchPayload
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return modulewebgather.SearchResponse{}, modulewebgather.WrapError(modulewebgather.ErrFetchFailed, "failed to decode yacy response", err)
+	const maxSearchResponse = 2 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxSearchResponse+1))
+	if err != nil {
+		return modulewebgather.SearchResponse{}, modulewebgather.NewError(modulewebgather.ErrFetchFailed, "could not read yacy response")
 	}
-	results := make([]modulewebgather.SearchResult, 0, len(payload.Channels))
-	rank := 1
+	if len(raw) > maxSearchResponse {
+		return modulewebgather.SearchResponse{}, modulewebgather.NewError(modulewebgather.ErrBodyTooLarge, "yacy response exceeds size limit")
+	}
+	var payload yacySearchPayload
+	if err := json.Unmarshal(raw, &payload); err != nil || len(payload.Channels) == 0 {
+		return modulewebgather.SearchResponse{}, modulewebgather.NewError(modulewebgather.ErrExtractFailed, "invalid yacy result document")
+	}
+	for _, channel := range payload.Channels {
+		if channel.Items == nil {
+			return modulewebgather.SearchResponse{}, modulewebgather.NewError(modulewebgather.ErrExtractFailed, "yacy response has no item list")
+		}
+	}
+	results := make([]modulewebgather.SearchResult, 0)
+	seen := make(map[string]bool)
+	hadItems := false
+channels:
 	for _, ch := range payload.Channels {
 		for _, item := range ch.Items {
-			if strings.TrimSpace(item.Link) == "" {
+			hadItems = true
+			link := strings.TrimSpace(item.Link)
+			// This is only a discovery result; the Fetcher retains control
+			// over which hosts and network addresses can be contacted.
+			key, err := modulewebgather.NormalizeURL(link, true)
+			if err != nil || seen[key] {
 				continue
 			}
+			seen[key] = true
 			results = append(results, modulewebgather.SearchResult{
-				URL:          strings.TrimSpace(item.Link),
+				URL:          link,
 				Title:        strings.TrimSpace(item.Title),
 				Snippet:      strings.TrimSpace(item.Description),
-				Rank:         rank,
+				Rank:         len(results) + 1,
 				SourceEngine: "yacy",
 			})
-			rank++
 			if req.Limit > 0 && len(results) >= req.Limit {
-				break
+				break channels
 			}
 		}
+	}
+	if hadItems && len(results) == 0 {
+		return modulewebgather.SearchResponse{}, modulewebgather.NewError(modulewebgather.ErrExtractFailed, "yacy returned no valid URLs")
 	}
 	return modulewebgather.SearchResponse{
 		Query:    req.Query,

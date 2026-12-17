@@ -60,10 +60,20 @@ func (u *SearchAndFetchUseCase) SearchAndFetch(ctx context.Context, req modulewe
 		resp.Diagnostics["search"] = searchResp.Diagnostics
 		return resp, err
 	}
-	results := limitSearchResults(searchResp.Results, req.MaxFetches)
-	items := make([]modulewebgather.SearchAndFetchItem, 0, len(results))
-	fetchErrors := 0
-	for _, result := range results {
+	// URLs that differ only by a fragment point at the same fetched body.
+	// Keep the best-ranked original candidate and leave all acquisition and
+	// network policy checks in the Fetcher.
+	items := make([]modulewebgather.SearchAndFetchItem, 0, min(len(searchResp.Results), req.MaxFetches))
+	seen := make(map[string]bool)
+	fetchErrors, bodyAvailable := 0, 0
+	for _, result := range searchResp.Results {
+		key, err := modulewebgather.NormalizeURL(result.URL, req.Policy.AllowLocalhost)
+		if err == nil {
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+		}
 		fetchReq := modulewebgather.FetchRequest{
 			URL:             result.URL,
 			Namespace:       req.Namespace,
@@ -74,26 +84,50 @@ func (u *SearchAndFetchUseCase) SearchAndFetch(ctx context.Context, req modulewe
 			Policy:          req.Policy,
 		}
 		fetchResp, fetchErr := u.fetcher.FetchURL(ctx, fetchReq)
-		if fetchErr != nil {
+		if fetchErr != nil || fetchResp.Status != "ok" {
 			fetchErrors++
-			log.Printf("web_gather.search_and_fetch_item_failed url=%s error_code=%s", modulewebgather.SafeURLForLog(result.URL), errorCodeOf(fetchErr))
+			code := fetchResp.ErrorCode
+			if fetchErr != nil {
+				code = errorCodeOf(fetchErr)
+			}
+			log.Printf("web_gather.search_and_fetch_item_failed url=%s error_code=%s", modulewebgather.SafeURLForLog(result.URL), code)
+		} else if strings.TrimSpace(fetchResp.TextExcerpt) != "" && len(fetchResp.SecurityWarnings) == 0 {
+			bodyAvailable++
 		}
 		items = append(items, modulewebgather.SearchAndFetchItem{
 			SearchResult: result,
 			Fetch:        fetchResp,
 		})
+		if len(items) == req.MaxFetches {
+			break
+		}
+	}
+	// A successful search can yield zero citable bodies. Preserve all item
+	// failure detail; do not promote snippets or unsafe text into evidence.
+	var bodyState string
+	switch {
+	case len(items) == 0:
+		bodyState = "no_candidates"
+	case bodyAvailable == 0:
+		bodyState = "body_unavailable"
+	case bodyAvailable < len(items):
+		bodyState = "partial"
+	default:
+		bodyState = "body_available"
 	}
 	resp := modulewebgather.SearchAndFetchResponse{
 		Query:    req.Query,
 		Provider: req.Provider,
 		Items:    nonNilSearchAndFetchItems(items),
 		Diagnostics: map[string]any{
-			"elapsed_ms":        time.Since(start).Milliseconds(),
-			"search_result_cnt": len(searchResp.Results),
-			"fetch_attempt_cnt": len(items),
-			"fetch_error_cnt":   fetchErrors,
-			"search":            searchResp.Diagnostics,
-			"error":             "",
+			"elapsed_ms":         time.Since(start).Milliseconds(),
+			"search_result_cnt":  len(searchResp.Results),
+			"fetch_attempt_cnt":  len(items),
+			"fetch_error_cnt":    fetchErrors,
+			"body_available_cnt": bodyAvailable,
+			"body_state":         bodyState,
+			"search":             searchResp.Diagnostics,
+			"error":              "",
 		},
 	}
 	log.Printf("web_gather.search_and_fetch_completed provider=%s search_result_count=%d fetch_attempt_count=%d fetch_error_count=%d elapsed_ms=%d", req.Provider, len(searchResp.Results), len(items), fetchErrors, time.Since(start).Milliseconds())
@@ -162,11 +196,13 @@ func searchAndFetchFailure(req modulewebgather.SearchAndFetchRequest, err error,
 		Provider: req.Provider,
 		Items:    []modulewebgather.SearchAndFetchItem{},
 		Diagnostics: map[string]any{
-			"elapsed_ms":        time.Since(start).Milliseconds(),
-			"search_result_cnt": 0,
-			"fetch_attempt_cnt": 0,
-			"fetch_error_cnt":   0,
-			"error":             message,
+			"elapsed_ms":         time.Since(start).Milliseconds(),
+			"search_result_cnt":  0,
+			"fetch_attempt_cnt":  0,
+			"fetch_error_cnt":    0,
+			"body_available_cnt": 0,
+			"body_state":         "discovery_failed",
+			"error":              message,
 		},
 	}
 }
