@@ -102,6 +102,7 @@ type runtimeCanonicalEventStore interface {
 }
 
 type Dependencies struct {
+	viewerTTSTurns                      sync.Map
 	localAgentOpsOwnerID                string
 	reconcileActorGameActivity          func(context.Context, string) error
 	privateTextWorkers                  map[string]privateTaskWorker
@@ -2169,6 +2170,10 @@ func buildDependenciesWithClassifierTestConfig(cfg *config.Config, classifierTes
 		cfg,
 		deps.ttsAudioAccessOwner,
 		func(ev orchestrator.OrchestratorEvent) {
+			if !deps.applyViewerTTSTurn(&ev) {
+				return
+			}
+
 			if deps.eventRelay != nil {
 				if err := deps.eventRelay.OnEvent(ev); err != nil {
 					log.Printf("[TTS] event publication failed type=%s session_id=%s: %v", ev.Type, ev.SessionID, err)

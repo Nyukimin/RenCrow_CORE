@@ -396,6 +396,9 @@ func buildViewerBridgeHandlers(
 					}, deltaPublisher.CloseAndWait)
 				}
 			}
+			if processReq.AudioOutput == orchestrator.AudioOutputRequested {
+				defer deps.captureViewerTTSTurn(string(req.TraceID), req.ViewerClientID)()
+			}
 			resp, err := proc.ProcessMessage(ctx, processReq)
 			var publicationErr error
 			if deltaPublisher != nil {
