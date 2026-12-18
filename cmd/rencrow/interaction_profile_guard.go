@@ -370,6 +370,7 @@ func portalChatInteractionAllowed(method, path string) bool {
 		"/viewer/recipient-selection",
 		"/viewer/active-control",
 		"/viewer/tts/playback-ack",
+		"/viewer/tts/preview",
 		"/stt/chat-input":
 		return true
 	default:
