@@ -29,6 +29,9 @@ func (e *BasicExtractor) Extract(ctx context.Context, artifact modulewebgather.F
 		return modulewebgather.ExtractedDocument{}, modulewebgather.WrapError(modulewebgather.ErrExtractFailed, "extract canceled", ctx.Err())
 	default:
 	}
+	if requestedExtractor == modulewebgather.W3MExtractor {
+		return extractW3M(ctx, artifact, renderW3M)
+	}
 	ct := strings.ToLower(strings.TrimSpace(artifact.ContentType))
 	switch ct {
 	case "text/html", "application/xhtml+xml", "":

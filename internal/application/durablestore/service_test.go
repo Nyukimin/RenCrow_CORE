@@ -121,6 +121,7 @@ func TestServiceCanHandleUsesTheStorageIntentClassifierWithoutHandling(t *testin
 		{name: "storage implementation", message: "ゲームDBを実装して", want: true},
 		{name: "storage assessment", message: "案件DBの設計案を比較して", want: true},
 		{name: "ordinary chat", message: "今日の天気は？", want: false},
+		{name: "external reply plus receipt confirmation", message: "Kuro自身のBOARD MCPで本文を確認して同じスレッドに返信してください。成功時はツールの保存レシートにあるmessage_idを返してください。", want: false},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

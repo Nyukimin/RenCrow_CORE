@@ -176,6 +176,8 @@ func verifyPersonOwnerLookup(ctx context.Context, db *sql.DB, a parsedArtifact) 
 			// The owner can enrich optional summaries independently of this batch.
 			row.SummaryJA, row.SummaryState, row.SummarySourceURL = "", "unavailable", ""
 		}
+		// Editorial references are maintained separately from source artifacts.
+		row.EditorialReferences = nil
 		if !ok || row != want {
 			return fmt.Errorf("%w: missing or different relation projection", ErrIntegrity)
 		}

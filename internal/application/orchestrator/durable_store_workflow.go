@@ -35,7 +35,12 @@ func evaluateDurableStore(ctx context.Context, workflow DurableStoreWorkflow, re
 	if workflow == nil || strings.HasPrefix(strings.TrimSpace(req.UserMessage), "/") {
 		return domainstore.WorkflowResult{}, false, nil
 	}
-	result, handled, err := workflow.Handle(ctx, durableStoreInput(req))
+	// The runtime ActionID is issued once here so the workflow call and any
+	// internal retry keep the same value. The side-effect-free CanHandle preflight
+	// (durableStoreInput) does not issue it.
+	in := durableStoreInput(req)
+	in.ActionID = modulecore.NewActionID()
+	result, handled, err := workflow.Handle(ctx, in)
 	if err != nil {
 		return domainstore.WorkflowResult{}, handled, fmt.Errorf("durable store workflow failed: %w", err)
 	}
@@ -89,7 +94,9 @@ func durableStoreInput(req ProcessMessageRequest) appstore.Input {
 	if requestedBy == "" {
 		requestedBy = "authenticated_user"
 	}
-	return appstore.Input{ActionID: modulecore.ActionID(strings.TrimSpace(req.MessageID)), TraceID: req.TraceID, RequestedBy: requestedBy, UserScope: req.Channel + ":" + req.ChatID, Message: req.UserMessage}
+	// req.MessageID is a canonical msg_ value and must not be cast to an ActionID;
+	// the ActionID is issued by the caller when handling actually runs.
+	return appstore.Input{TraceID: req.TraceID, RequestedBy: requestedBy, UserScope: req.Channel + ":" + req.ChatID, Message: req.UserMessage}
 }
 
 func durableStoreResponse(response string, result domainstore.WorkflowResult, taskID modulecore.TaskID) ProcessMessageResponse {

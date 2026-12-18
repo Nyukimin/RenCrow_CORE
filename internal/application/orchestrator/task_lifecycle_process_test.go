@@ -291,6 +291,12 @@ func TestDirectViewerRootAssigneePreservesSpecialAndNonViewerOwnership(t *testin
 			want:     taskLifecycleShiro,
 		},
 		{
+			name:     "external reply plus receipt confirmation allows direct chat",
+			req:      ProcessMessageRequest{Channel: "viewer", To: "kuro", UserMessage: "Kuro自身のBOARD MCPで本文を確認して同じスレッドに返信してください。成功時はツールの保存レシートにあるmessage_idを返してください。"},
+			workflow: storageWorkflow,
+			want:     taskLifecycleKuro,
+		},
+		{
 			name:     "unknown durable workflow preserves legacy root",
 			req:      ProcessMessageRequest{Channel: "viewer", To: "shiro", UserMessage: "hello"},
 			workflow: unknownWorkflow,

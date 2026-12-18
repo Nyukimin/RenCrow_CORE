@@ -7,7 +7,7 @@ func NormalizeStorageIntent(message string) (StorageRequirement, bool) {
 	if normalized == "" {
 		return StorageRequirement{}, false
 	}
-	storageWord := containsAny(normalized, "db", "database", "データベース", "保存", "蓄積", "永続", "記録", "アーカイブ")
+	storageWord := containsAny(withoutStorageOutcomeReferences(normalized), "db", "database", "データベース", "保存", "蓄積", "永続", "記録", "アーカイブ")
 	actionWord := containsAny(normalized, "実装", "構築", "作って", "作成", "保存する", "蓄積して", "記録する", "できるように", "設計", "比較", "検討", "確認")
 	if !storageWord || !actionWord {
 		return StorageRequirement{}, false
@@ -63,4 +63,13 @@ func containsAny(value string, words ...string) bool {
 		}
 	}
 	return false
+}
+
+// withoutStorageOutcomeReferences removes phrases that describe a save receipt or
+// completed storage, leaving other storage language available to the classifier.
+func withoutStorageOutcomeReferences(normalized string) string {
+	for _, phrase := range []string{"保存レシート", "保存 receipt", "保存された", "保存済み"} {
+		normalized = strings.ReplaceAll(normalized, phrase, " ")
+	}
+	return normalized
 }

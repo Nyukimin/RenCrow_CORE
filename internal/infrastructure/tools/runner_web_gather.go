@@ -236,7 +236,7 @@ func webGatherSearchRequestFromArgs(args map[string]any) (modulewebgather.Search
 
 func isAllowedWebGatherToolExtractor(value string) bool {
 	switch value {
-	case "go_readability", "html_basic", "plain_text", "json_text":
+	case "go_readability", "html_basic", "plain_text", "json_text", modulewebgather.W3MExtractor:
 		return true
 	default:
 		return false

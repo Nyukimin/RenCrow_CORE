@@ -444,7 +444,7 @@ func parseWebGatherURLArgs(args []string) (modulewebgather.FetchRequest, bool, e
 
 func isAllowedWebGatherExtractor(value string) bool {
 	switch strings.TrimSpace(value) {
-	case "go_readability", "html_basic", "plain_text", "json_text":
+	case "go_readability", "html_basic", "plain_text", "json_text", modulewebgather.W3MExtractor:
 		return true
 	default:
 		return false

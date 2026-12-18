@@ -81,3 +81,5 @@ Development Methodology v1は別正本を持たず、上記Atlas仕様の第16�
 ## RenCrow Research候補仕様
 
 [横断検索・情報収集Tool総合仕様 v2.1](調査/RenCrow_Research_Tool_Spec_v2.1.md)は候補・履歴の原文。現行の機能契約は[02](02_機能仕様.md)、構成は[05](05_設定リファレンス.md)、実装境界は[04](04_アーキテクチャ概要.md)、受付と専門解析portは[06](06_Public_API仕様.md)、安全境界は[07](07_安全・自動実行・データ方針.md)、実装・配備・実機受入の段階は[08](08_実装状況・ロードマップ.md)、実行証拠は[10](10_ログ仕様.md)を参照する。source実装だけで実機合格としない。
+
+- [Catalog editorial references](catalog-editorial-references.md)

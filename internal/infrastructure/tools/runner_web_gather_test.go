@@ -282,3 +282,32 @@ func TestToolRunner_WebGatherSearchAndFetchMetadataRegistered(t *testing.T) {
 	}
 	t.Fatal("web_gather.search_and_fetch metadata not registered")
 }
+
+// Both existing tools advertise and pass the same extractor option.
+func TestW3MWebGatherToolRoutes(t *testing.T) {
+	f := &fakeWebGatherToolFetcher{resp: modulewebgather.FetchResponse{Status: "ok"}}
+	sf := &fakeWebGatherToolSearchAndFetcher{}
+	r := NewToolRunner(ToolRunnerConfig{WebGatherFetcher: f, WebGatherSearchFetch: sf})
+	metas, err := r.ListTools(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, m := range metas {
+		switch m.ToolID {
+		case "web_gather.fetch", "web_gather.search_and_fetch":
+			count++
+			raw, err := json.Marshal(m.Parameters)
+			if err != nil || !strings.Contains(string(raw), "\"w3m\"") {
+				t.Fatalf("schema %s missing w3m: %s", m.ToolID, raw)
+			}
+			result, err := r.ExecuteV2(t.Context(), m.ToolID, map[string]any{"url": "https://example.org/book", "query": "book", "extractor": "w3m", "store_staging": false})
+			if err != nil || result.IsError() {
+				t.Fatalf("%s rejected w3m: %+v %v", m.ToolID, result, err)
+			}
+		}
+	}
+	if count != 2 || f.req.Extractor != modulewebgather.W3MExtractor || sf.req.Extractor != modulewebgather.W3MExtractor {
+		t.Fatalf("missing extractor forwarding: %d %+v %+v", count, f.req, sf.req)
+	}
+}

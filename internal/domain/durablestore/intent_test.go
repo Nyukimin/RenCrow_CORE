@@ -14,6 +14,10 @@ func TestNormalizeStorageIntent(t *testing.T) {
 		{"assessment", "案件DBの設計案を比較して", true, OutcomeAssess},
 		{"general question", "データベースについて教えて", false, ""},
 		{"ordinary chat", "今日の天気は？", false, ""},
+		{"external reply plus receipt confirmation", "Kuro自身のBOARD MCPで本文を確認して同じスレッドに返信してください。成功時はツールの保存レシートにあるmessage_idを返してください。", false, ""},
+		{"lookup of a saved reply", "BOARDに保存された返信が見えるか確認してください。保存レシート照合のため返信IDを返してください。", false, ""},
+		{"archive of previously saved records", "保存済みの投稿履歴をDBに蓄積して検索できるようにして", true, OutcomeImplement},
+		{"board post history to db", "BOARDへの投稿履歴をDBに蓄積して検索できるようにして", true, OutcomeImplement},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

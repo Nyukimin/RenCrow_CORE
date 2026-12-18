@@ -112,6 +112,17 @@ func (u *UseCase) FetchURL(ctx context.Context, req modulewebgather.FetchRequest
 		err := modulewebgather.NewError(modulewebgather.ErrExtractFailed, "web gather extractor is not configured")
 		return failure(req.URL, err, nil), err
 	}
+	if req.Extractor == modulewebgather.W3MExtractor && (req.FetchProvider != modulewebgather.DefaultFetchProvider || req.Policy.AllowLocalhost) {
+		err := modulewebgather.NewError(modulewebgather.ErrBlockedByPolicy, "w3m requires the public HTTP fetch provider")
+		return failure(req.URL, err, nil), err
+	}
+	if req.Extractor == modulewebgather.W3MExtractor {
+		status, ok := u.extractor.(interface{ ExtractorEnabled(string) bool })
+		if !ok || !status.ExtractorEnabled(req.Extractor) {
+			err := modulewebgather.NewError(modulewebgather.ErrExtractFailed, "w3m is disabled or unavailable")
+			return failure(req.URL, err, nil), err
+		}
+	}
 	if req.StoreStaging && !req.DryRun && u.staging == nil {
 		err := modulewebgather.NewError(modulewebgather.ErrStagingFailed, "web gather staging writer is not configured")
 		return failure(req.URL, err, nil), err
