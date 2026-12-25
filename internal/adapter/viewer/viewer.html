@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="/viewer/assets/css/tabs/music-db.css?v=20261206-paged-music-catalog">
 <link rel="stylesheet" href="/viewer/assets/css/tabs/ops.css?v=20260806-prompt-logs-panel">
 <link rel="stylesheet" href="/viewer/assets/css/tabs/llm-ops.css?v=20260915-llm-ops-tab">
+<link rel="stylesheet" href="/viewer/assets/css/tabs/resources.css?v=chrono1">
 <link rel="stylesheet" href="/viewer/assets/css/tabs/prompt-logs.css?v=20260806-prompt-logs-panel">
 <link rel="stylesheet" href="/viewer/assets/css/tabs/desk.css?v=20260729-games-launch-2-movie-single-row-list">
 <link rel="stylesheet" href="/viewer/assets/css/tabs/collection.css?v=20260721-daily-collection">
@@ -75,6 +76,7 @@
       <option value="prompt-logs">Character Latest Prompt</option>
       <option value="ops">Ops</option>
       <option value="llm-ops">LLM Ops</option>
+      <option value="resources">資源利用状況</option>
       <option value="games">Games</option>
       <option value="overview">Overview</option>
       <option value="roles">Roles</option>
@@ -120,6 +122,7 @@
     <button class="tab-btn" data-tab="prompt-logs">Character Latest Prompt</button>
     <button class="tab-btn" data-tab="ops">Ops</button>
     <button class="tab-btn" data-tab="llm-ops">LLM Ops</button>
+    <button class="tab-btn" data-tab="resources">資源利用状況</button>
     <button class="tab-btn" data-tab="games">Games</button>
     <button class="tab-btn" data-tab="overview">Overview</button>
     <button class="tab-btn" data-tab="roles">Roles</button>
@@ -968,6 +971,9 @@
     </div>
   </section>
 
+  <section id="panel-resources" class="panel">
+    <iframe id="resourceMonitorFrame" title="RenCrow 資源監視盤" data-src="/viewer/assets/pages/resource-monitor.html?v=chrono1" referrerpolicy="same-origin"></iframe>
+  </section>
   <section id="panel-llm-ops" class="panel llm-ops-panel">
     <div class="llm-ops-cockpit">
       <header class="llm-ops-head">
@@ -1989,6 +1995,7 @@
 <script src="/viewer/assets/js/tabs/ops.js?v=20260806-prompt-logs-panel" defer></script>
 <script src="/viewer/assets/js/tabs/to-be-ops.js?v=20260714-to-be-summary" defer></script>
 <script src="/viewer/assets/js/tabs/llm-ops.js?v=20260915-llm-ops-tab" defer></script>
+<script src="/viewer/assets/js/tabs/resources.js?v=chrono1" defer></script>
 <script src="/viewer/assets/js/tabs/home.js?v=20260517-desk-regenerated" defer></script>
 <script src="/viewer/assets/js/tabs/develop.js?v=20260517-desk-regenerated" defer></script>
 <script src="/viewer/assets/js/tabs/instructions.js?v=20260517-desk-regenerated" defer></script>
@@ -2015,7 +2022,7 @@
 <script src="/viewer/assets/js/tabs/charimage.js?v=20261023-charimage-tab" defer></script>
 <script src="/viewer/assets/js/stt_test_record_utils.js?v=20260609-stt-test-record" defer></script>
 <script src="/viewer/assets/js/stt_utterance_utils.js?v=20261015-stt-relay-align35" defer></script>
-<script src="/viewer/assets/js/viewer.js?v=20261128-private-mio-composer-height" defer></script>
+<script src="/viewer/assets/js/viewer.js?v=20261128-private-mio-composer-height-20261225-resource-monitor" defer></script>
 <script src="https://mcp.figma.com/mcp/html-to-design/capture.js" async></script>
 </body>
 </html>

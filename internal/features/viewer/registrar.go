@@ -40,6 +40,7 @@ type BaseRoutes struct {
 	ConversationEventsV2         http.HandlerFunc
 	RecipientSelection           http.HandlerFunc
 	DebugSystem                  http.HandlerFunc
+	ResourceMonitor              http.HandlerFunc
 	DocsSearch                   http.HandlerFunc
 	DocsDetail                   http.HandlerFunc
 	HistoryRepairJSONL           http.HandlerFunc
@@ -104,6 +105,7 @@ func RegisterBaseRoutes(mux *http.ServeMux, deps Dependencies) {
 	registerRoute(mux, "/viewer/conversation/events", base.ConversationEventsV2)
 	registerRoute(mux, "/viewer/recipient-selection", base.RecipientSelection)
 	registerRoute(mux, "/viewer/debug/system", base.DebugSystem)
+	registerRoute(mux, "/viewer/resource-monitor", base.ResourceMonitor)
 	registerRoute(mux, "/viewer/docs/search", base.DocsSearch)
 	registerRoute(mux, "/viewer/docs/detail", base.DocsDetail)
 	registerRoute(mux, "/viewer/history-repair/jsonl", base.HistoryRepairJSONL)

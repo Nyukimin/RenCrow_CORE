@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/resourceobserve"
 	"log"
 	"net/http"
 	"path/filepath"
@@ -94,6 +95,7 @@ func registerViewerBaseRoutes(mux *http.ServeMux, cfg *config.Config, dependenci
 		ConversationEventsV2:         dependencies.viewerConversationEventsV2,
 		RecipientSelection:           viewer.HandleRecipientSelection(dependencies.eventHub.OnEvent),
 		DebugSystem:                  viewer.HandleDebugSystemSnapshot(debugSystemOpts),
+		ResourceMonitor:              viewer.HandleResourceMonitor(resourceobserve.NewContinuousProgressReader(context.Background(), resourceobserve.ObserveOwnerConfigStream(resourceobserve.DefaultConfigPath()))),
 		DocsSearch:                   viewer.HandleDocsSearch(),
 		DocsDetail:                   viewer.HandleDocsDetail(),
 		HistoryRepairJSONL:           dependencies.historyRepairJSONL,

@@ -1620,6 +1620,7 @@ const panels = {
   'prompt-logs': document.getElementById('panel-prompt-logs'),
   ops: document.getElementById('panel-ops'),
   'llm-ops': document.getElementById('panel-llm-ops'),
+  resources: document.getElementById('panel-resources'),
   games: document.getElementById('panel-games'),
   overview: document.getElementById('panel-overview'),
   roles: document.getElementById('panel-roles'),
@@ -1726,7 +1727,7 @@ function switchTab(tab) {
   if (memoryNavToggle) memoryNavToggle.classList.toggle('contains-active', memoryDbTabs.has(tab));
   if (memoryDbTabs.has(tab)) setMemoryDatabaseNavigationExpanded(true);
   const activePanel = panels[tab];
-  Object.values(panels).forEach((panel) => panel.classList.toggle('active', panel === activePanel));
+  Object.values(panels).filter(Boolean).forEach((panel) => panel.classList.toggle('active', panel === activePanel));
   if (mobilePanelSelect && mobilePanelSelect.value !== tab) mobilePanelSelect.value = tab;
   const activeTab = tabs.find((b) => b.dataset.tab === tab);
   if (activeTab && typeof activeTab.scrollIntoView === 'function') {
@@ -3841,6 +3842,8 @@ function refreshActiveViewerTabData(tab, options) {
   } else if (tab === 'reports') {
     refreshEvidence();
     refreshEvidenceSummary();
+  } else if (tab === 'resources' && typeof refreshResourceMonitor === 'function') {
+    refreshResourceMonitor();
   } else if (tab === 'llm-ops' && typeof refreshLlmOpsData === 'function') {
     refreshLlmOpsData();
   } else if (tab === 'games' && typeof refreshGameBridgeData === 'function') {

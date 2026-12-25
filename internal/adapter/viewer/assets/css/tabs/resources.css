@@ -1,0 +1,5 @@
+/* Only the resources tab gets the instrument panel's full scrollable area. */
+body[data-viewer-tab="resources"] .input-bar{display:none}
+body[data-viewer-tab="resources"] main{padding-bottom:0;scroll-padding-bottom:0}
+#panel-resources{min-width:0;max-width:100%;overflow:hidden;padding:0}
+#resourceMonitorFrame{display:block;width:100%;min-height:650px;border:0;background:#071e19}

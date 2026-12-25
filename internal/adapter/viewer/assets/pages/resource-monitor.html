@@ -1,0 +1,112 @@
+<!doctype html><html lang=ja><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>RenCrow ｜ 資源監視盤</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1640px;background:#071e19;color:#19232b;font:14px Arial,sans-serif;--r:#b42424;--a:#ffb33b}button{font:inherit;color:inherit;cursor:pointer;border:1px solid;background:transparent}button:hover{filter:brightness(1.15);outline:2px solid #eb9921}header,nav,.row,h2{display:flex;align-items:center;gap:14px}header{color:#faf7eb;padding:17px 2%;border-bottom:1px solid #566069}strong{font:900 italic 27px Arial;letter-spacing:-1px}strong:before{content:'◢◢';color:#64f6a4;margin-right:10px}b,h1,h2{font-family:'Yu Mincho','Noto Serif CJK JP',serif}h1{font-size:20px;margin:0;letter-spacing:4px}time,.num,td,small,i{font-family:monospace;font-variant-numeric:tabular-nums}time{margin-left:auto;font-size:19px}small{letter-spacing:1px}header small{color:var(--a);border:1px solid;padding:4px}nav{background:linear-gradient(#235240,#0c3027);padding:13px 2%;color:white;border-bottom:4px solid #10151b;box-shadow:inset 0 1px #82909d}
+#modes{display:flex;gap:5px}#modes button,#alarm,#hold{background:#1b232b;border:1px solid #10151a;box-shadow:0 2px 0 #080c10,inset 0 1px #ffffff40;padding:10px 1.5vw;font:bold 18px serif;letter-spacing:3px}#modes button.active{background:#ffdc89;color:#321e09;box-shadow:inset 0 2px 6px #703701,0 0 10px #ffb33350}#alarm,#hold{font:14px sans-serif;letter-spacing:1px;padding:11px;color:#ffcd72}#alarm{margin-left:auto;border:1px solid #d3a55a}#alarm.on,.hot{background:var(--r)!important;color:white!important}main{background-color:#deeae0;background-image:linear-gradient(#123e3109 1px,transparent 1px),linear-gradient(90deg,#123e3109 1px,transparent 1px);background-size:22px 22px;padding:14px 2%}h2{font-size:18px;letter-spacing:2px;margin:0 0 10px}h2:before{content:attr(data-n);font: bold 13px monospace;background:#202b33;color:white;padding:4px 7px}h2 small{font:12px monospace;margin-left:auto;letter-spacing:0}#bus{display:grid;grid-template-columns:repeat(7,1fr);gap:1vw;position:relative;padding-top:19px}#bus:before{content:'';position:absolute;left:7%;right:7%;top:3px;border-top:3px solid var(--r)}.node{position:relative;padding:0 0 6px;text-align:left;background:#f4faf3;box-shadow:2px 3px #2222}.node:before{content:'';height:16px;position:absolute;bottom:100%;left:50%;border-left:3px solid var(--r)}.node.sel{outline:3px solid #182733;outline-offset:2px}.cap,.stat{display:flex;justify-content:space-between;align-items:center;padding:4px 7px}.cap{background:#25313b;color:#fff;font:bold 21px monospace}.cap b{font-size:13px}.stat{border-bottom:1px solid #ccc;font:12px monospace}.stat i{font: bold 14px monospace}.stat:first-of-type{background:#eee}.warn{background:#ffd17c!important;color:#3c2302}.off{background:repeating-linear-gradient(-45deg,#ccc 0 3px,#eee 3px 7px);color:#525960}#detail{margin:13px 0;background:#0d372b;color:#fff;padding:8px 12px;font:14px/1.6 monospace;border-left:6px solid var(--a)}.grid{display:grid;grid-template-columns:1.35fr 1fr;gap:18px}section{border:1px solid;padding:12px;background:#f4faf4}table{border-collapse:collapse;width:100%;text-align:right}th{background:#123f32;color:white;font-size:12px}th,td{padding:5px 7px}td{border-bottom:1px solid #c4c4bc;font-weight:bold}td:first-child,th:first-child{text-align:left}td:nth-child(2){border-left:2px solid #aaa}tr:nth-child(even){background:#e6e6de}tr:hover{background:#ffdf97}p{font-size:12px;margin:8px 0 0;line-height:1.6}.crt{background:repeating-linear-gradient(#0000 0 3px,#0003 3px 4px),radial-gradient(#104c35,#031810);color:#90ffc0;border:6px double #48505a;text-shadow:0 0 6px #46ff9488}.crt h2:before{background:#97ffc3;color:#211910}.num{font-size:38px}.row{justify-content:space-between}canvas{width:100%;height:132px;display:block;margin:8px 0}.line{display:flex;justify-content:space-between;border-top:1px solid #287d54;padding:7px 0;font:14px monospace}footer{padding:12px 2%;color:#c7cbd0;font-size:12px} @media(max-width:1040px){#bus{grid-template-columns:repeat(4,1fr);gap:15px}#bus:before,.node:before{display:none}#bus{padding-top:0}.grid{grid-template-columns:1fr}nav,header{flex-wrap:wrap}}@media(max-width:640px){header,nav{gap:8px}h1{font-size:15px}strong{font-size:22px}time{font-size:14px}#modes{flex:1}#modes button{flex:1;font-size:14px;letter-spacing:0;padding:10px 0}#bus{grid-template-columns:repeat(2,1fr);gap:10px}section{padding:6px}td,th{font-size:11px;padding:6px 2px}h2{font-size:15px;gap:6px;letter-spacing:0}h2 small{font-size:10px}.num{font-size:28px}#alarm{margin-left:0}main{padding:12px 3%}}
+body{max-width:1920px}
+#bus{display:block;overflow-x:auto;padding:0;border:1px solid #27313a}
+#bus:before,.node:before{display:none}
+#bus>*{display:grid;grid-template-columns:106px repeat(8,1fr) 1.32fr repeat(3,1fr) 1.26fr 1.26fr repeat(4,1fr) 1.28fr 1fr 1.3fr 1.6fr 1.15fr;min-width:1320px;width:100%;align-items:stretch;padding:0;border:0;outline:none;box-shadow:none;white-space:nowrap;font: bold clamp(12px,.9vw,15px) monospace}
+#bus span{display:flex;align-items:center;justify-content:center;padding:9px 1px;border-right:1px solid #28374118;border-bottom:1px solid #29384730}
+#bus span:first-child{position:sticky;left:0;background:#123e31;color:white;justify-content:space-around;z-index:2}
+#bus span small{font:10px monospace;letter-spacing:0}
+#bus .node:nth-child(odd){background:#deeee4}
+#bus .node:is(:hover,:focus-visible,.sel){background:#b1f2c9;filter:none;box-shadow:inset 0 2px #25ad72,inset 0 -2px #25ad72}
+#bus .sel span:first-child{border-left:5px solid orange}
+#bus .head{background:#103d31;color:#fff;font:12px/1.45 sans-serif;text-align:center}
+#bus .head span{border-right:1px solid #ffffff20;padding:6px 0}
+#bus .focus{background:#56e49b55}
+#bus .head .focus{background:#89f4ad;color:#251908}
+#bus span:is(:nth-child(5),:nth-child(8),:nth-child(11),:nth-child(16),:nth-child(22)){border-left:2px solid #82909a}
+#bus .off span:not(:first-child){background:repeating-linear-gradient(-45deg,#ddd 0 3px,#eee 3px 7px)}
+@media(max-width:1390px){#title:after{content:'左右にスクロール';font:11px sans-serif;letter-spacing:0}#title{flex-wrap:wrap}}
+#servers{display:flex;flex:1;max-width:840px}#servers button{flex:1;background:#f7f5e8;color:#182230;font: bold clamp(14px,2vw,23px) monospace;padding:10px 0;border:1px solid #bda671}#servers button.active{background:#8ef8b4;box-shadow:inset 0 3px 7px #79451577;border-bottom:4px solid #079c66}
+#modes{margin:12px 0 0;gap:2px}#modes button{color:white;font-size:14px;padding:6px 15px;letter-spacing:1px}#detail{margin-top:3px}
+
+#bus span{padding-block:6px}header{padding-block:7px}nav{padding-block:8px}
+@media(max-width:760px){#servers{flex-basis:75%}#servers button{font-size:13px}#modes button{padding:7px 0}#alarm,#hold{padding:6px 12px}}
+body{--a:#7dffb3}#detail{margin:12px 0 0;border-bottom:1px solid #417f60}
+#modes{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;margin:0 0 10px;background:#09271f;padding:4px}
+#modes button,#modes button.active{background:linear-gradient(120deg,#143e30,#06221a);color:#d8ffdf;border:1px solid #32694d;box-shadow:none;padding:9px 12px;text-align:left;letter-spacing:0;font:13px monospace}
+#modes button.active{border-color:#86ffb7;box-shadow:inset 0 3px #80ffb2;background:#1b5039}
+#modes b{display:block;font-size:16px;letter-spacing:3px;color:#9effbf;margin-bottom:5px}
+#modes span{display:flex;justify-content:space-between;gap:3px;padding:3px 0;border-top:1px solid #ffffff14;color:#b2d6c4}
+#modes em{font: bold 14px monospace;color:#91ffb5;text-align:right}
+#modes em.alert{color:#ff947d}#modes em.caution{color:#ffd26e}
+#servers button.active{box-shadow:inset 0 2px 6px #11623766}#bus .sel span:first-child{border-color:#49ee99}#hold{color:#99ffbf}
+@media(max-width:1050px){#modes{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:650px){#modes{grid-template-columns:repeat(2,1fr)}#modes button,#modes button.active{padding:7px;font-size:11px}#modes em{font-size:12px}#modes button:first-child{grid-column:1/-1}}
+@font-face{font-family:Chrono;src:url(data:font/woff;base64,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) format('woff');font-weight:100 900;unicode-range:U+0030-003A,U+0025,U+002B,U+002D-002F,U+00B0,U+2103}
+#servers button,#bus .node,#bus .node span,#detail,#modes button em,td,time,.num,.line,small,h2:before{font-family:Chrono,monospace;font-synthesis:none}
+#bus .node{font-size:clamp(15px,1.1vw,18px);font-weight:400}
+#bus .node span:first-child{font-size:18px}
+#bus .node span small{font-size:10px}
+#modes button em,td{font-size:16px;font-weight:400}
+time{font-size:24px;letter-spacing:1px}.num{font-size:46px;text-shadow:0 0 8px #47ff9388}
+#servers button{font-size:clamp(18px,2vw,28px)}
+@media(max-width:650px){#servers button{font-size:17px}td,#modes button em{font-size:14px}time{font-size:18px}.num{font-size:34px}}
+#dial{width:76px;height:76px;flex:none;border:0;padding:0;border-radius:50%;background:transparent}
+#dial svg{display:block;width:100%;height:100%}
+#dial .rotor{transform-origin:50px 50px;transform:rotate(var(--rot,0deg));transition:transform .21s cubic-bezier(.26,.75,.35,1.18)}
+#dial:hover{filter:brightness(1.06);outline:none}
+#dial:focus-visible{outline:2px solid #a6ffce}
+@media(max-width:760px){#dial{width:56px;height:56px}}
+@media(prefers-reduced-motion:reduce){#dial .rotor{transition:none}}
+#traces{display:grid;grid-template-rows:repeat(7,1fr);flex:1}
+section.crt{display:flex;flex-direction:column;min-width:0}
+.trace{display:grid;grid-template-columns:82px minmax(0,1fr) 98px;align-items:center;border-top:1px solid #236043;min-height:43px;font:13px monospace;color:#aeffd3}
+.trace svg{display:block;width:100%;height:38px;background:linear-gradient(#53f69723 1px,transparent 1px),linear-gradient(90deg,#53f69730 1px,transparent 1px);background-size:100% 25%,8.333333% 100%;border-right:1px solid #43895e}
+.trace polyline{filter:drop-shadow(0 0 1.5px currentColor)}
+.trace output{text-align:right;font:22px Chrono,monospace;white-space:nowrap}
+.trace output small{font:12px monospace;letter-spacing:0}
+.trace .status{font:13px sans-serif;color:#adbfba}
+.trace.mark{background:#71ffa514;box-shadow:inset 2px 0 #89feb4}
+.trace label{padding-left:5px}
+.axis{display:flex;justify-content:space-between;margin:4px 98px 0 82px;color:#91ceab;font:11px monospace}
+@media(max-width:600px){.trace{grid-template-columns:64px minmax(0,1fr) 76px;font-size:11px}.axis{margin:4px 76px 0 64px}.trace output{font-size:18px}.trace output small{font-size:10px}}
+
+/* Data-integrity states and supplemental device selectors; original design remains intact. */
+#bus .node span.miss,.miss{background:repeating-linear-gradient(-45deg,#d4ddd2 0 3px,#eff4eb 3px 7px);color:#526359}
+#bus .node span.stale,.stale{background:#d3dcd4;color:#52645a}
+#bus .node.off span:not(:first-child){background:#d9dedd;color:#69726e}
+#bus .node span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+#bus .node span:first-child{overflow:visible}
+#bus .node span small{overflow:hidden;text-overflow:ellipsis;max-width:70px}
+#bus .node span.llm-text{display:block;align-content:center;text-align:center;overflow:hidden;text-overflow:ellipsis;font:12px monospace}
+#bus .head span{overflow:hidden}
+#detail,#modes em,footer,#note{overflow-wrap:anywhere}
+#modes em{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#modes span{min-width:0}
+.grid>section:first-child{min-width:0}table{table-layout:fixed}td{overflow-wrap:anywhere}th:first-child{width:26%}
+#device-info{font:12px/1.5 monospace;border-top:1px solid #a2baaa;margin:8px 0 0;padding:5px 0;white-space:normal;overflow-wrap:anywhere}
+#device-info summary{cursor:pointer;font-weight:bold}#device-details div{border-bottom:1px solid #c4d5c4;padding:3px 0}
+#trace-selectors{display:flex;flex-wrap:wrap;gap:3px;margin:0 0 4px}
+#trace-selectors button{color:#b3f6c8;border:1px solid #43895e;font:11px monospace;padding:3px 6px;background:#09281e;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#trace-selectors button.active{color:#071e19;background:#8df3b1}
+.trace .status{font-size:11px}.trace .stale-text{color:#ffd26e}.trace output .stale-mark,.trace output .trace-unit{font-size:10px}
+.trace circle{filter:drop-shadow(0 0 1.5px currentColor)}
+#capture-status{max-width:100%;font-size:11px}
+@media(max-width:650px){#device-info{font-size:11px}#bus .node span.llm-text{font-size:11px}#dial{width:56px;height:56px}}
+</style>
+<header id="chrono-board"><strong>RenCrow</strong><h1>資源監視盤</h1><small id="capture-status" role="status">実測 / 取得待ち</small><time></time></header>
+<nav><button id=dial aria-label="次のサーバ" title="クリック・ホイールで端末切替"><svg viewBox="0 0 100 100" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<g stroke="#241f16" stroke-width="1.35">
+<circle cx="50" cy="50" r="48" fill="#a58b42"/>
+<circle cx="50" cy="50" r="43" fill="#e1b952"/>
+<g class="rotor">
+<circle cx="50" cy="50" r="41" fill="#c29b43"/>
+<path fill="#e6ba54" stroke="none" d="M10 45A40.3 40.3 0 0 1 90 45L77 32 33 32Z"/>
+<circle cx="50" cy="50" r="26" fill="#b69847"/>
+<path d="M42 16A35 35 0 0 0 42 84ZM58 16A35 35 0 0 1 58 84Z" fill="none" stroke="#652225" stroke-width="3.7"/>
+<path d="M42 16A35 35 0 0 0 42 84M58 16A35 35 0 0 1 58 84" fill="none" stroke="#ed3942" stroke-width="2.15"/>
+<path d="M43 17L47 20V80L43 83M57 17L53 20V80L57 83" fill="#503c20" stroke="none"/>
+<path d="M43 16H57V84H43Z" fill="#d8ac49" stroke="none"/>
+<path d="M43 17V83M57 17V83" stroke="#372917"/>
+<path d="M45 17V81" stroke="#ffe08a"/>
+<path d="M57 18V82" stroke="#76511e" stroke-width="2"/>
+<path d="M46 14L50 10L54 14Z" fill="#392b17" stroke="none"/>
+</g></g></svg></button><div id=servers></div><button id=alarm title="キャッシュ済みの実測データを更新">更新</button><button id=hold>一時停止</button></nav>
+<main><h2 data-n=01 id=title></h2><div id=bus><div class=head></div></div><div id=detail></div><div id=modes></div>
+<div class=grid><section><h2 id=drives data-n=02>201 物理ディスク <small>未取得 ・ MB/s</small></h2><table><thead><tr><th>機器</th><th>温度</th><th>読込 ↓</th><th>書込 ↑</th><th>使用率</th><th>空き TB</th></tr></thead><tbody></tbody></table><p id=note>観測値の取得待ち</p><details id=device-info><summary>GPU / LLM / NIC / 論理ボリューム詳細</summary><div id=device-details></div></details></section>
+<section class=crt><h2 data-n=03 id=scope></h2><div id="trace-selectors" aria-label="グラフのGPU・LLM選択"></div><div id=traces></div><div class=axis><span>−60秒</span><span>−30秒</span><span>現在</span></div></section></div></main>
+<footer>RenCrow Chrono　・　実測 / 1秒表示更新（取得周期は機器別）　　1–7 または ← → で端末切替　・　下段のパネルで関連項目強調　・　受・送＝回線使用率　・　黄＝注意　赤＝異常　斜線＝未取得　｜　灰緑 / 前＝前回値。警告は所有者設定のみ。</footer>
+
+<script src="/viewer/assets/js/tabs/resources.js?v=chrono1" defer></script></html>
