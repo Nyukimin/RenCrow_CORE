@@ -43,7 +43,10 @@ type Work struct {
 	// controller may reconcile its own GAME Task without occupying its
 	// assignee's LLM/heartbeat actor slot.
 	GameTaskControllerID string
-	Run                  func(context.Context, <-chan struct{}) error
+	// CooperativeDrain declares that the task owner safely records a stopped
+	// checkpoint/result through its existing stop channel.
+	CooperativeDrain bool
+	Run              func(context.Context, <-chan struct{}) error
 }
 
 // GameGroupReservation is the durable Task-derived admission identity that
@@ -106,19 +109,23 @@ type Sources struct {
 }
 
 type Scheduler struct {
-	mu               sync.Mutex
-	agents           map[string]*agentState
-	sources          Sources
-	report           func(actor, stage string, err error)
-	reportMu         sync.Mutex
-	changed          chan struct{}
-	discoveryTimeout time.Duration
-	nextOrder        uint64
-	tickGeneration   uint64
-	started          bool
-	closed           bool
-	startCtx         context.Context
-	done             chan struct{}
+	mu                 sync.Mutex
+	agents             map[string]*agentState
+	sources            Sources
+	report             func(actor, stage string, err error)
+	reportMu           sync.Mutex
+	changed            chan struct{}
+	discoveryTimeout   time.Duration
+	nextOrder          uint64
+	tickGeneration     uint64
+	started            bool
+	closed             bool
+	startCtx           context.Context
+	done               chan struct{}
+	liveControl        LiveControlState
+	controlPersist     func(LiveControlState) error
+	controlInitialized bool
+	controlFault       bool
 }
 
 type agentState struct {
@@ -156,6 +163,7 @@ type reservation struct {
 	priority         domaintask.Priority
 	background       bool
 	idle             bool
+	cooperativeDrain bool
 	source           workSource
 	activityKind     ActivityKind
 	gameID           string
@@ -336,7 +344,7 @@ func (s *Scheduler) livingSnapshot(ctx context.Context, titleLookup func(context
 	}, 0, len(actors))
 	for _, actor := range actors {
 		state := s.agents[actor]
-		_, paused := s.sources.PausedActors[actor]
+		paused := s.automaticPausedLocked(actor)
 		activity := LivingActivity{ActorID: actor, State: "waiting"}
 		switch {
 		case state.active != nil:
@@ -554,7 +562,7 @@ func (s *Scheduler) TryReserveGameGroup(ctx context.Context, launchKey, gameID s
 		return false, ErrSchedulerClosed
 	}
 	for _, actor := range group.actors {
-		if _, paused := s.sources.PausedActors[actor]; paused {
+		if s.automaticPausedLocked(actor) {
 			s.mu.Unlock()
 			return false, nil
 		}
@@ -758,7 +766,7 @@ func (s *Scheduler) CanLaunchLegacyGame(actors []string) (bool, error) {
 		if state == nil {
 			return false, fmt.Errorf("GAME group actor %q is not registered", actor)
 		}
-		if _, paused := s.sources.PausedActors[actor]; paused {
+		if s.automaticPausedLocked(actor) {
 			return false, ErrActorPaused
 		}
 		if state.gameGroup != nil {
@@ -935,9 +943,6 @@ func (s *Scheduler) acquire(
 	if s == nil {
 		return nil, ErrSchedulerClosed
 	}
-	if _, paused := s.sources.PausedActors[actor]; paused && activityKind == ActivityKindGame {
-		return nil, ErrActorPaused
-	}
 	if current, ok := ctx.Value(reservationContextKey{}).(*reservation); ok && current.scheduler == s && current.owns(actor) {
 		s.mu.Lock()
 		state := s.agents[actor]
@@ -981,6 +986,10 @@ func (s *Scheduler) acquire(
 	if s.closed {
 		s.mu.Unlock()
 		return nil, ErrSchedulerClosed
+	}
+	if err := s.newForegroundErrorLocked(actor, state, activityKind, gameID, gameLaunchKey, gameSessionID, gameTaskTurn); err != nil {
+		s.mu.Unlock()
+		return nil, err
 	}
 	if gameTaskTurn && (state.gameGroup == nil || !s.gameGroupAllowsLocked(state, gameID, gameLaunchKey, gameSessionID, true)) {
 		s.mu.Unlock()
@@ -1083,6 +1092,14 @@ func (s *Scheduler) TryAcquire(ctx context.Context, actor string, priority domai
 		s.mu.Unlock()
 		return nil, false, ErrSchedulerClosed
 	}
+	if s.actorDisabledLocked(actor) {
+		s.mu.Unlock()
+		return nil, false, ErrActorDisabled
+	}
+	if s.liveControl.AutonomousDrain {
+		s.mu.Unlock()
+		return nil, false, nil
+	}
 	// An in-progress scan may be about to discover BOARD work. Yield to it
 	// instead of canceling it for this legacy low-priority execution.
 	if state.gameGroup != nil || state.gameController != nil || state.scanning || state.active != nil || len(state.waiters) != 0 {
@@ -1115,7 +1132,7 @@ func (s *Scheduler) CanStartIdle(actorID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	state := s.agents[actorID]
-	_, paused := s.sources.PausedActors[actorID]
+	paused := s.automaticPausedLocked(actorID)
 	return !s.closed && !paused && state != nil && state.gameGroup == nil && state.gameController == nil && state.active == nil && len(state.waiters) == 0
 }
 
@@ -1148,8 +1165,8 @@ func (s *Scheduler) kickScanMode(parent context.Context, actor string, tickGener
 	state := s.agents[actor]
 	groupControllerOnly := state != nil && state.gameGroup != nil
 	activePrivate := state != nil && state.active != nil && state.active.background && state.active.source == workSourcePrivate && !state.active.idle
-	_, paused := s.sources.PausedActors[actor]
-	if state == nil || s.closed || paused || parent.Err() != nil {
+	paused := s.automaticPausedLocked(actor)
+	if state == nil || s.closed || (paused && !groupControllerOnly) || parent.Err() != nil {
 		s.mu.Unlock()
 		return
 	}
@@ -1354,6 +1371,7 @@ func (s *Scheduler) startWork(parent context.Context, actor string, work Work, s
 	s.mu.Lock()
 	state := s.agents[actor]
 	if state == nil || s.closed || parent.Err() != nil || state.scanGeneration != generation ||
+		(s.automaticPausedLocked(actor) && !(state.gameGroup != nil && work.GameTaskControllerID != "" && state.gameGroup.launchKey == work.GameTaskControllerID)) ||
 		(expectedActive != nil && state.active != expectedActive) {
 		s.mu.Unlock()
 		return
@@ -1416,16 +1434,17 @@ func (s *Scheduler) startWork(parent context.Context, actor string, work Work, s
 
 	runCtx, cancel := context.WithCancel(parent)
 	lease := &reservation{
-		scheduler:    s,
-		actor:        actor,
-		priority:     work.Priority,
-		background:   true,
-		idle:         source == workSourceIdle,
-		source:       source,
-		activityKind: activityKindFor(source, work.ActivityKind),
-		stop:         make(chan struct{}),
-		cancel:       cancel,
-		workID:       work.ID,
+		scheduler:        s,
+		actor:            actor,
+		priority:         work.Priority,
+		background:       true,
+		idle:             source == workSourceIdle,
+		cooperativeDrain: work.CooperativeDrain,
+		source:           source,
+		activityKind:     activityKindFor(source, work.ActivityKind),
+		stop:             make(chan struct{}),
+		cancel:           cancel,
+		workID:           work.ID,
 	}
 	if source == workSourcePrivate {
 		lease.visibilityTaskID = work.VisibilityTaskID
@@ -1491,9 +1510,6 @@ func (s *Scheduler) startIdleGroup(parent context.Context, actor string, work Wo
 			return
 		}
 		seen[participant] = struct{}{}
-		if _, paused := s.sources.PausedActors[participant]; paused {
-			return
-		}
 		actors = append(actors, participant)
 	}
 
@@ -1501,13 +1517,13 @@ func (s *Scheduler) startIdleGroup(parent context.Context, actor string, work Wo
 	// commit because an Acquire or another scan may race the bounded probes.
 	s.mu.Lock()
 	primary := s.agents[actor]
-	if primary == nil || s.closed || parent.Err() != nil || primary.scanGeneration != generation || primary.scanTick != tickGeneration || primary.active != nil || primary.gameGroup != nil || primary.gameController != nil || len(primary.waiters) != 0 {
+	if primary == nil || s.closed || s.automaticPausedLocked(actor) || parent.Err() != nil || primary.scanGeneration != generation || primary.scanTick != tickGeneration || primary.active != nil || primary.gameGroup != nil || primary.gameController != nil || len(primary.waiters) != 0 {
 		s.mu.Unlock()
 		return
 	}
 	for _, participant := range actors[1:] {
 		state := s.agents[participant]
-		if state == nil || state.active != nil || state.gameGroup != nil || state.gameController != nil || len(state.waiters) != 0 {
+		if state == nil || s.automaticPausedLocked(participant) || state.active != nil || state.gameGroup != nil || state.gameController != nil || len(state.waiters) != 0 {
 			s.mu.Unlock()
 			return
 		}
@@ -1539,13 +1555,13 @@ func (s *Scheduler) startIdleGroup(parent context.Context, actor string, work Wo
 
 	s.mu.Lock()
 	primary = s.agents[actor]
-	if primary == nil || s.closed || parent.Err() != nil || primary.scanGeneration != generation || primary.scanTick != tickGeneration || primary.active != nil || primary.gameGroup != nil || primary.gameController != nil || len(primary.waiters) != 0 {
+	if primary == nil || s.closed || s.automaticPausedLocked(actor) || parent.Err() != nil || primary.scanGeneration != generation || primary.scanTick != tickGeneration || primary.active != nil || primary.gameGroup != nil || primary.gameController != nil || len(primary.waiters) != 0 {
 		s.mu.Unlock()
 		return
 	}
 	for _, participant := range actors[1:] {
 		state := s.agents[participant]
-		if state == nil || state.active != nil || state.gameGroup != nil || state.gameController != nil || len(state.waiters) != 0 {
+		if state == nil || s.automaticPausedLocked(participant) || state.active != nil || state.gameGroup != nil || state.gameController != nil || len(state.waiters) != 0 {
 			s.mu.Unlock()
 			return
 		}

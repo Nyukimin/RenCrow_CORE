@@ -21,6 +21,8 @@ Development Methodology v1は別正本を持たず、上記Atlas仕様の第16�
 
 ## Owner integration notes
 
+- [Live agent/LLM runtime control](operations/live-agent-llm-control.md) records the isolated owner control candidate, persistence and rollout/acceptance boundaries.
+
 - [Build identity wiring](build-identity.md) records the CORE endpoint, CLI, and catalog artifact connections. The shared schema remains in the [RenCrow_EcoSystem build identity specification](https://github.com/Nyukimin/RenCrow_EcoSystem/blob/main/docs/build-identity.md).
 
 ## 文書の位置づけ

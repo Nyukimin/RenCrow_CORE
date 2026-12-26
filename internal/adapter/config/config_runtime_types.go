@@ -20,6 +20,8 @@ type LLMGatewayConfig struct {
 	BaseURL    string `yaml:"base_url"`
 	APIKeyEnv  string `yaml:"api_key_env"`
 	TimeoutSec int    `yaml:"timeout_sec"`
+	// Enable only alongside an authenticated, persistent Gateway owner controller.
+	LiveControlEnabled bool `yaml:"live_control_enabled,omitempty"`
 }
 
 // MioConfig controls Mio-specific behavior without changing the shared Chat provider.

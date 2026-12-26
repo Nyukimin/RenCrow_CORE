@@ -108,6 +108,7 @@ llm_gateway:
   # auto_start: false
   api_key_env: ""
   timeout_sec: 600
+  # live_control_enabled: true  # only with explicitly provisioned persistent authenticated Gateway owner control
 
 research:
   enabled: false

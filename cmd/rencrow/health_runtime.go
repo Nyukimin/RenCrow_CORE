@@ -70,8 +70,24 @@ func buildHealthService(cfg *config.Config, extra ...domainhealth.Check) *health
 	if baseURL == "" {
 		baseURL = "http://127.0.0.1:8090"
 	}
+	// Public main's existing legacy mode stays strictly required. Control
+	// mode adds only authenticated, versioned logical intent and target checks;
+	// do not import or invent any deployment-specific optional aliases.
+	var control *liveGatewayOwnerClient
+	if cfg.LLMGateway.LiveControlEnabled {
+		if token, err := readAgentOpsToken(cfg.LocalAgentOps.AuthTokenFile); err == nil {
+			control, _ = newLiveGatewayOwnerClient(cfg, token, 4*time.Second)
+		}
+	}
 	for _, agentID := range []string{"mio", "worker", "shiro", "kuro", "midori"} {
+		if cfg.LLMGateway.LiveControlEnabled {
+			checks = append(checks, &liveGatewayHealthCheck{client: control, alias: agentID, apiKey: apiKey})
+			continue
+		}
 		checks = append(checks, infrahealth.NewGatewayAliasCheck("gateway_"+agentID, baseURL, agentID, apiKey, timeout))
+	}
+	if cfg.LLMGateway.LiveControlEnabled {
+		checks = append(checks, &liveGatewayHealthCheck{client: control, apiKey: apiKey})
 	}
 	if cfg.Vision.Enabled {
 		analyzer, _, err := buildVisionClient(cfg)

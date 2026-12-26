@@ -66,6 +66,8 @@ func main() {
 		cmdChannels()
 	case "gateway":
 		cmdGateway()
+	case "control":
+		cmdLiveControl()
 	case "logs":
 		cmdLogs()
 	case "evidence":

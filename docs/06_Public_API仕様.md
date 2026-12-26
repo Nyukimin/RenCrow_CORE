@@ -36,6 +36,8 @@ path、Config、secret、validator内部errorを開示しない。
 
 ## 主な endpoint 群
 
+Owner-only operational candidate: `GET/POST /api/v1/runtime-control/agents` and `GET/POST /api/v1/runtime-control/llm` are direct-loopback, exact `RenCrow_CMD` / `runtime-control` profile and existing LocalAgentOps bearer authenticated. Use revisioned owner intent, not process control. See [live runtime control contract](operations/live-agent-llm-control.md) for state, request/response and activation conditions. Production acceptance is separate.
+
 | endpoint / prefix | 用途 |
 | --- | --- |
 | `GET /health/live` | COREのHTTPイベントループ自身のliveness。外部依存を確認しない |

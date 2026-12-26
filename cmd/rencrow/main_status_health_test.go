@@ -224,3 +224,17 @@ func TestRunStatusCommand_UsageErrorText(t *testing.T) {
 		t.Fatalf("expected usage unavailable output, got: %s", out.String())
 	}
 }
+
+func TestBuildHealthService_LiveControlWithoutOwnerProofIsNotReady(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	cfg := &config.Config{LLMGateway: config.LLMGatewayConfig{Enabled: true, LiveControlEnabled: true, BaseURL: srv.URL}}
+	report := buildHealthService(cfg).RunChecks(context.Background())
+	if report.Status == domainhealth.StatusOK || len(report.Checks) != 6 || hits.Load() != 0 {
+		t.Fatalf("live control without owner proof: status=%s checks=%d hits=%d", report.Status, len(report.Checks), hits.Load())
+	}
+}

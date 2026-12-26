@@ -174,7 +174,11 @@ func (r *agentRoutineRuntime) runSystemJob(ctx context.Context, stop <-chan stru
 	if !job.job.Enabled || job.job.ActorID != actorID {
 		return nil
 	}
-	if _, paused := pausedHeartbeatActors(r.cfg.Heartbeat.PausedActors)[actorID]; paused {
+	_, paused := pausedHeartbeatActors(r.cfg.Heartbeat.PausedActors)[actorID]
+	if r.deps != nil && r.deps.agentHeartbeat != nil {
+		paused = r.deps.agentHeartbeat.AutomaticPaused(actorID)
+	}
+	if paused {
 		return agentheartbeat.ErrActorPaused
 	}
 	activityCtx, cancel := context.WithCancel(ctx)
