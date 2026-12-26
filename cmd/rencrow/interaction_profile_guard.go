@@ -80,6 +80,12 @@ var interactionProfilePolicies = map[string]interactionProfilePolicy{
 			return method == http.MethodGet && (path == "/viewer/board/agent-work" || path == "/viewer/board/task-activities" || path == "/viewer/board/task-overview" || path == "/viewer/board/system-jobs" || path == "/viewer/board/registered-schedules" || path == "/viewer/board/conversation-history")
 		},
 	},
+	"runtime-control": {
+		client: "RenCrow_CMD",
+		allow: func(method, path string) bool {
+			return (method == http.MethodGet || method == http.MethodPost) && (path == liveAgentControlPath || path == liveLLMControlPath)
+		},
+	},
 	"cmd-control": {
 		client: "RenCrow_CMD",
 		allow:  cmdControlInteractionAllowed,

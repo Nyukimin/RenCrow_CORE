@@ -390,7 +390,8 @@ func (r *agentRoutineRuntime) localReadingActivityWork(ctx context.Context, acto
 	expectedTaskID, expectedRevision := snapshot.Task.TaskID, snapshot.Participant.Revision
 	return agentheartbeat.Work{
 		ID: "local-reading:" + actor + ":" + string(expectedTaskID), Priority: domaintask.PriorityLow,
-		CreatedAt: snapshot.Task.CreatedAt, ActivityKind: agentheartbeat.ActivityKindRoutine,
+		CooperativeDrain: true,
+		CreatedAt:        snapshot.Task.CreatedAt, ActivityKind: agentheartbeat.ActivityKindRoutine,
 		Run: func(runCtx context.Context, stop <-chan struct{}) error {
 			if routineStopRequested(runCtx, stop) {
 				return nil

@@ -44,6 +44,7 @@ Commands:
   resilience  Inspect/reconcile restart and self-repair incidents
   channels  List/probe channel adapters or send a configured notification
   gateway   Gateway status/restart operations
+  control   Owner-authenticated live agent and LLM logical control
   logs      Show logs (use --follow to stream)
   evidence  List/show/summarize execution evidence
   tasks     Manage canonical Tasks and interrupt notifications

@@ -515,6 +515,7 @@ func configureAgentHeartbeatScheduler(cfg *config.Config, deps *Dependencies, ro
 	sources.Private = wrapWorkSourceWithGameResume(sources.Private, deps)
 	sources.Idle = wrapWorkSourceWithGameResume(sources.Idle, deps)
 	deps.agentHeartbeat = agentheartbeat.New(append([]string(nil), agentHeartbeatActorIDs...), sources, report)
+	configureLiveAgentControl(cfg, deps.agentHeartbeat)
 	if deps.gameTaskAdmission != nil {
 		deps.gameTaskAdmission.setScheduler(func() gameTaskGroupScheduler { return deps.agentHeartbeat })
 		if deps.taskManager != nil {

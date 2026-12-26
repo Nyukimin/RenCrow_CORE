@@ -312,6 +312,7 @@ func viewerRuntimeTools(dependencies *Dependencies) func(context.Context) ([]dom
 }
 
 func registerOpsRoutes(mux *http.ServeMux, cfg *config.Config, dependencies *Dependencies) {
+	registerRuntimeControlRoutes(mux, cfg, dependencies)
 	if dependencies.researchOwner != nil {
 		mux.HandleFunc("/v1/research/owner", dependencies.researchOwner)
 	}

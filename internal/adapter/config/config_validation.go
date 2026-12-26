@@ -127,6 +127,12 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("llm_gateway.base_url must be an absolute HTTP URL")
 		}
 	}
+	if c.LLMGateway.LiveControlEnabled {
+		u, err := url.Parse(strings.TrimSpace(c.LLMGateway.BaseURL))
+		if !c.LLMGateway.Enabled || !c.LocalAgentOps.Enabled || strings.TrimSpace(c.LocalAgentOps.AuthTokenFile) == "" || err != nil || u == nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || net.ParseIP(u.Hostname()) == nil || !net.ParseIP(u.Hostname()).IsLoopback() || u.Port() == "" {
+			return fmt.Errorf("llm_gateway.live_control_enabled requires explicit loopback Gateway and configured local owner authentication")
+		}
+	}
 	if strings.TrimSpace(c.LLMGateway.BaseURL) != "" && c.LLMGateway.TimeoutSec < 1 {
 		return fmt.Errorf("llm_gateway.timeout_sec must be >= 1")
 	}
