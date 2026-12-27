@@ -60,3 +60,54 @@ and an executor fixture. No actual host control, root credentials, privileges,
 model lifecycle, configuration publication or install authority are implied.
 
 See [planned module update](../../../docs/planned-module-update.md) for the protected monitor bridge and EcoSystem contract.
+
+## Unix deployment file adapter
+
+`DeploymentExecutor` implements the pure Executor contract only when every
+explicit authority port is present and the process has the expected effective
+UID (production default root; package-private non-root fixture only). The
+catalog supplies exact protected logical-to-launchd bindings and borrowed,
+already securely opened protected directory descriptors for three fixed
+basenames: installed executable, adopted candidate, and per-operation backup.
+The adapter validates descriptor ownership and mode, rejects path components,
+symlinks, hardlinks, special modes, group/world-writable files, mismatched
+UID/GID, and non-root-owner-writable files in root deployment. Backup directory
+must be private. The broker must ensure the *entire descriptor-opening chain*
+and ACL/ownership are trusted; checking only the last path segment is not
+sufficient. There is no arbitrary path/command interface or fallback.
+
+The adopted ArtifactRecord matches the EcoSystem build-identity contract:
+component, full clean source revision, build ID, module/main package,
+platform, executable ID, exact SHA256 and byte count from the accepted
+artifact. All candidates are checked while backing up, before any service
+stop. GoBuildStampVerifier checks embedded VCS/platform/module/main metadata;
+the protected catalog must independently authenticate the adoption and
+launcher must prove actual live build identity and PID/birth epoch. Synthetic
+tests use an explicit fake verifier and launcher, not the real build system.
+
+The old file is opened no-follow, independently hashed, copied to a new
+private stage with exact old UID/GID/mode and verified bytes and fsync, then
+published without replacement as the backup. Installation and restoration
+write/fsync a fresh staging inode, verify digest and metadata, recheck the
+unchanged current inode, atomically rename within its protected directory,
+fsync the directory and read back the published file. The old inode is never
+overwritten. Protected source/destination directories, no-follow openat,
+same-inode checks and staged digest verification are necessary; races in
+untrusted writable directories are not asserted safe. Existing deployments
+with user-writable executables or parent ownership that cannot meet these
+requirements need a separately reviewed placement migration, not a relaxed
+guard.
+
+The DeploymentGuard must bind each pending operation to the authentic owner,
+root-protected journal and same monitor lease; it provides real drain,
+terminal physical proof and target-only monitor baseline adoption. The
+DeploymentLauncher provides exact mapped validation/stop/start plus an
+independent runtime witness. Existing resilienceStackOperator can implement
+the lifecycle part, but its ordinary launchd PID and readiness alone cannot
+establish the loaded executable digest/epoch. A physical completion proof
+is required for ResolvePending; absent proof is Unknown, never implicit
+failure or permission to replay.
+
+No live privileged broker, deployment catalog loader, real launchd adapter,
+actual executable-file ownership changes, or production model actions are
+installed/performed by this package.
