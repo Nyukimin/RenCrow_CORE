@@ -136,7 +136,12 @@ installation:
   disconnection injected during a side effect.
 - Independent deadline watchdog: all temporary fixture registrations,
   files and processes were absent after expiry. Non-target services
-  retained their process identities and readiness.
+  retained their process identities and readiness (33/33 with identical
+  observed PID/start epochs). The gateway reported all 11 readiness targets
+  ready and both local model health endpoints returned HTTP 200. Separate
+  direct process-identity remeasurement of the external model host was not
+  obtained during this particular trial; gateway readiness alone is not
+  proof of that remote physical process identity.
 - No production module was authorized or changed. Production permanent
   owner enrollment, module migration, and drain/continuity integration
   are separate gates, not covered by this fixture acceptance.
