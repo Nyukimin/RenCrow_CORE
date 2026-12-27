@@ -61,12 +61,16 @@ type resilienceStackSnapshot struct {
 }
 
 type resilienceStackResult struct {
-	Action   string   `json:"action"`
-	Reason   string   `json:"reason,omitempty"`
-	Degraded []string `json:"degraded,omitempty"`
-	Stopped  []string `json:"stopped,omitempty"`
-	Started  []string `json:"started,omitempty"`
-	CorePID  int      `json:"core_pid,omitempty"`
+	Action            string   `json:"action"`
+	Reason            string   `json:"reason,omitempty"`
+	Degraded          []string `json:"degraded,omitempty"`
+	Stopped           []string `json:"stopped,omitempty"`
+	Started           []string `json:"started,omitempty"`
+	CorePID           int      `json:"core_pid,omitempty"`
+	UpdateOperation   string   `json:"update_operation,omitempty"`
+	Updating          []string `json:"updating,omitempty"`
+	DependentDegraded []string `json:"dependent_degraded,omitempty"`
+	UpdateIncidents   []string `json:"update_incidents,omitempty"`
 }
 
 type resilienceStackOperator interface {
@@ -78,11 +82,13 @@ type resilienceStackOperator interface {
 }
 
 type resilienceStackState struct {
-	CorePID            int    `json:"core_pid"`
-	PendingPlanSHA256  string `json:"pending_plan_sha256,omitempty"`
-	PendingPhase       string `json:"pending_phase,omitempty"`
-	PendingStopCursor  int    `json:"pending_stop_cursor,omitempty"`
-	PendingStartCursor int    `json:"pending_start_cursor,omitempty"`
+	CorePID            int                       `json:"core_pid"`
+	PlannedUpdate      *resiliencePlannedUpdate  `json:"planned_update,omitempty"`
+	LastPlannedUpdate  *resiliencePlannedReceipt `json:"last_planned_update,omitempty"`
+	PendingPlanSHA256  string                    `json:"pending_plan_sha256,omitempty"`
+	PendingPhase       string                    `json:"pending_phase,omitempty"`
+	PendingStopCursor  int                       `json:"pending_stop_cursor,omitempty"`
+	PendingStartCursor int                       `json:"pending_start_cursor,omitempty"`
 }
 
 type resilienceStackStateStore interface {
@@ -303,6 +309,12 @@ func reconcileResilienceStack(ctx context.Context, plan resilienceStackPlan, uid
 	if err := validateResilienceStackStateForPlan(state, planHash, len(plan.Services)); err != nil {
 		return resilienceStackResult{}, err
 	}
+	if err := validatePlannedUpdateForPlan(state.PlannedUpdate, plan, planHash); err != nil {
+		return resilienceStackResult{}, err
+	}
+	if maintenance && state.PlannedUpdate != nil {
+		return resilienceStackResult{}, errors.New("global maintenance cannot replace an active planned update")
+	}
 	if maintenance {
 		state.CorePID = 0
 		if stateStore != nil {
@@ -332,6 +344,9 @@ func reconcileResilienceStack(ctx context.Context, plan resilienceStackPlan, uid
 		}
 		snapshots[service.Label] = snapshot
 		maintenanceDetected = maintenanceDetected || snapshot.Disabled
+	}
+	if state.PlannedUpdate != nil {
+		return observeResiliencePlannedUpdate(ctx, plan, state, snapshots, operator, stateStore, time.Now())
 	}
 	if maintenanceDetected {
 		state.CorePID = 0
@@ -749,6 +764,15 @@ func validateResilienceStackProcessSnapshot(snapshot resilienceStackSnapshot) er
 }
 
 func validateResilienceStackStateFields(state resilienceStackState) error {
+	if err := validatePlannedUpdateFields(state.PlannedUpdate); err != nil {
+		return err
+	}
+	if err := validatePlannedReceipt(state.LastPlannedUpdate); err != nil {
+		return err
+	}
+	if state.PlannedUpdate != nil && (state.PendingPlanSHA256 != "" || state.CorePID <= 0) {
+		return errors.New("planned update and whole-stack recovery cannot share ownership")
+	}
 	if state.CorePID < 0 || state.PendingStopCursor < 0 || state.PendingStartCursor < 0 {
 		return errors.New("stack monitor state is invalid")
 	}
@@ -1143,6 +1167,9 @@ func clearResilienceStackPIDBaseline() error {
 	state, err := readResilienceStackState()
 	if err != nil {
 		return err
+	}
+	if state.PlannedUpdate != nil {
+		return errors.New("global maintenance cannot clear an active planned update")
 	}
 	state.CorePID = 0
 	return writeResilienceStackState(state)
