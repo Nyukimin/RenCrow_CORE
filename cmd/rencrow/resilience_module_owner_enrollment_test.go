@@ -67,3 +67,96 @@ func TestResilienceStackModuleOwnerIntentActualCryptographicVerification(t *test
 		t.Fatal("revoked policy accepted")
 	}
 }
+
+type modulePeerDeliveryFixture struct {
+	p         moduleupdate.PeerIdentity
+	connected bool
+}
+
+func (f *modulePeerDeliveryFixture) VerifyActualPeer(context.Context) (moduleupdate.PeerIdentity, error) {
+	if !f.connected {
+		return moduleupdate.PeerIdentity{}, moduleupdate.ErrDenied
+	}
+	return f.p, nil
+}
+func TestResilienceStackModuleOwnerLostTerminalReceiptReconcilesSameOperation(t *testing.T) {
+	platform, exec, held, _ := fixtureModuleBroker(t)
+	p, key, peer, invoke := fixtureEnrolledOwner(t)
+	load := platform.loadPolicy
+	platform.loadPolicy = func() (resilienceModuleBrokerPolicy, error) {
+		actual, e := load()
+		actual.Owner = p.Owner
+		return actual, e
+	}
+	// Owner challenge policy uses the same real protected CAS broker policy.
+	// Real owner transport policy reads the root-owned policy without owning
+	// the lock; the broker revalidates it while holding that shared lock.
+	// The fixture load function checks lock ownership, so snapshot immutable
+	// protected policy for the simulated transport only.
+	unlock, e := platform.lock()
+	if e != nil {
+		t.Fatal(e)
+	}
+	fixed, e := platform.loadPolicy()
+	unlock()
+	if e != nil {
+		t.Fatal(e)
+	}
+	policy := resilienceModuleOwnerPolicy{load: func() (resilienceModuleBrokerPolicy, error) { return fixed, nil }}
+	broker, e := moduleupdate.NewOwnerBrokerWithExecutor(platform, policy, resilienceModuleOwnerIntent{policy: policy})
+	if e != nil {
+		t.Fatal(e)
+	}
+	first := &modulePeerDeliveryFixture{p: peer, connected: true}
+	issue, e := broker.Issue(context.Background(), first, invoke)
+	if e != nil {
+		t.Fatal(e)
+	}
+	digest := sha256.Sum256(issue.Bytes())
+	sig, e := ecdsa.SignASN1(rand.Reader, key, digest[:])
+	if e != nil {
+		t.Fatal(e)
+	}
+	// On the very first durable Pending action after accepted owner/lock,
+	// the simulated client disconnects; the authorized operation still owns
+	// its durable journal, and the caller never receives its terminal reply.
+	disconnects := 0
+	exec.onApply = func(s moduleupdate.Step) {
+		if disconnects == 0 {
+			disconnects++
+			first.connected = false
+		}
+	}
+	receipt, e := broker.Execute(context.Background(), first, issue.Nonce, sig)
+	if e != nil || receipt.Phase != moduleupdate.Committed || *held || disconnects != 1 {
+		t.Fatal("operation did not complete")
+	}
+	first.connected = false
+	effects := len(exec.actions)
+	if effects == 0 || exec.repo.state.ModuleUpdateJournal.Active != nil || exec.repo.state.LastPlannedUpdate == nil {
+		t.Fatal("no durable receipt")
+	}
+	// Old nonce/session replay is rejected. A fresh independently verified
+	// connection can reconcile the SAME operation ID. No fresh operation,
+	// binary replacement, job restart, or administrator input needed.
+	if _, e = broker.Execute(context.Background(), first, issue.Nonce, sig); e == nil {
+		t.Fatal("old disconnected challenge reused")
+	}
+	nextPeer := peer
+	nextPeer.ConnectionID = "fixture-reconnect"
+	next := &modulePeerDeliveryFixture{p: nextPeer, connected: true}
+	invoke.Operation = moduleupdate.OwnerRecover
+	retry, e := broker.Issue(context.Background(), next, invoke)
+	if e != nil {
+		t.Fatal(e)
+	}
+	digest = sha256.Sum256(retry.Bytes())
+	sig, e = ecdsa.SignASN1(rand.Reader, key, digest[:])
+	if e != nil {
+		t.Fatal(e)
+	}
+	result, e := broker.Execute(context.Background(), next, retry.Nonce, sig)
+	if e != nil || result != receipt || len(exec.actions) != effects || *held {
+		t.Fatalf("lost receipt reconciliation replayed physical effects: %v %v", result, e)
+	}
+}

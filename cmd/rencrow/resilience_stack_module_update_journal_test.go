@@ -54,6 +54,7 @@ type bridgeExecutor struct {
 	fail            moduleupdate.Action
 	actions         []moduleupdate.Step
 	observedPlanned bool
+	onApply         func(moduleupdate.Step)
 	pid             int
 }
 
@@ -74,6 +75,9 @@ func (e *bridgeExecutor) Apply(ctx context.Context, p moduleupdate.Plan, s modul
 	j, u := e.repo.state.ModuleUpdateJournal, e.repo.state.PlannedUpdate
 	if j == nil || j.Active == nil || j.Active.Pending == nil || *j.Active.Pending != s || u == nil || u.OperationID != p.Request.OperationID {
 		e.t.Fatal("effect preceded durable journal/monitor intent")
+	}
+	if e.onApply != nil {
+		e.onApply(s)
 	}
 	if s.Action == e.fail {
 		return errors.New("fixture exact action failed before effect")
