@@ -263,3 +263,213 @@ func TestProtectedCatalogRejectsDuplicateKeysAndACL(t *testing.T) {
 		t.Fatal("extended ACL accepted")
 	}
 }
+
+func enableProtectedOnly(f *protectedFixture) {
+	mod := f.manifest.Modules["observe"]
+	mod.ProtectedOnly = true
+	mod.Releases = nil
+	f.manifest.Modules["observe"] = mod
+	entry := f.policy.Services["observe"]
+	owner := f.owner
+	entry.PlistOwnerUID = &owner
+	entry.Installed.PathOwnerUID = &owner
+	f.policy.Services["observe"] = entry
+	sha, _ := manifestSHA(f.manifest)
+	f.policy.ManifestSHA256 = sha
+}
+func addSharedObserver(t *testing.T, f *protectedFixture) {
+	t.Helper()
+	mod := f.manifest.Modules["observe"]
+	mod.Services = append(mod.Services, "observe-second")
+	f.manifest.Modules["observe"] = mod
+	service := f.manifest.Services["observe"]
+	service.ID = "observe-second"
+	f.manifest.Services[service.ID] = service
+	entry := f.policy.Services["observe"]
+	entry.Binding.ServiceID = service.ID
+	entry.Binding.Label = "fixture.observe-second"
+	entry.Binding.PlistPath = filepath.Join(f.root, "observe-second.plist")
+	if err := os.WriteFile(entry.Binding.PlistPath, []byte("fixture plist"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.policy.Services[service.ID] = entry
+	sha, _ := manifestSHA(f.manifest)
+	f.policy.ManifestSHA256 = sha
+}
+func TestProtectedOnlyAllowsSharedReadonlyImageAndRevalidate(t *testing.T) {
+	f := newProtectedFixture(t)
+	enableProtectedOnly(&f)
+	addSharedObserver(t, &f)
+	f.write(t)
+	c, err := f.load(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	var observed []ObservedArtifact
+	for _, id := range []string{"observe", "observe-second"} {
+		b, err := c.Service(ctx, f.manifest.Services[id])
+		if err != nil {
+			t.Fatal(err)
+		}
+		o, err := c.OpenObserved(ctx, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer o.Release()
+		if o.Revalidate == nil || o.Revalidate(ctx) != nil || o.ChangeTime.IsZero() {
+			t.Fatal("missing stable witness")
+		}
+		observed = append(observed, o)
+	}
+	if observed[0].Path != observed[1].Path {
+		t.Fatal("shared readonly path changed")
+	}
+	req := f.request
+	req.ModuleID = "observe"
+	if err := c.AuthorizeRelease(ctx, req); !errors.Is(err, ErrDenied) {
+		t.Fatal("readonly module authorized")
+	}
+	// Swap the image name with identical bytes: inode is different, so even
+	// exact SHA equality must not validate the previous loaded-file witness.
+	path := observed[0].Path
+	contents, _ := os.ReadFile(path)
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, contents, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range observed {
+		if o.Revalidate(ctx) == nil {
+			t.Fatal("pathname replacement accepted")
+		}
+	}
+}
+func TestProtectedOnlyRejectsChangedBytesOrMetadata(t *testing.T) {
+	for name, mutate := range map[string]func(string) error{
+		"bytes": func(path string) error { return os.WriteFile(path, []byte("tampered"), 0o750) },
+		"mode":  func(path string) error { return os.Chmod(path, 0o500) },
+		"ctime identical bytes": func(path string) error {
+			b, e := os.ReadFile(path)
+			if e != nil {
+				return e
+			}
+			return os.WriteFile(path, b, 0o750)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newProtectedFixture(t)
+			enableProtectedOnly(&f)
+			f.write(t)
+			c, err := f.load(t)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := f.policy.Services["observe"].Binding
+			o, err := c.OpenObserved(context.Background(), b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer o.Release()
+			time.Sleep(time.Millisecond)
+			if err = mutate(o.Path); err != nil {
+				t.Fatal(err)
+			}
+			if o.Revalidate(context.Background()) == nil {
+				t.Fatal("change accepted")
+			}
+		})
+	}
+}
+func TestProtectedOnlyDoesNotRelaxWritableTargetContract(t *testing.T) {
+	cases := map[string]func(*protectedFixture){
+		"readonly with update": func(f *protectedFixture) {
+			e := f.policy.Services["observe"]
+			e.Updates = f.policy.Services["target"].Updates
+			f.policy.Services["observe"] = e
+		},
+		"readonly with backup": func(f *protectedFixture) {
+			e := f.policy.Services["observe"]
+			e.BackupDirectory = f.policy.Services["target"].BackupDirectory
+			f.policy.Services["observe"] = e
+		},
+		"readonly unspecified plist owner": func(f *protectedFixture) {
+			e := f.policy.Services["observe"]
+			e.PlistOwnerUID = nil
+			f.policy.Services["observe"] = e
+		},
+		"shared update path": func(f *protectedFixture) {
+			e := f.policy.Services["observe"]
+			e.Installed = f.policy.Services["target"].Installed
+			f.policy.Services["observe"] = e
+		},
+		"shared readonly mismatched digest identity": func(f *protectedFixture) {
+			e := f.policy.Services["observe-second"]
+			for digest := range e.Allowed {
+				e.Allowed = map[string]Identity{digest: e.Allowed[digest]}
+				break
+			}
+			f.policy.Services["observe-second"] = e
+		},
+		"readonly ancestor writable": func(f *protectedFixture) {
+			e := f.policy.Services["observe"]
+			_ = os.Chmod(e.Installed.Directory, 0o777)
+		},
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newProtectedFixture(t)
+			enableProtectedOnly(&f)
+			addSharedObserver(t, &f)
+			mutate(&f)
+			f.write(t)
+			if _, err := f.load(t); err == nil {
+				t.Fatal("unsafe relaxation accepted")
+			}
+		})
+	}
+}
+
+func TestProtectedOnlyDarwinDenyOnlyACLIsObservationOnly(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("Darwin deny-only ACL")
+	}
+	f := newProtectedFixture(t)
+	enableProtectedOnly(&f)
+	f.write(t)
+	dir := f.policy.Services["observe"].Installed.Directory
+	defer exec.Command("/bin/chmod", "-N", dir).Run()
+	if err := exec.Command("/bin/chmod", "+a", "everyone deny delete", dir).Run(); err != nil {
+		t.Fatal(err)
+	}
+	c, err := f.load(t)
+	if err != nil {
+		t.Fatal("validated deny-only observation rejected", err)
+	}
+	o, err := c.OpenObserved(context.Background(), f.policy.Services["observe"].Binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.Release()
+	if o.Revalidate(context.Background()) != nil {
+		t.Fatal("deny-only observation invalid")
+	}
+	if err := exec.Command("/bin/chmod", "+a", "everyone allow read", dir).Run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.load(t); err == nil || o.Revalidate(context.Background()) == nil {
+		t.Fatal("granting ACE accepted")
+	}
+	f = newProtectedFixture(t)
+	enableProtectedOnly(&f)
+	f.write(t)
+	target := f.policy.Services["target"].Installed.Directory
+	defer exec.Command("/bin/chmod", "-N", target).Run()
+	if err := exec.Command("/bin/chmod", "+a", "everyone deny delete", target).Run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.load(t); err == nil {
+		t.Fatal("mutable target deny ACL accepted")
+	}
+}

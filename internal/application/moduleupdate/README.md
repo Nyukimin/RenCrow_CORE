@@ -149,3 +149,35 @@ returns only declared protected file handles for an approved operation,
 uses a deterministic operation/service hash for backup basename, and never
 overwrites an earlier backup. No owner credential, service or actual host
 configuration is loaded or modified by fixture tests.
+
+### Explicitly observation-only services
+
+Only a Manifest module with `ProtectedOnly=true` (no releases), no
+catalog Updates and no BackupDirectory enters the read-only exception.
+A protected policy must declare every actual service binding, installed
+file/directory owner and runtime UID. For its plist, PlistOwnerUID is
+explicit; optional PathOwnerUID declares a distinct directory owner for an
+installed image, otherwise it equals file OwnerUID. The adapter may observe
+root- or that exact owner's directory ancestry without group/world-write,
+using O_RDONLY/O_DIRECTORY/O_NOFOLLOW descriptor traversal. Policy,
+updatable installed images, candidates and private backup directories
+retain their prior strict root-only protection.
+
+On Darwin only, observation-only ancestor/file/plist ACLs may contain
+exclusively validated deny ACEs; native descriptor ACL iteration rejects
+any granting, invalid or uncertain entry. Linux and unsupported systems
+do not infer an equivalent deny-only contract. This exception adds no
+write privilege. ProtectedOnly modules cannot authorize a release or obtain
+deployment FileRefs. Multiple read-only services may reference exactly the
+same protected installed path only if their file/owner and approved identity
+maps agree; duplicate update destinations and aliases resolving to the same
+inode under differing paths remain disallowed.
+
+OpenObserved hashes the pinned fd and independently reopens the exact path
+to check the same device/inode, owner/group/mode, size, ctime/mtime and bytes.
+It exposes ChangeTime/ModifyTime and a bounded Revalidate callback; the
+runtime witness adapter must revalidate after collecting the independent
+loaded-image/birth-epoch evidence. A user-owned writable image can change
+outside the observer's control; these are point-in-time file observations,
+not a proof of arbitrary process memory or model completion. No lifecycle
+or root-policy mutation is permitted for an observed-only service.

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -28,6 +29,7 @@ type ProtectedFileSpec struct {
 	Directory     string
 	Name          string
 	OwnerUID, GID int
+	PathOwnerUID  *int `json:",omitempty"`
 }
 type ProtectedRelease struct {
 	Candidate ProtectedFileSpec
@@ -37,6 +39,7 @@ type ProtectedServicePolicy struct {
 	Binding         LaunchBinding
 	Installed       ProtectedFileSpec
 	RunUID          int
+	PlistOwnerUID   *int `json:",omitempty"`
 	Allowed         map[string]Identity
 	ObservedBuilds  map[string]ArtifactRecord
 	Updates         map[string]ProtectedRelease
@@ -47,12 +50,14 @@ type ProtectedCatalogPolicy struct {
 	Services               map[string]ProtectedServicePolicy
 }
 type ObservedArtifact struct {
-	File                  *os.File
-	Path                  string
-	OwnerUID, GID, RunUID int
-	Allowed               map[string]Identity
-	Adopted               map[string]ArtifactRecord
-	Release               func()
+	File                   *os.File
+	Path                   string
+	OwnerUID, GID, RunUID  int
+	ChangeTime, ModifyTime time.Time
+	Allowed                map[string]Identity
+	Adopted                map[string]ArtifactRecord
+	Revalidate             func(context.Context) error
+	Release                func()
 }
 type ProtectedCatalog struct {
 	policy       ProtectedCatalogPolicy
@@ -133,15 +138,22 @@ func loadProtectedCatalog(policyPath string, m Manifest, owner int, anchor *os.F
 	}
 	// Validate EVERY directory/file binding at load, not only the requested
 	// target. This does not read artifact bytes or initiate a mutation.
+	installedInodes := map[nodeID]string{}
+	candidateInodes := map[nodeID]bool{}
 	for _, entry := range c.policy.Services {
 		if err = c.validatePlist(entry.Binding); err != nil {
 			return nil, err
 		}
-		ref, err := c.openRef(entry.Installed, false)
+		image, stamp, err := c.openObservation(entry.Installed, c.readonly(entry.Binding.ServiceID))
 		if err != nil {
 			return nil, err
 		}
-		ref.Dir.Close()
+		image.Close()
+		path := filepath.Join(entry.Installed.Directory, entry.Installed.Name)
+		if old, exists := installedInodes[stamp.meta.id]; exists && old != path {
+			return nil, ErrDenied
+		}
+		installedInodes[stamp.meta.id] = path
 		if len(entry.Updates) > 0 {
 			backup, err := c.openDir(entry.BackupDirectory, true)
 			if err != nil {
@@ -152,12 +164,18 @@ func loadProtectedCatalog(policyPath string, m Manifest, owner int, anchor *os.F
 				if release.Candidate.OwnerUID != owner {
 					return nil, ErrDenied
 				}
-				ref, err := c.openRef(release.Candidate, false)
+				candidate, stamp, err := c.openObservation(release.Candidate, false)
 				if err != nil {
 					return nil, err
 				}
-				ref.Dir.Close()
+				candidate.Close()
+				candidateInodes[stamp.meta.id] = true
 			}
+		}
+	}
+	for id := range candidateInodes {
+		if _, exists := installedInodes[id]; exists {
+			return nil, ErrDenied
 		}
 	}
 	return c, nil
@@ -167,9 +185,12 @@ func canonicalAbsolute(path string) bool {
 	return filepath.IsAbs(path) && filepath.Clean(path) == path && path != "/" && !strings.ContainsRune(path, 0)
 }
 func validSpec(s ProtectedFileSpec) bool {
-	return canonicalAbsolute(s.Directory) && validEntry(s.Name) && s.OwnerUID >= 0 && s.GID >= 0
+	return canonicalAbsolute(s.Directory) && validEntry(s.Name) && s.OwnerUID >= 0 && s.GID >= 0 && (s.PathOwnerUID == nil || *s.PathOwnerUID >= 0)
 }
 func (c *ProtectedCatalog) openDir(path string, private bool) (*os.File, error) {
+	return c.openDirObserved(path, private, c.owner, false)
+}
+func (c *ProtectedCatalog) openDirObserved(path string, private bool, expectedOwner int, readonly bool) (*os.File, error) {
 	if !canonicalAbsolute(path) {
 		return nil, ErrDenied
 	}
@@ -198,11 +219,11 @@ func (c *ProtectedCatalog) openDir(path string, private bool) (*os.File, error) 
 		parts = strings.Split(strings.TrimPrefix(path, "/"), "/")
 	}
 	// Every generation of descriptor is secured before the next openat.
-	if _, err := directoryID(current, c.owner, false); err != nil {
+	if err := c.checkObservationDirectory(current, expectedOwner, readonly); err != nil {
 		current.Close()
 		return nil, err
 	}
-	if err := rejectACL(int(current.Fd()), true); err != nil {
+	if err := rejectObservationACL(int(current.Fd()), true, readonly); err != nil {
 		current.Close()
 		return nil, err
 	}
@@ -217,11 +238,11 @@ func (c *ProtectedCatalog) openDir(path string, private bool) (*os.File, error) 
 			return nil, err
 		}
 		current = os.NewFile(uintptr(fd), part)
-		if _, err = directoryID(current, c.owner, false); err != nil {
+		if err = c.checkObservationDirectory(current, expectedOwner, readonly); err != nil {
 			current.Close()
 			return nil, err
 		}
-		if err = rejectACL(fd, true); err != nil {
+		if err = rejectObservationACL(fd, true, readonly); err != nil {
 			current.Close()
 			return nil, err
 		}
@@ -234,8 +255,25 @@ func (c *ProtectedCatalog) openDir(path string, private bool) (*os.File, error) 
 	}
 	return current, nil
 }
+
+// A root-approved observation-only component may reside in its declared
+// user's directory tree, but no ancestor may be writable by group/others.
+func (c *ProtectedCatalog) checkObservationDirectory(f *os.File, expectedOwner int, readonly bool) error {
+	if _, err := directoryID(f, c.owner, false); err == nil {
+		return nil
+	}
+	if !readonly || expectedOwner == c.owner {
+		return ErrDenied
+	}
+	_, err := directoryID(f, expectedOwner, false)
+	return err
+}
+func (c *ProtectedCatalog) readonly(id string) bool {
+	service, ok := c.manifest.Services[id]
+	return ok && c.manifest.Modules[service.ModuleID].ProtectedOnly && len(c.policy.Services[id].Updates) == 0 && c.policy.Services[id].BackupDirectory == ""
+}
 func (c *ProtectedCatalog) openRef(spec ProtectedFileSpec, private bool) (FileRef, error) {
-	if !validSpec(spec) {
+	if !validSpec(spec) || spec.PathOwnerUID != nil && *spec.PathOwnerUID != c.owner {
 		return FileRef{}, ErrDenied
 	}
 	d, err := c.openDir(spec.Directory, private)
@@ -260,7 +298,22 @@ func (c *ProtectedCatalog) validatePlist(b LaunchBinding) error {
 	if !canonicalAbsolute(b.PlistPath) {
 		return ErrDenied
 	}
-	d, err := c.openDir(filepath.Dir(b.PlistPath), false)
+	entry, ok := c.policy.Services[b.ServiceID]
+	if !ok {
+		return ErrDenied
+	}
+	readonly := c.readonly(b.ServiceID)
+	owner := c.owner
+	if readonly {
+		if entry.PlistOwnerUID == nil {
+			return ErrDenied
+		}
+		owner = *entry.PlistOwnerUID
+	}
+	if !readonly && entry.PlistOwnerUID != nil && *entry.PlistOwnerUID != c.owner {
+		return ErrDenied
+	}
+	d, err := c.openDirObserved(filepath.Dir(b.PlistPath), false, owner, readonly)
 	if err != nil {
 		return err
 	}
@@ -274,30 +327,44 @@ func (c *ProtectedCatalog) validatePlist(b LaunchBinding) error {
 	if err = unix.Fstat(fd, &st); err != nil {
 		return err
 	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || int(st.Uid) != c.owner || st.Mode&0o7022 != 0 || st.Size <= 0 {
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || int(st.Uid) != owner || st.Mode&0o7022 != 0 || st.Size <= 0 {
 		return ErrDenied
 	}
-	return rejectACL(fd, false)
+	return rejectObservationACL(fd, false, readonly)
 }
 func validateProtectedPolicy(p ProtectedCatalogPolicy, m Manifest) error {
 	digest, err := manifestSHA(m)
 	if err != nil || p.Schema != ProtectedCatalogSchema || p.ManifestSHA256 != digest || len(p.Services) != len(m.Services) {
 		return ErrDenied
 	}
-	locations, launches, plists := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	locations, launches, plists := map[string]string{}, map[string]bool{}, map[string]bool{}
 	for id, s := range m.Services {
 		entry, ok := p.Services[id]
 		if !ok || !checkBinding(entry.Binding, s) || !canonicalAbsolute(entry.Binding.PlistPath) || !validSpec(entry.Installed) || entry.RunUID < 0 || len(entry.Allowed) == 0 {
 			return ErrDenied
 		}
-		// Shared installed paths or duplicate actual launch labels are ambiguous
-		// absent a separately approved multi-service artifact contract.
+		readonly := m.Modules[s.ModuleID].ProtectedOnly
+		if readonly {
+			if len(entry.Updates) != 0 || entry.BackupDirectory != "" || entry.PlistOwnerUID == nil || *entry.PlistOwnerUID < 0 {
+				return ErrDenied
+			}
+		}
 		location := filepath.Join(entry.Installed.Directory, entry.Installed.Name)
 		launch := entry.Binding.Domain + "\x00" + entry.Binding.Label
-		if locations[location] || launches[launch] || plists[entry.Binding.PlistPath] {
+		if prior, exists := locations[location]; exists {
+			old := p.Services[prior]
+			oldService := m.Services[prior]
+			// Exact shared external readonly image only. An update target
+			// may never share its installed pathname with another service.
+			if !readonly || !m.Modules[oldService.ModuleID].ProtectedOnly || !reflect.DeepEqual(old.Installed, entry.Installed) || !reflect.DeepEqual(old.Allowed, entry.Allowed) || !reflect.DeepEqual(old.ObservedBuilds, entry.ObservedBuilds) {
+				return ErrDenied
+			}
+		} else {
+			locations[location] = id
+		}
+		if launches[launch] || plists[entry.Binding.PlistPath] {
 			return ErrDenied
 		}
-		locations[location] = true
 		launches[launch] = true
 		plists[entry.Binding.PlistPath] = true
 		for digest, v := range entry.Allowed {
@@ -343,7 +410,7 @@ func validateProtectedPolicy(p ProtectedCatalogPolicy, m Manifest) error {
 	for _, entry := range p.Services {
 		for _, release := range entry.Updates {
 			candidate := filepath.Join(release.Candidate.Directory, release.Candidate.Name)
-			if locations[candidate] || plists[candidate] {
+			if _, exists := locations[candidate]; exists || plists[candidate] {
 				return ErrDenied
 			}
 		}
@@ -433,22 +500,13 @@ func (c *ProtectedCatalog) OpenObserved(ctx context.Context, b LaunchBinding) (O
 	if err != nil {
 		return ObservedArtifact{}, err
 	}
-	ref, err := c.openRef(entry.Installed, false)
+	readonly := c.readonly(b.ServiceID)
+	f, stamp, err := c.openObservation(entry.Installed, readonly)
 	if err != nil {
 		return ObservedArtifact{}, err
 	}
-	f, meta, err := openFileRef(ref, c.owner)
-	ref.Dir.Close()
-	if err != nil {
-		return ObservedArtifact{}, err
-	}
-	if err = rejectACL(int(f.Fd()), false); err != nil {
-		f.Close()
-		return ObservedArtifact{}, err
-	}
-	digest, size, err := hashFile(ctx, f)
-	after, statErr := inspectFile(f, ref, c.owner)
-	if err != nil || statErr != nil || after != meta || size != meta.size || entry.Allowed[digest].Digest != digest {
+	digest, err := c.verifyObservation(ctx, entry.Installed, readonly, f, stamp, "")
+	if err != nil || entry.Allowed[digest].Digest != digest {
 		f.Close()
 		return ObservedArtifact{}, ErrDeploymentUnproven
 	}
@@ -467,7 +525,10 @@ func (c *ProtectedCatalog) OpenObserved(ctx context.Context, b LaunchBinding) (O
 		f.Close()
 		return ObservedArtifact{}, err
 	}
-	return ObservedArtifact{File: f, Adopted: records, Path: filepath.Join(entry.Installed.Directory, entry.Installed.Name), OwnerUID: entry.Installed.OwnerUID, GID: entry.Installed.GID, RunUID: entry.RunUID, Allowed: allowed, Release: func() { f.Close() }}, nil
+	return ObservedArtifact{File: f, Adopted: records, Path: filepath.Join(entry.Installed.Directory, entry.Installed.Name), OwnerUID: entry.Installed.OwnerUID, ChangeTime: time.Unix(stamp.change[0], stamp.change[1]).UTC(), ModifyTime: time.Unix(stamp.modify[0], stamp.modify[1]).UTC(), GID: entry.Installed.GID, RunUID: entry.RunUID, Allowed: allowed, Revalidate: func(ctx context.Context) error {
+		_, err := c.verifyObservation(ctx, entry.Installed, readonly, f, stamp, digest)
+		return err
+	}, Release: func() { f.Close() }}, nil
 }
 func (c *ProtectedCatalog) Files(ctx context.Context, p Plan, b LaunchBinding) (DeploymentFiles, error) {
 	if c == nil || ctx.Err() != nil || !requestValid(p.Request) || p.ManifestSHA256 != c.policy.ManifestSHA256 {
@@ -532,7 +593,7 @@ func (c *ProtectedCatalog) AuthorizeRelease(ctx context.Context, r Request) erro
 		return ErrDenied
 	}
 	mod, ok := c.manifest.Modules[r.ModuleID]
-	if !ok {
+	if !ok || mod.ProtectedOnly {
 		return ErrDenied
 	}
 	if _, ok = mod.Releases[r.ReleaseID]; !ok {

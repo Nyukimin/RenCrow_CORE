@@ -20,3 +20,5 @@ func rejectACL(fd int, directory bool) error {
 	}
 	return nil
 }
+
+func rejectObservationACL(fd int, directory, readonly bool) error { return rejectACL(fd, directory) }
