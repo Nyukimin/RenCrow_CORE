@@ -62,3 +62,11 @@ root operation, fixture installation, user input or production service
 touch. Real signed client and SecureEnclave support positive, protected
 pin integration, real temporary root fixture XPC acceptance/recovery/
 withdrawal and user approval remain outstanding. No production privileges.
+
+Optional third scope (separately explicit after v1 restore):
+failure-fixture selects fixture-failure-acceptance / fixture / fixture-v2,
+with expected durable RolledBack terminal (a Committed result fails this
+test). On unknown, recover-failure-fixture selects only OwnerRecover for
+the same exact operation. This is a deliberate fixture-only failure path;
+no production action. No extra retry or selector. Updated fixed-scope and
+race tests passed. Actual fixture execution remains unverified.

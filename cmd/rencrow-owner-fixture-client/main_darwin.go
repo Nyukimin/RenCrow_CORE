@@ -52,6 +52,9 @@ func invocation(op moduleupdate.OwnerOperation, restore bool) moduleupdate.Owner
 	}
 	return moduleupdate.OwnerInvocation{Operation: op, Request: moduleupdate.Request{OperationID: "fixture-first-acceptance", ModuleID: "fixture", ReleaseID: "fixture-v2"}}
 }
+func failureInvocation(op moduleupdate.OwnerOperation) moduleupdate.OwnerInvocation {
+	return moduleupdate.OwnerInvocation{Operation: op, Request: moduleupdate.Request{OperationID: "fixture-failure-acceptance", ModuleID: "fixture", ReleaseID: "fixture-v2"}}
+}
 func actualSelf() (selfIdentity, error) {
 	var team [11]C.char
 	var hash [41]C.char
@@ -243,10 +246,9 @@ func runMain() int {
 		return 1
 	}
 	v := fixturePin{self: self, spki: spki}
-	run := func(op moduleupdate.OwnerOperation, restore bool) (moduleupdate.Phase, error) {
+	run := func(i moduleupdate.OwnerInvocation) (moduleupdate.Phase, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
-		i := invocation(op, restore)
 		s := &fixtureSigner{key: key, approved: i}
 		client, e := ownerxpc.OpenInstalledOwnerFixtureClient(ctx, v, s)
 		if e != nil {
@@ -260,13 +262,13 @@ func runMain() int {
 		fmt.Printf("fixture receipt: %s %s\n", r.OperationID, r.Phase)
 		return r.Phase, nil
 	}
-	phase, e := run(moduleupdate.OwnerBegin, false)
+	phase, e := run(invocation(moduleupdate.OwnerBegin, false))
 	if e != nil {
 		fmt.Fprintln(os.Stderr, "fixture outcome unconfirmed; no replay; explicit same-operation recovery only")
 		if !next("recover-fixture") {
 			return 1
 		}
-		phase, e = run(moduleupdate.OwnerRecover, false)
+		phase, e = run(invocation(moduleupdate.OwnerRecover, false))
 	}
 	if e != nil || phase != moduleupdate.Committed {
 		return 1
@@ -275,15 +277,31 @@ func runMain() int {
 		fmt.Fprintln(os.Stderr, "fixture forward committed; restoration not verified")
 		return 3
 	}
-	phase, e = run(moduleupdate.OwnerBegin, true)
+	phase, e = run(invocation(moduleupdate.OwnerBegin, true))
 	if e != nil {
 		fmt.Fprintln(os.Stderr, "fixture restore unknown; explicit same-operation recovery only")
 		if !next("recover-restore-fixture") {
 			return 1
 		}
-		phase, e = run(moduleupdate.OwnerRecover, true)
+		phase, e = run(invocation(moduleupdate.OwnerRecover, true))
 	}
 	if e != nil || phase != moduleupdate.Committed {
+		return 1
+	}
+	// Deliberate fixture-only failure test is separately explicit, after v1
+	// restoration. Expected terminal outcome is RolledBack, never committed.
+	if !next("failure-fixture") {
+		return 0
+	}
+	phase, e = run(failureInvocation(moduleupdate.OwnerBegin))
+	if e != nil {
+		fmt.Fprintln(os.Stderr, "fixture deliberate failure outcome unknown; explicit same-operation recovery only")
+		if !next("recover-failure-fixture") {
+			return 1
+		}
+		phase, e = run(failureInvocation(moduleupdate.OwnerRecover))
+	}
+	if e != nil || phase != moduleupdate.RolledBack {
 		return 1
 	}
 	return 0

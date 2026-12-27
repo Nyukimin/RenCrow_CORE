@@ -21,6 +21,11 @@ func TestFixedFixtureScope(t *testing.T) {
 	if begin.Request.OperationID != "fixture-first-acceptance" || begin.Request.ModuleID != "fixture" || begin.Request.ReleaseID != "fixture-v2" || recover.Request != begin.Request {
 		t.Fatal("invalid scope")
 	}
+	failure := failureInvocation(moduleupdate.OwnerBegin)
+	fr := failureInvocation(moduleupdate.OwnerRecover)
+	if failure.Request.OperationID != "fixture-failure-acceptance" || failure.Request.ModuleID != "fixture" || failure.Request.ReleaseID != "fixture-v2" || fr.Request != failure.Request {
+		t.Fatal("invalid failure scope")
+	}
 	restore := invocation(moduleupdate.OwnerBegin, true)
 	rr := invocation(moduleupdate.OwnerRecover, true)
 	if restore.Request.OperationID != "fixture-restore" || restore.Request.ReleaseID != "fixture-v1" || rr.Request != restore.Request {
