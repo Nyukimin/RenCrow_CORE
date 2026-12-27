@@ -310,9 +310,7 @@ func (c *Control) PromptFor(agentName string) string {
 	b.WriteString("# Shared Agent Control\n\n")
 	b.WriteString("この制御はworkspace/controlから読み込まれ、RenCrow COREが検証した共通契約です。")
 	b.WriteString("実際のTool利用可否、引数、権限、安全制約はCORE runtime metadataを優先します。\n\n")
-	b.WriteString("## Shared Engineering Rules\n\n")
-	fmt.Fprintf(&b, "- source: %s\n", c.SharedEngineeringRules.Source)
-	writeList(&b, "principles", c.SharedEngineeringRules.Principles)
+	c.writeSharedEngineeringRules(&b)
 	b.WriteString("## Agent Profile\n\n")
 	fmt.Fprintf(&b, "- agent: %s\n- role: %s\n", name, profile.Role)
 	writeList(&b, "capabilities", profile.Capabilities)
@@ -349,6 +347,12 @@ func (c *Control) PromptFor(agentName string) string {
 	return strings.TrimSpace(b.String())
 }
 
+func (c *Control) writeSharedEngineeringRules(b *strings.Builder) {
+	b.WriteString("## Shared Engineering Rules\n\n")
+	fmt.Fprintf(b, "- source: %s\n", c.SharedEngineeringRules.Source)
+	writeList(b, "principles", c.SharedEngineeringRules.Principles)
+}
+
 // PromptForMio renders the small Agent contract index that Mio needs for
 // routing and result integration. It deliberately contains contracts, not
 // the characters' long persona text. Missing optional fields remain useful:
@@ -362,6 +366,8 @@ func (c *Control) PromptForMio() string {
 	var b strings.Builder
 	b.WriteString("# Mio Agent Contract Index\n\n")
 	b.WriteString("この一覧はAgent Registryから実行時に注入された契約です。人格全文や推測した能力ではなく、ここにあるrole、capability、制約、成果物を使って委譲先を判断してください。\n\n")
+	c.writeSharedEngineeringRules(&b)
+	b.WriteString("\n")
 	for _, name := range sortedKeys(c.Agents) {
 		profile := c.Agents[name]
 		fmt.Fprintf(&b, "## %s\n- role: %s\n", name, profile.Role)

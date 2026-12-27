@@ -251,6 +251,39 @@ func TestApplyAgentControlKeepsCharacterPromptsCanonicalAndBuildsStableRuntimeCo
 	}
 }
 
+func TestApplyAgentControlSharesEngineeringRulesAcrossEightAgents(t *testing.T) {
+	names := []string{"mio", "shiro", "kuro", "midori", "aka", "ao", "kin", "gin"}
+	principles := []string{"SYNTHETIC_SHARED_RULE_A", "SYNTHETIC_SHARED_RULE_B"}
+	p := &LoadedPrompts{CharacterPrompts: map[string]string{}}
+	control := &agentcontrol.Control{
+		SharedEngineeringRules: agentcontrol.SharedEngineeringRules{
+			Source: "project-level-ai-rules", Principles: principles,
+		},
+		Agents: map[string]agentcontrol.Agent{},
+	}
+	for _, name := range names {
+		p.CharacterPrompts[name] = name + "-system"
+		control.Agents[name] = agentcontrol.Agent{Role: "synthetic-" + name}
+	}
+	ApplyAgentControl(p, control)
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			context := p.StableRuntimeContexts[name]
+			if strings.Count(context, "## Shared Engineering Rules") != 1 {
+				t.Fatalf("shared rules section not rendered exactly once: %q", context)
+			}
+			for _, principle := range principles {
+				if strings.Count(context, principle) != 1 {
+					t.Fatalf("shared principle missing or duplicated: %q", principle)
+				}
+			}
+			if p.CharacterPrompts[name] != name+"-system" {
+				t.Fatal("canonical character prompt changed")
+			}
+		})
+	}
+}
+
 func writeCharacterBundle(t *testing.T, workspaceDir, name string, files map[string]string) {
 	t.Helper()
 	writeCharacterBundleAtRoot(t, filepath.Join(workspaceDir, "prompts", "characters"), name, files)
