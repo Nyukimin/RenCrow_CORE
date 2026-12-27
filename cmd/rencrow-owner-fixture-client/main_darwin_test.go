@@ -51,7 +51,10 @@ func TestUnsignedTestExecutableRejected(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("nonroot only")
 	}
-	if _, e := actualSelf(); e == nil {
+	if _, e := actualSelf(true); e == nil {
+		t.Fatal("unhardened ad-hoc test image accepted")
+	}
+	if _, e := actualSelf(false); e == nil {
 		t.Fatal("uninstalled test image accepted as signed fixture client")
 	}
 }

@@ -17,7 +17,7 @@ int fixture_no_acl(int fd){
  acl_entry_t entry;errno=0;int r=acl_get_entry(acl,ACL_FIRST_ENTRY,&entry),e=errno;acl_free(acl);return r==-1&&e==EINVAL;
 }
 static int equal(CFTypeRef v,CFStringRef expected){return v&&CFGetTypeID(v)==CFStringGetTypeID()&&CFEqual(v,expected);}
-int fixture_check_self(char team[11],char hex[41]){
+int fixture_check_self(char team[11],char hex[41],int adhoc){
  if(!team||!hex)return 0;
  SecCodeRef live=NULL;CFDictionaryRef info=NULL;SecRequirementRef rule=NULL;CFStringRef req=NULL;int ok=0;
  if(SecCodeCopySelf(kSecCSDefaultFlags,&live)!=errSecSuccess||!live)goto end;
@@ -26,8 +26,13 @@ int fixture_check_self(char team[11],char hex[41]){
  CFTypeRef f=CFDictionaryGetValue(info,kSecCodeInfoFlags);int64_t flags=0;
  if(!f||CFGetTypeID(f)!=CFNumberGetTypeID()||!CFNumberGetValue(f,kCFNumberSInt64Type,&flags)||!(flags&kSecCodeSignatureRuntime))goto end;
  CFTypeRef t=CFDictionaryGetValue(info,kSecCodeInfoTeamIdentifier);
- if(!t||CFGetTypeID(t)!=CFStringGetTypeID()||!CFStringGetCString(t,team,11,kCFStringEncodingASCII)||strlen(team)!=10)goto end;
- for(int i=0;i<10;i++)if(!((team[i]>='A'&&team[i]<='Z')||(team[i]>='0'&&team[i]<='9')))goto end;
+ if(adhoc){
+  if(!(flags&kSecCodeSignatureAdhoc)||t)goto end;
+  memset(team,0,11);
+ }else{
+  if((flags&kSecCodeSignatureAdhoc)||!t||CFGetTypeID(t)!=CFStringGetTypeID()||!CFStringGetCString(t,team,11,kCFStringEncodingASCII)||strlen(team)!=10)goto end;
+ }
+ for(int i=0;!adhoc&&i<10;i++)if(!((team[i]>='A'&&team[i]<='Z')||(team[i]>='0'&&team[i]<='9')))goto end;
  CFTypeRef hash=CFDictionaryGetValue(info,kSecCodeInfoUnique);
  if(!hash||CFGetTypeID(hash)!=CFDataGetTypeID()||CFDataGetLength(hash)!=20)goto end;
  const UInt8 *b=CFDataGetBytePtr(hash);for(int i=0;i<20;i++)snprintf(hex+2*i,3,"%02x",b[i]);
@@ -37,7 +42,7 @@ int fixture_check_self(char team[11],char hex[41]){
   CFStringRef forbidden[]={CFSTR("com.apple.security.get-task-allow"),CFSTR("get-task-allow"),CFSTR("com.apple.security.cs.disable-library-validation"),CFSTR("com.apple.security.cs.allow-unsigned-executable-memory"),CFSTR("com.apple.security.cs.allow-dyld-environment-variables"),CFSTR("com.apple.security.cs.disable-executable-page-protection"),CFSTR("com.apple.security.cs.allow-jit"),CFSTR("com.apple.security.cs.debugger")};
   for(size_t i=0;i<sizeof(forbidden)/sizeof(forbidden[0]);i++)if(CFDictionaryContainsKey(ent,forbidden[i]))goto end;
  }
- char requirement[512];int n=snprintf(requirement,sizeof(requirement),"anchor apple generic and identifier \"com.rencrow.owner-module-update.fixture.client\" and certificate leaf[subject.OU] = \"%s\" and cdhash H\"%s\"",team,hex);
+ char requirement[512];int n=adhoc?snprintf(requirement,sizeof(requirement),"identifier \"com.rencrow.owner-module-update.fixture.client\" and cdhash H\"%s\"",hex):snprintf(requirement,sizeof(requirement),"anchor apple generic and identifier \"com.rencrow.owner-module-update.fixture.client\" and certificate leaf[subject.OU] = \"%s\" and cdhash H\"%s\"",team,hex);
  if(n<=0||n>=(int)sizeof(requirement))goto end;
  req=CFStringCreateWithCString(NULL,requirement,kCFStringEncodingUTF8);
  if(!req||SecRequirementCreateWithString(req,kSecCSDefaultFlags,&rule)!=errSecSuccess||!rule)goto end;

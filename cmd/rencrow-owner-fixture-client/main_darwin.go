@@ -27,7 +27,6 @@ import (
 	"os"
 	"strings"
 	"time"
-	"unsafe"
 )
 
 const fixtureID = "com.rencrow.owner-module-update.fixture.client"
@@ -37,6 +36,7 @@ var denied = errors.New("fixture identity, key or authorization unavailable")
 
 type selfIdentity struct {
 	Identifier, Team, CDHash string
+	Mode, SHA256             string
 	UID                      uint32
 }
 type pinFile struct {
@@ -55,13 +55,30 @@ func invocation(op moduleupdate.OwnerOperation, restore bool) moduleupdate.Owner
 func failureInvocation(op moduleupdate.OwnerOperation) moduleupdate.OwnerInvocation {
 	return moduleupdate.OwnerInvocation{Operation: op, Request: moduleupdate.Request{OperationID: "fixture-failure-acceptance", ModuleID: "fixture", ReleaseID: "fixture-v2"}}
 }
-func actualSelf() (selfIdentity, error) {
+func actualSelf(adhoc bool) (selfIdentity, error) {
 	var team [11]C.char
 	var hash [41]C.char
-	if C.fixture_check_self(&team[0], &hash[0]) != 1 {
+	var mode C.int
+	if adhoc {
+		mode = 1
+	}
+	if C.fixture_check_self(&team[0], &hash[0], mode) != 1 {
 		return selfIdentity{}, denied
 	}
-	return selfIdentity{Identifier: fixtureID, Team: C.GoString(&team[0]), CDHash: C.GoString(&hash[0]), UID: uint32(os.Geteuid())}, nil
+	s := selfIdentity{Identifier: fixtureID, Team: C.GoString(&team[0]), CDHash: C.GoString(&hash[0]), UID: uint32(os.Geteuid())}
+	if adhoc {
+		path, e := os.Executable()
+		if e != nil {
+			return selfIdentity{}, denied
+		}
+		sha, e := digestFile(path, false)
+		if e != nil {
+			return selfIdentity{}, denied
+		}
+		s.Mode = "adhoc-exact-fixture"
+		s.SHA256 = sha
+	}
+	return s, nil
 }
 
 // Root-owned descriptor walk, no group/other-writable ancestor, no symlink.
@@ -124,6 +141,59 @@ func readPin() (pinFile, error) {
 	return p, nil
 }
 
+func digestFile(path string, protected bool) (string, error) {
+	flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	var fd int
+	var e error
+	if protected {
+		if path != "/Library/Application Support/RenCrow/owner-module-update-fixture/client" && path != "/Library/Application Support/RenCrow/owner-module-update-fixture/broker" {
+			return "", denied
+		}
+		fd, e = unix.Open("/", flags|unix.O_DIRECTORY, 0)
+		if e != nil {
+			return "", denied
+		}
+		parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+		for n, p := range parts {
+			var st unix.Stat_t
+			if unix.Fstat(fd, &st) != nil || st.Uid != 0 || st.Mode&0022 != 0 || C.fixture_no_acl(C.int(fd)) != 1 {
+				unix.Close(fd)
+				return "", denied
+			}
+			f := flags
+			if n < len(parts)-1 {
+				f |= unix.O_DIRECTORY
+			}
+			next, e := unix.Openat(fd, p, f, 0)
+			unix.Close(fd)
+			if e != nil {
+				return "", denied
+			}
+			fd = next
+		}
+	} else {
+		fd, e = unix.Open(path, flags, 0)
+		if e != nil {
+			return "", denied
+		}
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	var st, end unix.Stat_t
+	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || st.Size <= 0 || st.Size > 256<<20 {
+		return "", denied
+	}
+	if protected && (st.Uid != 0 || st.Mode&0022 != 0 || C.fixture_no_acl(C.int(fd)) != 1) {
+		return "", denied
+	}
+	h := sha256.New()
+	n, e := io.Copy(h, io.LimitReader(f, st.Size+1))
+	if e != nil || n != st.Size || unix.Fstat(fd, &end) != nil || st.Dev != end.Dev || st.Ino != end.Ino || st.Size != end.Size || st.Mtim != end.Mtim || st.Ctim != end.Ctim {
+		return "", denied
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
 type fixturePin struct {
 	self selfIdentity
 	spki string
@@ -133,7 +203,7 @@ func (v fixturePin) VerifyClientPin(ctx context.Context) (ownerxpc.OwnerClientPi
 	if ctx.Err() != nil {
 		return ownerxpc.OwnerClientPin{}, denied
 	}
-	s, e := actualSelf()
+	s, e := actualSelf(v.self.Mode == "adhoc-exact-fixture")
 	if e != nil || s != v.self {
 		return ownerxpc.OwnerClientPin{}, denied
 	}
@@ -141,11 +211,31 @@ func (v fixturePin) VerifyClientPin(ctx context.Context) (ownerxpc.OwnerClientPi
 	if e != nil || p.Self != s || p.OwnerPublicSPKI != v.spki || p.OwnerPublicSPKISHA256 != spkiFingerprint(v.spki) || p.Pin.OwnerUID != s.UID || p.Pin.OwnerCDHash != s.CDHash || p.Pin.BrokerIdentifier != "com.rencrow.owner-module-update.fixture.broker" {
 		return ownerxpc.OwnerClientPin{}, denied
 	}
+	if s.Mode == "adhoc-exact-fixture" {
+		if p.Pin.Mode != s.Mode || p.Pin.OwnerSHA256 != s.SHA256 || p.Pin.BrokerTeamID != "" {
+			return ownerxpc.OwnerClientPin{}, denied
+		}
+		owner, e := digestFile("/Library/Application Support/RenCrow/owner-module-update-fixture/client", true)
+		if e != nil || owner != p.Pin.OwnerSHA256 {
+			return ownerxpc.OwnerClientPin{}, denied
+		}
+		broker, e := digestFile("/Library/Application Support/RenCrow/owner-module-update-fixture/broker", true)
+		if e != nil || broker != p.Pin.BrokerSHA256 {
+			return ownerxpc.OwnerClientPin{}, denied
+		}
+	} else if p.Pin.Mode != "" {
+		return ownerxpc.OwnerClientPin{}, denied
+	}
 	return p.Pin, nil
 }
 
+type fixtureKey interface {
+	PublicSPKI() (string, error)
+	SignChallenge([]byte) ([]byte, error)
+	Close()
+}
 type fixtureSigner struct {
-	key      C.SecKeyRef
+	key      fixtureKey
 	approved moduleupdate.OwnerInvocation
 	used     bool
 }
@@ -155,37 +245,21 @@ func (s *fixtureSigner) SignApprovedOwnerUpdate(ctx context.Context, i moduleupd
 		return nil, denied
 	}
 	s.used = true
-	digest := sha256.Sum256(c.Bytes())
-	var n C.size_t
-	result := C.fixture_sign_digest(s.key, (*C.uchar)(unsafe.Pointer(&digest[0])), &n)
-	if result == nil {
-		return nil, denied
-	}
-	defer C.free(unsafe.Pointer(result))
-	if n == 0 || n > 128 {
-		return nil, denied
-	}
-	return C.GoBytes(unsafe.Pointer(result), C.int(n)), nil
+	return s.key.SignChallenge(c.Bytes())
 }
-func publicSPKI(key C.SecKeyRef) (string, error) {
-	var n C.size_t
-	r := C.fixture_public_key(key, &n)
-	if r == nil {
+func publicSPKIBytes(b []byte) (string, error) {
+	if len(b) != 65 {
 		return "", denied
 	}
-	defer C.free(unsafe.Pointer(r))
-	if n != 65 {
-		return "", denied
-	}
-	x, y := elliptic.Unmarshal(elliptic.P256(), C.GoBytes(unsafe.Pointer(r), C.int(n)))
+	x, y := elliptic.Unmarshal(elliptic.P256(), b)
 	if x == nil {
 		return "", denied
 	}
-	b, e := x509.MarshalPKIXPublicKey(&ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y})
+	der, e := x509.MarshalPKIXPublicKey(&ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y})
 	if e != nil {
 		return "", denied
 	}
-	return base64.StdEncoding.EncodeToString(b), nil
+	return base64.StdEncoding.EncodeToString(der), nil
 }
 func spkiFingerprint(spki string) string {
 	b, e := base64.StdEncoding.Strict().DecodeString(spki)
@@ -196,22 +270,23 @@ func spkiFingerprint(spki string) string {
 	return hex.EncodeToString(h[:])
 }
 func runMain() int {
-	if len(os.Args) != 2 || os.Args[1] != "--prepare-explicit-fixture" || os.Geteuid() == 0 {
+	adhoc := len(os.Args) == 2 && os.Args[1] == "--prepare-explicit-adhoc-fixture"
+	if len(os.Args) != 2 || (!adhoc && os.Args[1] != "--prepare-explicit-fixture") || os.Geteuid() == 0 {
 		fmt.Fprintln(os.Stderr, "fixture only: explicit approval required")
 		return 2
 	}
-	self, e := actualSelf()
+	self, e := actualSelf(adhoc)
 	if e != nil || self.UID == 0 {
 		fmt.Fprintln(os.Stderr, denied)
 		return 1
 	}
-	key := C.fixture_generate_ephemeral_key()
-	if key == 0 {
+	key, e := createFixtureKey(adhoc)
+	if e != nil {
 		fmt.Fprintln(os.Stderr, "nonpermanent Secure Enclave key unavailable; no fallback")
 		return 1
 	}
-	defer C.fixture_release_key(key)
-	spki, e := publicSPKI(key)
+	defer key.Close()
+	spki, e := key.PublicSPKI()
 	if e != nil {
 		fmt.Fprintln(os.Stderr, denied)
 		return 1

@@ -26,6 +26,7 @@ var errClient = errors.New("owner client proof or receipt unconfirmed")
 // not an untrusted server or CLI. A production reader must independently
 // verify this signed hardened client and the installed fixed broker.
 type OwnerClientPin struct {
+	Mode, OwnerSHA256, BrokerSHA256                           string
 	BrokerIdentifier, BrokerTeamID, BrokerCDHash, OwnerCDHash string
 	OwnerUID                                                  uint32
 	Policy                                                    moduleupdate.OwnerPolicyBinding
@@ -58,8 +59,33 @@ type Client struct {
 func validInvocation(i moduleupdate.OwnerInvocation) bool {
 	return (i.Operation == moduleupdate.OwnerBegin || i.Operation == moduleupdate.OwnerRecover) && canonicalID.MatchString(i.Request.OperationID) && canonicalID.MatchString(i.Request.ModuleID) && canonicalID.MatchString(i.Request.ReleaseID)
 }
+func fixtureInvocationAllowed(i moduleupdate.OwnerInvocation) bool {
+	if !validInvocation(i) || i.Request.ModuleID != "fixture" {
+		return false
+	}
+	switch i.Request.OperationID {
+	case "fixture-first-acceptance", "fixture-failure-acceptance":
+		return i.Request.ReleaseID == "fixture-v2"
+	case "fixture-restore":
+		return i.Request.ReleaseID == "fixture-v1"
+	default:
+		return false
+	}
+}
 func validPin(p OwnerClientPin) bool {
-	return p.OwnerUID != 0 && identifier.MatchString(p.BrokerIdentifier) && team.MatchString(p.BrokerTeamID) && cdhash.MatchString(p.BrokerCDHash) && cdhash.MatchString(p.OwnerCDHash) && canonicalID.MatchString(p.Policy.Revision) && hex64.MatchString(p.Policy.ManifestSHA256)
+	return p.Mode == "" && p.OwnerSHA256 == "" && p.BrokerSHA256 == "" && p.OwnerUID != 0 && identifier.MatchString(p.BrokerIdentifier) && team.MatchString(p.BrokerTeamID) && cdhash.MatchString(p.BrokerCDHash) && cdhash.MatchString(p.OwnerCDHash) && canonicalID.MatchString(p.Policy.Revision) && hex64.MatchString(p.Policy.ManifestSHA256)
+}
+func validFixturePin(p OwnerClientPin) bool {
+	if validPin(p) {
+		return p.BrokerIdentifier == "com.rencrow.owner-module-update.fixture.broker"
+	}
+	return p.Mode == "adhoc-exact-fixture" && p.OwnerUID != 0 && p.BrokerIdentifier == "com.rencrow.owner-module-update.fixture.broker" && p.BrokerTeamID == "" && hex64.MatchString(p.OwnerSHA256) && hex64.MatchString(p.BrokerSHA256) && cdhash.MatchString(p.BrokerCDHash) && cdhash.MatchString(p.OwnerCDHash) && canonicalID.MatchString(p.Policy.Revision) && hex64.MatchString(p.Policy.ManifestSHA256)
+}
+func newFixtureClient(c clientConnection, p OwnerClientPin, v OwnerClientPinVerifier, s ProtectedOwnerSigner) (*Client, error) {
+	if c == nil || v == nil || s == nil || !validFixturePin(p) {
+		return nil, errClient
+	}
+	return &Client{conn: c, pin: p, verifier: v, signer: s}, nil
 }
 func newClient(c clientConnection, p OwnerClientPin, v OwnerClientPinVerifier, s ProtectedOwnerSigner) (*Client, error) {
 	if c == nil || v == nil || s == nil || !validPin(p) {
@@ -182,6 +208,9 @@ func canonicalP256DER(sig []byte) bool {
 }
 func (c *Client) RunApproved(ctx context.Context, i moduleupdate.OwnerInvocation) (moduleupdate.OwnerReceipt, error) {
 	if c == nil || ctx == nil || ctx.Err() != nil || !validInvocation(i) {
+		return moduleupdate.OwnerReceipt{}, errClient
+	}
+	if c.pin.BrokerIdentifier == "com.rencrow.owner-module-update.fixture.broker" && !fixtureInvocationAllowed(i) {
 		return moduleupdate.OwnerReceipt{}, errClient
 	}
 	c.mu.Lock()

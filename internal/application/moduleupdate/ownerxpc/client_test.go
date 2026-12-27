@@ -172,3 +172,22 @@ func TestOwnerClientDuplicateReplyRejected(t *testing.T) {
 		t.Fatal("duplicate reply")
 	}
 }
+
+func TestAdhocPinCannotAuthorizeProductionClient(t *testing.T) {
+	p := OwnerClientPin{Mode: "adhoc-exact-fixture", OwnerSHA256: strings.Repeat("a", 64), BrokerSHA256: strings.Repeat("b", 64), BrokerIdentifier: "com.rencrow.owner-module-update.fixture.broker", BrokerCDHash: strings.Repeat("c", 40), OwnerCDHash: strings.Repeat("d", 40), OwnerUID: 501, Policy: moduleupdate.OwnerPolicyBinding{Revision: "v1", ManifestSHA256: strings.Repeat("e", 64)}}
+	if validPin(p) || !validFixturePin(p) {
+		t.Fatal("adhoc mode not fixture only")
+	}
+	p.BrokerIdentifier = "com.rencrow.owner-module-update"
+	if validFixturePin(p) {
+		t.Fatal("production fallback")
+	}
+	p.BrokerIdentifier = "com.rencrow.owner-module-update.fixture.broker"
+	p.OwnerSHA256 = ""
+	if validFixturePin(p) {
+		t.Fatal("missing full SHA")
+	}
+	if fixtureInvocationAllowed(moduleupdate.OwnerInvocation{Operation: moduleupdate.OwnerBegin, Request: moduleupdate.Request{OperationID: "fixture-first-acceptance", ModuleID: "core", ReleaseID: "fixture-v2"}}) {
+		t.Fatal("production scope")
+	}
+}

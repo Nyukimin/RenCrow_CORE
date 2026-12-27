@@ -70,3 +70,50 @@ test). On unknown, recover-failure-fixture selects only OwnerRecover for
 the same exact operation. This is a deliberate fixture-only failure path;
 no production action. No extra retry or selector. Updated fixed-scope and
 race tests passed. Actual fixture execution remains unverified.
+
+## Explicit ad-hoc exact fixture mode (not production)
+
+Separate flag --prepare-explicit-adhoc-fixture, available only when the
+candidate is built with fixturecrypto tag. Exact fixture client ID,
+actual ad-hoc plus hardened runtime flags, forbidden entitlement absence,
+live exact identifier/CDHash check, empty Team, full file SHA256 from
+actual self image. No Apple anchor in this explicitly fixture-only mode;
+the normal Apple-signed production client still rejects this mode.
+Fixed root protected client and broker artifacts are independently read
+by descriptor/no-follow, root owner, no group/other write, no ACL,
+single regular link, stable inode/size/timestamps and full SHA. Fixture
+native client uses exact identifier/CDHash gate and privileged fixed
+fixture MachService, and still validates UID0 responses. Fixture scope
+allowlist is enforced both in standalone selectors and native client
+request path. No arbitrary service, root command or production module.
+
+Canonical pin schema extends Self fields in declaration order
+Identifier, Team, CDHash, Mode, SHA256, UID; Pin fields begin Mode,
+OwnerSHA256, BrokerSHA256 followed by prior exact broker/owner/policy
+fields. Mode is adhoc-exact-fixture. Full hash and CDHash are pinned by
+separately approved root fixture installer; Team fields empty. Actual
+self SHA must match the root-protected installed client copy. Protected
+broker SHA must match independently; current signed identity still
+enforced per XPC message. Root pin is not caller supplied.
+
+Swift typed SecureEnclave.P256.Signing.PrivateKey is retained in the
+same process via static Swift/C ABI. No private dataRepresentation,
+software fallback or export; public x963 only. Swift signs the exact
+validated challenge bytes via CryptoKit SHA256/P256 DER, under typed
+fixed invocation signer. There is no external sign-digest endpoint.
+No actual key generation or signature performed by this candidate.
+
+Build on existing macOS with Xcode SDK, using a temporary private
+directory for Swift static library:
+  xcrun swiftc -emit-library -static -parse-as-library -module-name RenCrowFixtureKey cmd/rencrow-owner-fixture-client/swift/FixtureKey.swift -o "$tmp/libRenCrowFixtureKey.a"
+  CGO_LDFLAGS="$tmp/libRenCrowFixtureKey.a -L$(xcrun --show-sdk-path)/usr/lib/swift -L/usr/lib/swift -lswiftCore -lswiftFoundation -framework CryptoKit" go build -tags fixturecrypto -ldflags="-linkmode external" -o "$tmp/client" ./cmd/rencrow-owner-fixture-client
+
+This build was completed successfully on existing arm64 Mac. Duplicate
+Swift-library linker warnings are nonfatal; no user-installed runtime
+or library. No actual signing/key creation/fixture startup. Go normal
+race tests, Swift-tag compile/tests, unsigned/unhardened self rejection
+and no production/fallback mode/scope tests passed. A separate actual
+hardened ad-hoc exact XPC positive/negative and CryptoKit SecureEnclave
+proof was reported by the parent experiment; this candidate still needs
+its own explicit authorized exact signing/enrollment and installed root
+fixture end-to-end verification. Do not infer production authorization.

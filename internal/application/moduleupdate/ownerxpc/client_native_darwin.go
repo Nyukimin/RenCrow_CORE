@@ -50,10 +50,14 @@ func OpenInstalledOwnerFixtureClient(ctx context.Context, v OwnerClientPinVerifi
 		return nil, errClient
 	}
 	p, e := v.VerifyClientPin(ctx)
-	if e != nil || !validPin(p) {
+	if e != nil || !validFixturePin(p) {
 		return nil, errClient
 	}
-	req := C.CString(fmt.Sprintf("anchor apple generic and identifier \"%s\" and certificate leaf[subject.OU] = \"%s\" and cdhash H\"%s\"", p.BrokerIdentifier, p.BrokerTeamID, p.BrokerCDHash))
+	requirement := fmt.Sprintf("anchor apple generic and identifier \"%s\" and certificate leaf[subject.OU] = \"%s\" and cdhash H\"%s\"", p.BrokerIdentifier, p.BrokerTeamID, p.BrokerCDHash)
+	if p.Mode == "adhoc-exact-fixture" {
+		requirement = fmt.Sprintf("identifier \"%s\" and cdhash H\"%s\"", p.BrokerIdentifier, p.BrokerCDHash)
+	}
+	req := C.CString(requirement)
 	defer C.free(unsafe.Pointer(req))
 	native := C.rencrow_owner_fixture_client_connect(req)
 	if native == nil {
@@ -65,7 +69,7 @@ func OpenInstalledOwnerFixtureClient(ctx context.Context, v OwnerClientPinVerifi
 		conn.close()
 		return nil, errClient
 	}
-	client, e := newClient(conn, p, v, s)
+	client, e := newFixtureClient(conn, p, v, s)
 	if e != nil {
 		conn.close()
 	}
