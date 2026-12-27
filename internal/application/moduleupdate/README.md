@@ -111,3 +111,41 @@ failure or permission to replay.
 No live privileged broker, deployment catalog loader, real launchd adapter,
 actual executable-file ownership changes, or production model actions are
 installed/performed by this package.
+
+## Protected adopted-release catalog
+
+The privileged broker invokes `OpenProtectedCatalog` with its already
+configured, fixed root policy path and trusted complete Manifest. Do not expose
+the path as a request field. The policy schema
+`rencrow.module-deployment-catalog/v1` pins the exact ManifestSHA256 and each
+logical service's actual label/domain/plist, installed executable directory
+and basename, UID/GID, runtime UID, allowlisted exact digest→Identity,
+optional read-only ObservedBuilds, and explicitly adopted update candidates.
+Mutable service images require complete adopted build evidence (including old
+rollback identity). The read-only external services can have protected
+identity evidence without an approved update. All module services must have
+a matching approved release before AuthorizeRelease passes.
+
+Production checks effective UID 0, opens "/" with directory/no-follow flags,
+and securely opens every canonical absolute path component via openat on the
+previous verified descriptor. Every ancestor must have the protected owner,
+no group/world write and no extended ACL. Darwin checks extended ACLs on
+the open descriptor through libc, Linux checks POSIX ACL xattrs; unsupported
+build/platform or ambiguous ACL state fails closed. Protected file reads
+reject symlinks, hardlinks, unsafe mode/owner, unknown/duplicate JSON fields,
+and manifest mismatch. Existing user-writable or ACL-bearing deployments
+must be migrated through separately reviewed installation; do not relax the
+catalog. Fixed plists are validated for protected placement here; actual
+launchd plist contents/label/identity must additionally be verified by the
+existing lifecycle operator. There is no path guessing, arbitrary command,
+or service registration in this package.
+
+`OpenObserved` returns the opened verified installed-image fd, its fixed
+path, file/runtime ownership, and independent copies of the approved identity
+and adopted-build maps. The actual process witness must compare the loaded
+image's device/inode, PID/birth epoch, UID, verified artifact digest and
+adopted build metadata; a pathname alone is not evidence. The catalog
+returns only declared protected file handles for an approved operation,
+uses a deterministic operation/service hash for backup basename, and never
+overwrites an earlier backup. No owner credential, service or actual host
+configuration is loaded or modified by fixture tests.

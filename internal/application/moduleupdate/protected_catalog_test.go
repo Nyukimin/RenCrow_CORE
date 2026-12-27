@@ -1,0 +1,265 @@
+//go:build unix
+
+package moduleupdate
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+type protectedFixture struct {
+	path, root string
+	owner      int
+	anchor     *os.File
+	policy     ProtectedCatalogPolicy
+	manifest   Manifest
+	request    Request
+	baseline   map[string]Witness
+}
+
+func newProtectedFixture(t *testing.T) protectedFixture {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchor, err := os.Open(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { anchor.Close() })
+	owner, gid := os.Geteuid(), os.Getgid()
+	oldData, newData := []byte("old image"), []byte("new image")
+	old := Identity{Version: strings.Repeat("a", 40), Digest: digestBytes(oldData), ExecutableID: "binary"}
+	next := Identity{Version: strings.Repeat("b", 40), Digest: digestBytes(newData), ExecutableID: "binary"}
+	m := Manifest{Domain: "fixture", Services: map[string]Service{"target": {ID: "target", Domain: "system", ModuleID: "target"}, "observe": {ID: "observe", Domain: "user", ModuleID: "observe"}}, Modules: map[string]Module{}}
+	for id := range m.Services {
+		m.Modules[id] = Module{ID: id, Services: []string{id}, Releases: map[string]Release{"approved": {ID: "approved", Artifacts: map[string]Artifact{id: {ServiceID: id, Identity: next}}}}}
+	}
+	sha, _ := manifestSHA(m)
+	policy := ProtectedCatalogPolicy{Schema: ProtectedCatalogSchema, ManifestSHA256: sha, Services: map[string]ProtectedServicePolicy{}}
+	for id, service := range m.Services {
+		installDir := filepath.Join(base, id+"-installed")
+		if err := os.Mkdir(installDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(installDir, "binary"), oldData, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		plist := filepath.Join(base, id+".plist")
+		if err := os.WriteFile(plist, []byte("fixture plist"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		entry := ProtectedServicePolicy{Binding: LaunchBinding{ServiceID: id, LogicalDomain: service.Domain, Label: "fixture." + id, Domain: "protected-domain", PlistPath: plist}, Installed: ProtectedFileSpec{Directory: installDir, Name: "binary", OwnerUID: owner, GID: gid}, RunUID: owner, Allowed: map[string]Identity{old.Digest: old, next.Digest: next}}
+		if id == "target" {
+			candidateDir := filepath.Join(base, "candidate")
+			backupDir := filepath.Join(base, "backup")
+			if err := os.Mkdir(candidateDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(backupDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(candidateDir, "candidate"), newData, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			entry.Updates = map[string]ProtectedRelease{"approved": {Candidate: ProtectedFileSpec{Directory: candidateDir, Name: "candidate", OwnerUID: owner, GID: gid}, Adopted: ArtifactRecord{Component: "target", SourceRevision: next.Version, BuildID: "fixture-build", Module: "fixture", MainPackage: "fixture/main", GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, ExecutableID: "binary", SHA256: next.Digest, Size: int64(len(newData))}}}
+			entry.BackupDirectory = backupDir
+			entry.ObservedBuilds = map[string]ArtifactRecord{old.Digest: {Component: "target", SourceRevision: old.Version, BuildID: "fixture-old-build", Module: "fixture", MainPackage: "fixture/main", GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, ExecutableID: "binary", SHA256: old.Digest, Size: int64(len(oldData))}}
+		}
+		policy.Services[id] = entry
+	}
+	return protectedFixture{path: filepath.Join(base, "policy.json"), root: base, owner: owner, anchor: anchor, policy: policy, manifest: m, request: Request{OperationID: "operation", ModuleID: "target", ReleaseID: "approved"}, baseline: map[string]Witness{"target": {Known: true, Running: true, Healthy: true, PID: 1, Epoch: "old", Identity: old}, "observe": {Known: true, Running: true, Healthy: true, PID: 2, Epoch: "old", Identity: old}}}
+}
+func (f protectedFixture) write(t *testing.T) {
+	t.Helper()
+	b, err := json.Marshal(f.policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(f.path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+func (f protectedFixture) load(t *testing.T) (*ProtectedCatalog, error) {
+	t.Helper()
+	return loadProtectedCatalog(f.path, f.manifest, f.owner, f.anchor, f.root)
+}
+func TestProtectedCatalogBindsObservedAndApprovedRelease(t *testing.T) {
+	f := newProtectedFixture(t)
+	f.write(t)
+	c, err := f.load(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := c.AuthorizeRelease(ctx, f.request); err != nil {
+		t.Fatal(err)
+	}
+	binding, err := c.Service(ctx, f.manifest.Services["target"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed, err := c.OpenObserved(ctx, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observed.Release()
+	sum, _, err := hashFile(ctx, observed.File)
+	if err != nil || observed.Allowed[sum] != f.baseline["target"].Identity || observed.RunUID != f.owner {
+		t.Fatal("observed identity")
+	}
+	delete(observed.Allowed, sum)
+	observed2, err := c.OpenObserved(ctx, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observed2.Release()
+	if observed2.Allowed[sum].Digest != sum {
+		t.Fatal("caller modified protected allowlist")
+	}
+	p, err := makePlan(f.manifest, f.request, f.baseline, time.Now(), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := c.Files(ctx, p, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer files.Release()
+	if !strings.HasPrefix(files.Backup.Name, "backup-") || len(files.Backup.Name) != 71 || files.Adopted.SHA256 != p.Artifacts["target"].Identity.Digest {
+		t.Fatal("bad files")
+	}
+	files2, err := c.Files(ctx, p, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer files2.Release()
+	if files.Backup.Name != files2.Backup.Name {
+		t.Fatal("backup changes on retry")
+	}
+	p.Request.OperationID = "different"
+	files3, err := c.Files(ctx, p, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer files3.Release()
+	if files.Backup.Name == files3.Backup.Name {
+		t.Fatal("backup not operation-scoped")
+	}
+	other, err := c.Service(ctx, f.manifest.Services["observe"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ro, err := c.OpenObserved(ctx, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ro.Release()
+	req := f.request
+	req.ModuleID = "observe"
+	if err = c.AuthorizeRelease(ctx, req); !errors.Is(err, ErrDenied) {
+		t.Fatal("readonly module authorized")
+	}
+	if _, err = c.Files(ctx, p, other); err == nil {
+		t.Fatal("outside module file action")
+	}
+	binding.PlistPath = "/arbitrary"
+	if _, err = c.OpenObserved(ctx, binding); err == nil {
+		t.Fatal("arbitrary mapping allowed")
+	}
+}
+func TestProtectedCatalogRejectsFilesystemAndPolicyUnknown(t *testing.T) {
+	cases := map[string]func(*protectedFixture){
+		"manifest mismatch": func(f *protectedFixture) { f.policy.ManifestSHA256 = strings.Repeat("0", 64) },
+		"dirty adoption": func(f *protectedFixture) {
+			e := f.policy.Services["target"]
+			r := e.Updates["approved"]
+			r.Adopted.SourceModified = true
+			e.Updates["approved"] = r
+			f.policy.Services["target"] = e
+		},
+		"source revision mismatch": func(f *protectedFixture) {
+			e := f.policy.Services["target"]
+			r := e.Updates["approved"]
+			r.Adopted.SourceRevision = strings.Repeat("c", 40)
+			e.Updates["approved"] = r
+			f.policy.Services["target"] = e
+		},
+		"alias label": func(f *protectedFixture) {
+			e := f.policy.Services["observe"]
+			e.Binding.Label = f.policy.Services["target"].Binding.Label
+			f.policy.Services["observe"] = e
+		},
+		"symlink dir": func(f *protectedFixture) {
+			target := filepath.Join(f.root, "candidate")
+			_ = os.Rename(target, target+"-real")
+			_ = os.Symlink(target+"-real", target)
+		},
+		"symlink file": func(f *protectedFixture) {
+			target := filepath.Join(f.root, "candidate", "candidate")
+			_ = os.Rename(target, target+"-real")
+			_ = os.Symlink(target+"-real", target)
+		},
+		"writable ancestor": func(f *protectedFixture) { _ = os.Chmod(f.root, 0o777) },
+		"public backup":     func(f *protectedFixture) { _ = os.Chmod(filepath.Join(f.root, "backup"), 0o755) },
+		"noncanonical directory": func(f *protectedFixture) {
+			e := f.policy.Services["target"]
+			e.Installed.Directory += "/../target-installed"
+			f.policy.Services["target"] = e
+		},
+		"wrong owner": func(f *protectedFixture) {
+			e := f.policy.Services["target"]
+			e.Installed.OwnerUID++
+			f.policy.Services["target"] = e
+		},
+		"arbitrary basename": func(f *protectedFixture) {
+			e := f.policy.Services["target"]
+			e.Installed.Name = "../binary"
+			f.policy.Services["target"] = e
+		},
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newProtectedFixture(t)
+			mutate(&f)
+			f.write(t)
+			if c, err := f.load(t); err == nil || c != nil {
+				t.Fatal("unsafe policy loaded")
+			}
+		})
+	}
+}
+func TestProtectedCatalogRejectsDuplicateKeysAndACL(t *testing.T) {
+	f := newProtectedFixture(t)
+	f.write(t)
+	raw, _ := os.ReadFile(f.path)
+	raw = append([]byte(`{"Schema":"wrong",`), raw[1:]...)
+	if err := os.WriteFile(f.path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.load(t); err == nil {
+		t.Fatal("duplicate key accepted")
+	}
+	f.write(t)
+	if runtime.GOOS != "darwin" {
+		t.Skip("Darwin ACL fixture")
+	}
+	target := filepath.Join(f.root, "candidate")
+	// Only mutate the owned isolated fixture directory. Real system policy,
+	// ownership and services are untouched.
+	if err := exec.Command("/bin/chmod", "+a", "everyone allow read", target).Run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.load(t); err == nil {
+		t.Fatal("extended ACL accepted")
+	}
+}
