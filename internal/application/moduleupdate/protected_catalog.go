@@ -55,9 +55,10 @@ type ObservedArtifact struct {
 	Release               func()
 }
 type ProtectedCatalog struct {
-	policy   ProtectedCatalogPolicy
-	manifest Manifest
-	owner    int
+	policy       ProtectedCatalogPolicy
+	manifest     Manifest
+	owner        int
+	policyDigest string
 	// anchor is only package-private for nonroot fixtures. Production begins
 	// at "/" and walks every ancestor without symlinks or ACL.
 	anchor     *os.File
@@ -119,6 +120,8 @@ func loadProtectedCatalog(policyPath string, m Manifest, owner int, anchor *os.F
 		return nil, err
 	}
 	c.policy = policy
+	sum := sha256.Sum256(raw)
+	c.policyDigest = hex.EncodeToString(sum[:])
 	// Deep-copy the protected manifest shape so external reference mutation
 	// cannot change an admitted catalog snapshot.
 	data, err := json.Marshal(m)
@@ -394,6 +397,16 @@ func (c *ProtectedCatalog) lookup(b LaunchBinding) (ProtectedServicePolicy, erro
 		return ProtectedServicePolicy{}, err
 	}
 	return entry, nil
+}
+
+// PolicyDigest returns the exact bytes admitted from the root-protected
+// descriptor. The outer owner authorization binds this digest as well as the
+// logical manifest; a substituted candidate/path catalog is not equivalent.
+func (c *ProtectedCatalog) PolicyDigest() string {
+	if c == nil {
+		return ""
+	}
+	return c.policyDigest
 }
 func (c *ProtectedCatalog) Service(ctx context.Context, s Service) (LaunchBinding, error) {
 	if c == nil || ctx.Err() != nil {

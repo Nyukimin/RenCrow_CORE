@@ -27,8 +27,11 @@ type resilienceInstalledArtifactObservation struct {
 	OwnerUID, RunUID         int
 	MaximumBytes             int64
 	Allowed                  map[string]moduleupdate.Identity
+	Adopted                  map[string]moduleupdate.ArtifactRecord
+	RequireAdoptedBuild      bool
 	RequireRuntimeContinuity bool
 	Close                    func()
+	Revalidate               func(context.Context) error
 }
 type resilienceInstalledObservationCatalog interface {
 	ObserveInstalledArtifact(context.Context, moduleupdate.LaunchBinding) (resilienceInstalledArtifactObservation, error)
@@ -105,6 +108,9 @@ func (e resilienceDarwinModuleExecutionEvidence) ObserveExecution(ctx context.Co
 	if err != nil || obs.File == nil || obs.Close == nil || obs.OwnerUID < 0 || obs.RunUID < 0 || obs.MaximumBytes <= 0 || !filepath.IsAbs(obs.Path) || filepath.Clean(obs.Path) != obs.Path {
 		return zero, moduleupdate.ErrDeploymentUnproven
 	}
+	if obs.Revalidate != nil && obs.Revalidate(ctx) != nil {
+		return zero, moduleupdate.ErrDeploymentUnproven
+	}
 	stat, err := obs.File.Stat()
 	if err != nil || !stat.Mode().IsRegular() || stat.Mode().Perm()&0o022 != 0 || stat.Size() <= 0 || stat.Size() > obs.MaximumBytes {
 		return zero, moduleupdate.ErrDeploymentUnproven
@@ -130,6 +136,15 @@ func (e resilienceDarwinModuleExecutionEvidence) ObserveExecution(ctx context.Co
 	identity, ok := obs.Allowed[digest]
 	if !ok || identity.Digest != digest || identity.Version == "" || identity.ExecutableID == "" {
 		return zero, moduleupdate.ErrDeploymentUnproven
+	}
+	record, present := obs.Adopted[digest]
+	if obs.RequireAdoptedBuild && !present {
+		return zero, moduleupdate.ErrDeploymentUnproven
+	}
+	if present {
+		if record.SHA256 != digest || record.Size != stat.Size() || record.SourceRevision != identity.Version || record.ExecutableID != identity.ExecutableID || record.SourceModified || (moduleupdate.GoBuildStampVerifier{}).Verify(obs.File, record) != nil {
+			return zero, moduleupdate.ErrDeploymentUnproven
+		}
 	}
 	result := moduleupdate.Witness{Identity: identity, Known: true, Running: snap.Running, PID: snap.PID}
 	if snap.Running {
@@ -170,6 +185,9 @@ func (e resilienceDarwinModuleExecutionEvidence) ObserveExecution(ctx context.Co
 	}
 	if ctx.Err() != nil {
 		return zero, ctx.Err()
+	}
+	if obs.Revalidate != nil && obs.Revalidate(ctx) != nil {
+		return zero, moduleupdate.ErrDeploymentUnproven
 	}
 	if !cached {
 		e.cache.put(after, digest)

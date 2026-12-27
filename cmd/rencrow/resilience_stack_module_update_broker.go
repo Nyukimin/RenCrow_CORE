@@ -14,6 +14,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/moduleupdate"
@@ -106,6 +107,7 @@ type resilienceModuleBrokerPolicy struct {
 	BudgetSeconds             int                                `json:"budget_seconds"`
 	ArtifactCatalogSHA256     string                             `json:"artifact_catalog_sha256,omitempty"`
 	RuntimeContinuityServices []string                           `json:"runtime_continuity_services,omitempty"`
+	Owner                     *resilienceModuleEnrolledOwner     `json:"owner,omitempty"`
 }
 
 func readResilienceModuleBrokerPolicy() (resilienceModuleBrokerPolicy, error) {
@@ -121,6 +123,11 @@ func readResilienceModuleBrokerPolicyAt(path string, owner int) (resilienceModul
 		return p, e
 	}
 	defer f.Close()
+	if owner == 0 {
+		if e = verifyModuleRootPolicyDescriptor(path, f); e != nil {
+			return p, e
+		}
+	}
 	// All ancestors are protected by the existing plan-file validator; read
 	// back the opened descriptor as well, not merely a pathname stat.
 	st, e := f.Stat()
@@ -137,6 +144,9 @@ func readResilienceModuleBrokerPolicyAt(path string, owner int) (resilienceModul
 	}
 	b, e := io.ReadAll(io.LimitReader(f, resilienceModulePolicyMaxBytes+1))
 	if e != nil || len(b) > resilienceModulePolicyMaxBytes {
+		return p, moduleupdate.ErrDenied
+	}
+	if !uniqueModulePolicyJSON(b) {
 		return p, moduleupdate.ErrDenied
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
@@ -349,3 +359,51 @@ func moduleOwnerPolicyBinding(p resilienceModuleBrokerPolicy) (moduleupdate.Owne
 }
 
 var _ moduleupdate.OwnerInvocationExecutor = resilienceModuleBroker{}
+
+func uniqueModulePolicyJSON(b []byte) bool {
+	d := json.NewDecoder(bytes.NewReader(b))
+	var walk func(int) bool
+	walk = func(depth int) bool {
+		if depth > 64 {
+			return false
+		}
+		v, e := d.Token()
+		if e != nil {
+			return false
+		}
+		switch v {
+		case json.Delim('{'):
+			seen := map[string]bool{}
+			for d.More() {
+				tok, e := d.Token()
+				k, ok := tok.(string)
+				if e != nil || !ok || seen[strings.ToLower(k)] {
+					return false
+				}
+				seen[strings.ToLower(k)] = true
+				if !walk(depth + 1) {
+					return false
+				}
+			}
+			end, e := d.Token()
+			return e == nil && end == json.Delim('}')
+		case json.Delim('['):
+			for d.More() {
+				if !walk(depth + 1) {
+					return false
+				}
+			}
+			end, e := d.Token()
+			return e == nil && end == json.Delim(']')
+		case json.Delim('}'), json.Delim(']'):
+			return false
+		default:
+			return true
+		}
+	}
+	if !walk(0) {
+		return false
+	}
+	_, e := d.Token()
+	return errors.Is(e, io.EOF)
+}

@@ -108,3 +108,16 @@ func TestResilienceStackModuleKernelEvidenceArtifactAndRuntimeIdentity(t *testin
 		t.Fatal("unapproved actual loaded image hash admitted")
 	}
 }
+
+func TestResilienceStackModuleUnsignedNativeEnrollmentRejected(t *testing.T) {
+	p, _, _, _ := fixtureEnrolledOwner(t)
+	self, e := os.Executable()
+	if e != nil {
+		t.Fatal(e)
+	}
+	// Existing non-root test binary is not the exact pinned signed owner. No
+	// signing operation, keychain use, privileged path read or XPC install.
+	if e = verifyModuleOwnerStaticSignature(self, p.Owner); e == nil {
+		t.Fatal("unrelated test image accepted as hardened owner client")
+	}
+}
