@@ -76,13 +76,22 @@ type OwnerReceipt struct {
 // OwnerBroker contains no OS privilege grant, daemon entry, transport, signing
 // key or default authority. The wrapped Controller remains the only owner of
 // durable operation records and the authoritative shared monitor lock.
+// OwnerInvocationExecutor is an installed platform adapter. It must acquire
+// the real shared monitor lock, call recheck inside that lock, verify the
+// bound policy+manifest, and run the existing durable Controller. It returns
+// only terminal phase; it must not retain recheck for another invocation.
+type OwnerInvocationExecutor interface {
+	ExecuteOwnerInvocation(context.Context, OwnerInvocation, OwnerPolicyBinding, func(context.Context) error) (Phase, error)
+}
+
 type OwnerBroker struct {
-	ctl     Controller
-	policy  OwnerPolicy
-	intent  OwnerIntentVerifier
-	epoch   string
-	mu      sync.Mutex
-	pending map[string]pendingOwnerChallenge
+	executor OwnerInvocationExecutor
+	ctl      Controller
+	policy   OwnerPolicy
+	intent   OwnerIntentVerifier
+	epoch    string
+	mu       sync.Mutex
+	pending  map[string]pendingOwnerChallenge
 }
 
 func randomID() (string, error) {
@@ -101,6 +110,20 @@ func NewOwnerBroker(ctl Controller, p OwnerPolicy, i OwnerIntentVerifier) (*Owne
 		return nil, err
 	}
 	return &OwnerBroker{ctl: ctl, policy: p, intent: i, epoch: epoch, pending: make(map[string]pendingOwnerChallenge)}, nil
+}
+
+// NewOwnerBrokerWithExecutor connects the independent owner proof to a
+// platform broker which reads its root-protected policy under the official
+// monitor lock rather than freezing a mutable manifest at process startup.
+func NewOwnerBrokerWithExecutor(exec OwnerInvocationExecutor, p OwnerPolicy, i OwnerIntentVerifier) (*OwnerBroker, error) {
+	if exec == nil || p == nil || i == nil {
+		return nil, ErrDenied
+	}
+	epoch, e := randomID()
+	if e != nil {
+		return nil, e
+	}
+	return &OwnerBroker{executor: exec, policy: p, intent: i, epoch: epoch, pending: make(map[string]pendingOwnerChallenge)}, nil
 }
 func ownerPeer(ctx context.Context, v PeerVerifier) (PeerIdentity, error) {
 	if ctx == nil || ctx.Err() != nil || v == nil {
@@ -182,6 +205,24 @@ func (b *OwnerBroker) Execute(ctx context.Context, v PeerVerifier, nonce string,
 	defer cancel()
 	if b.intent.VerifyOwnerIntent(proofCtx, p, z.challenge.Bytes(), proof) != nil {
 		return OwnerReceipt{}, ErrDenied
+	}
+	if b.executor != nil {
+		// Scope revalidation to this synchronous, consumed challenge; it is
+		// never a transport credential or an assertion accepted from JSON.
+		authority := &boundOwnerAuthority{b: b, v: v, z: z}
+		phase, e := b.executor.ExecuteOwnerInvocation(ctx, z.challenge.Invocation, z.challenge.Policy, authority.current)
+		if e != nil {
+			switch e {
+			case ErrDenied, ErrBusy, ErrRecovery, ErrConflict, ErrInvalid:
+				return OwnerReceipt{}, e
+			default:
+				return OwnerReceipt{}, ErrRecovery
+			}
+		}
+		if phase != Committed && phase != RolledBack {
+			return OwnerReceipt{}, ErrRecovery
+		}
+		return OwnerReceipt{OperationID: z.challenge.Invocation.Request.OperationID, Phase: phase}, nil
 	}
 	ctl := b.ctl
 	ctl.Authority = &boundOwnerAuthority{Authority: ctl.Authority, b: b, v: v, z: z}

@@ -233,6 +233,10 @@ func (b resilienceModuleBroker) Handle(ctx context.Context, r resilienceModuleBr
 		return zero, moduleupdate.ErrDenied
 	}
 	defer release()
+	// Re-prove the exact peer and protected owner intent inside the shared lock.
+	if b.verifier.VerifyModuleRequest(ctx, r) != nil {
+		return zero, moduleupdate.ErrDenied
+	}
 	if hold, e := b.maintenance(); e != nil || hold {
 		return zero, moduleupdate.ErrBusy
 	}
@@ -278,3 +282,53 @@ func (b resilienceModuleBroker) Handle(ctx context.Context, r resilienceModuleBr
 	}
 	return ctl.Recover(ctx, r.operation())
 }
+
+// OwnerInvocationExecutor adapter for the independent challenge/peer broker.
+// Only the consumed exact invocation is admitted. Both request proof and the
+// protected root policy digest are rechecked inside the shared monitor lock.
+func (b resilienceModuleBroker) ExecuteOwnerInvocation(ctx context.Context, i moduleupdate.OwnerInvocation, binding moduleupdate.OwnerPolicyBinding, recheck func(context.Context) error) (moduleupdate.Phase, error) {
+	if recheck == nil || b.loadPolicy == nil {
+		return "", moduleupdate.ErrDenied
+	}
+	r := resilienceModuleBrokerRequest{Action: string(i.Operation), OperationID: i.Request.OperationID, ModuleID: i.Request.ModuleID, ReleaseID: i.Request.ReleaseID}
+	base := b.loadPolicy
+	b.loadPolicy = func() (resilienceModuleBrokerPolicy, error) {
+		p, e := base()
+		if e != nil {
+			return p, e
+		}
+		bound, e := moduleOwnerPolicyBinding(p)
+		if e != nil || bound != binding {
+			return resilienceModuleBrokerPolicy{}, moduleupdate.ErrDenied
+		}
+		return p, nil
+	}
+	b.verifier = boundModuleRequestVerifier{exact: r, recheck: recheck}
+	rec, e := b.Handle(ctx, r)
+	return rec.Phase, e
+}
+
+type boundModuleRequestVerifier struct {
+	exact   resilienceModuleBrokerRequest
+	recheck func(context.Context) error
+}
+
+func (v boundModuleRequestVerifier) VerifyModuleRequest(ctx context.Context, r resilienceModuleBrokerRequest) error {
+	if r != v.exact || v.recheck == nil {
+		return moduleupdate.ErrDenied
+	}
+	return v.recheck(ctx)
+}
+func moduleOwnerPolicyBinding(p resilienceModuleBrokerPolicy) (moduleupdate.OwnerPolicyBinding, error) {
+	ph, e := jsonSHA256(p)
+	if e != nil {
+		return moduleupdate.OwnerPolicyBinding{}, e
+	}
+	mh, e := jsonSHA256(p.Manifest)
+	if e != nil {
+		return moduleupdate.OwnerPolicyBinding{}, e
+	}
+	return moduleupdate.OwnerPolicyBinding{Revision: "policy-" + ph, ManifestSHA256: mh}, nil
+}
+
+var _ moduleupdate.OwnerInvocationExecutor = resilienceModuleBroker{}

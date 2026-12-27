@@ -53,9 +53,6 @@ func fixtureModuleBroker(t *testing.T) (resilienceModuleBroker, *bridgeExecutor,
 		repository: store.Repository, operator: store.Operator, witness: store.Witness, now: time.Now,
 		verifier: fixtureModuleVerifier(func(context.Context, resilienceModuleBrokerRequest) error {
 			authCalls++
-			if held {
-				t.Fatal("authentication after lock acquisition")
-			}
 			return nil
 		}),
 		factory: fixtureModuleFactory(func(_ context.Context, _ resilienceModuleBrokerPolicy, s resilienceModuleJournalStore) (moduleupdate.Executor, error) {
@@ -83,12 +80,12 @@ func TestResilienceStackModuleBrokerActualSharedScopeAndIdempotence(t *testing.T
 	b, exec, held, auth := fixtureModuleBroker(t)
 	r := resilienceModuleBrokerRequest{Action: "begin", OperationID: "op-broker", ModuleID: "core", ReleaseID: "release-v2"}
 	answer, e := b.Handle(context.Background(), r)
-	if e != nil || answer.Phase != moduleupdate.Committed || *held || *auth != 1 {
+	if e != nil || answer.Phase != moduleupdate.Committed || *held || *auth != 2 {
 		t.Fatalf("broker failed %v %v", answer.Phase, e)
 	}
 	effects := len(exec.actions)
 	answer, e = b.Handle(context.Background(), r)
-	if e != nil || answer.Phase != moduleupdate.Committed || len(exec.actions) != effects || *auth != 2 || *held {
+	if e != nil || answer.Phase != moduleupdate.Committed || len(exec.actions) != effects || *auth != 4 || *held {
 		t.Fatal("duplicate caused effect or skipped owner authentication")
 	}
 }
@@ -135,5 +132,45 @@ func TestResilienceStackModuleBrokerFailClosedBeforeEffect(t *testing.T) {
 				t.Fatalf("dangerous operation admitted: %v", e)
 			}
 		})
+	}
+}
+
+func TestResilienceStackModuleBrokerBoundOwnerProofInsideSharedLock(t *testing.T) {
+	b, exec, held, _ := fixtureModuleBroker(t)
+	// Obtain the same protected policy as the installed OwnerPolicy would.
+	// The test uses the lock fixture only; never acquires the real root lock.
+	unlock, e := b.lock()
+	if e != nil {
+		t.Fatal(e)
+	}
+	p, e := b.loadPolicy()
+	unlock()
+	if e != nil {
+		t.Fatal(e)
+	}
+	binding, e := moduleOwnerPolicyBinding(p)
+	if e != nil {
+		t.Fatal(e)
+	}
+	calls := 0
+	invoke := moduleupdate.OwnerInvocation{Operation: moduleupdate.OwnerBegin, Request: moduleupdate.Request{OperationID: "op-exact-proof", ModuleID: "core", ReleaseID: "release-v2"}}
+	recheck := func(context.Context) error {
+		calls++
+		if calls == 1 && *held {
+			t.Fatal("peer should first be checked before lock")
+		}
+		if calls == 2 && !*held {
+			t.Fatal("peer not checked after shared lock")
+		}
+		return nil
+	}
+	wrong := binding
+	wrong.Revision = "policy-" + strings.Repeat("e", 64)
+	if _, e = b.ExecuteOwnerInvocation(context.Background(), invoke, wrong, recheck); e == nil || len(exec.actions) != 0 || *held {
+		t.Fatal("nonmatching owner policy admitted")
+	}
+	calls = 0
+	if phase, e := b.ExecuteOwnerInvocation(context.Background(), invoke, binding, recheck); e != nil || phase != moduleupdate.Committed || calls != 2 || *held {
+		t.Fatalf("valid owner proof did not bind exact shared transaction: %s %v", phase, e)
 	}
 }
