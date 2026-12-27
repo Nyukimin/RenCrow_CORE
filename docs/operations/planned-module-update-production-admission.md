@@ -121,3 +121,35 @@ must not require another OS administrator password.
 Until these gates are implemented and positively proved, leave production
 authorization disabled. The real isolated fixture is evidence for the
 native privileged path, not authority to widen that path to production.
+
+## Verification branch follow-up: durable file store and scoped continuation
+
+The follow-up code adds a descriptor-protected Unix single-pointer store.
+It uses an immutable canonical generation file, a durable pending old/new
+pointer witness before atomic replacement, directory fsync, and exact
+old/new reconciliation after interruption. Divergent or corrupt files,
+wrong modes, symlinks, hard links, ACL violations, forged predecessors and
+unknown settlement fail closed. Tests use an actual private non-root
+filesystem fixture, including interrupted before/after-rename recovery
+with a fresh reader. This does not test a physical power loss or create
+the root production store. The real monitor's exclusive root lock,
+genesis provisioning and production catalog wiring still have to be
+verified together.
+
+There is also a separate CORE-only retained-work contract. It admits
+only an authoritative complete, sealed census whose external work has
+either a genuine terminal receipt or an independently durable exact
+CORE checkpoint linked to the same non-target Gateway's exclusive
+operation custody, with no re-dispatch. The same Gateway PID/epoch/image
+must be witnessed immediately before and after the CORE transition;
+duplicates, stale/unknown work, mismatched epochs, missing durable
+custody/checkpoint and plans that also stop the Gateway are rejected.
+This is not the physical engine drain contract, and cannot assert that
+all other CORE process work was attested.
+
+The latter permits a future CORE-only update without needlessly waiting
+for unrelated Gateway/model work, but requires actual durable per-request
+ownership and continuation adapters. Existing HTTP completion, active counts
+or a closed stream do not constitute a real terminal or custody receipt.
+No production authorization may be enabled until those adapters and the
+remaining owner domains are verified with actual work.
