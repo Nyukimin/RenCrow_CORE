@@ -181,3 +181,19 @@ loaded-image/birth-epoch evidence. A user-owned writable image can change
 outside the observer's control; these are point-in-time file observations,
 not a proof of arbitrary process memory or model completion. No lifecycle
 or root-policy mutation is permitted for an observed-only service.
+
+For existing group-writable ancestor directories of ProtectedOnly services,
+the protected policy may explicitly list exact canonical ancestor path →
+expected numeric GID in Installed.GroupWritableAncestors or
+PlistGroupWritableAncestors. Each listed path must be an actual ancestor
+(including the immediate parent) and is verified on every descriptor walk:
+owner is root or the declared path owner, group-write is present, GID is
+exact, world-write is absent, and the existing no-grant ACL requirement
+holds. Missing, extra, stale, mismatched, wildcard, symlink or unapproved
+group entries fail closed. These declarations do not apply to the image
+file itself, an update target, candidate, policy, or backup directory.
+They grant observation only and cannot authorize mutation. The fixed
+loaded-image path and descriptor identity/hash/ctime are rechecked before
+and after the external process witness; a group-authorized writer remains
+capable of changing the tree outside observation, so no stronger continuous
+immutability or physical model completion guarantee is inferred.

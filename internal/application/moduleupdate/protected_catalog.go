@@ -26,24 +26,26 @@ const maxProtectedCatalogBytes = 2 << 20
 // All policy fields originate in an independently owner-approved root-owned
 // policy file. No external management request includes these fields.
 type ProtectedFileSpec struct {
-	Directory     string
-	Name          string
-	OwnerUID, GID int
-	PathOwnerUID  *int `json:",omitempty"`
+	Directory              string
+	Name                   string
+	OwnerUID, GID          int
+	PathOwnerUID           *int           `json:",omitempty"`
+	GroupWritableAncestors map[string]int `json:",omitempty"`
 }
 type ProtectedRelease struct {
 	Candidate ProtectedFileSpec
 	Adopted   ArtifactRecord
 }
 type ProtectedServicePolicy struct {
-	Binding         LaunchBinding
-	Installed       ProtectedFileSpec
-	RunUID          int
-	PlistOwnerUID   *int `json:",omitempty"`
-	Allowed         map[string]Identity
-	ObservedBuilds  map[string]ArtifactRecord
-	Updates         map[string]ProtectedRelease
-	BackupDirectory string
+	Binding                     LaunchBinding
+	Installed                   ProtectedFileSpec
+	RunUID                      int
+	PlistOwnerUID               *int           `json:",omitempty"`
+	PlistGroupWritableAncestors map[string]int `json:",omitempty"`
+	Allowed                     map[string]Identity
+	ObservedBuilds              map[string]ArtifactRecord
+	Updates                     map[string]ProtectedRelease
+	BackupDirectory             string
 }
 type ProtectedCatalogPolicy struct {
 	Schema, ManifestSHA256 string
@@ -188,13 +190,15 @@ func validSpec(s ProtectedFileSpec) bool {
 	return canonicalAbsolute(s.Directory) && validEntry(s.Name) && s.OwnerUID >= 0 && s.GID >= 0 && (s.PathOwnerUID == nil || *s.PathOwnerUID >= 0)
 }
 func (c *ProtectedCatalog) openDir(path string, private bool) (*os.File, error) {
-	return c.openDirObserved(path, private, c.owner, false)
+	return c.openDirObserved(path, private, c.owner, false, nil)
 }
-func (c *ProtectedCatalog) openDirObserved(path string, private bool, expectedOwner int, readonly bool) (*os.File, error) {
-	if !canonicalAbsolute(path) {
+func (c *ProtectedCatalog) openDirObserved(path string, private bool, expectedOwner int, readonly bool, allowedGroups map[string]int) (*os.File, error) {
+	if !canonicalAbsolute(path) || !validGroupAncestors(path, readonly, allowedGroups) || private && len(allowedGroups) != 0 {
 		return nil, ErrDenied
 	}
 	var current *os.File
+	currentPath := "/"
+	seenGroups := map[string]bool{}
 	var parts []string
 	if c.anchor != nil {
 		rel, err := filepath.Rel(c.anchorPath, path)
@@ -207,6 +211,7 @@ func (c *ProtectedCatalog) openDirObserved(path string, private bool, expectedOw
 		}
 		unix.CloseOnExec(fd)
 		current = os.NewFile(uintptr(fd), "fixture-anchor")
+		currentPath = c.anchorPath
 		if rel != "." {
 			parts = strings.Split(rel, string(filepath.Separator))
 		}
@@ -219,7 +224,7 @@ func (c *ProtectedCatalog) openDirObserved(path string, private bool, expectedOw
 		parts = strings.Split(strings.TrimPrefix(path, "/"), "/")
 	}
 	// Every generation of descriptor is secured before the next openat.
-	if err := c.checkObservationDirectory(current, expectedOwner, readonly); err != nil {
+	if err := c.checkObservationDirectory(current, expectedOwner, readonly, currentPath, allowedGroups, seenGroups); err != nil {
 		current.Close()
 		return nil, err
 	}
@@ -238,7 +243,8 @@ func (c *ProtectedCatalog) openDirObserved(path string, private bool, expectedOw
 			return nil, err
 		}
 		current = os.NewFile(uintptr(fd), part)
-		if err = c.checkObservationDirectory(current, expectedOwner, readonly); err != nil {
+		currentPath = filepath.Join(currentPath, part)
+		if err = c.checkObservationDirectory(current, expectedOwner, readonly, currentPath, allowedGroups, seenGroups); err != nil {
 			current.Close()
 			return nil, err
 		}
@@ -246,6 +252,10 @@ func (c *ProtectedCatalog) openDirObserved(path string, private bool, expectedOw
 			current.Close()
 			return nil, err
 		}
+	}
+	if len(seenGroups) != len(allowedGroups) {
+		current.Close()
+		return nil, ErrDenied
 	}
 	if private {
 		if _, err := directoryID(current, c.owner, true); err != nil {
@@ -256,24 +266,57 @@ func (c *ProtectedCatalog) openDirObserved(path string, private bool, expectedOw
 	return current, nil
 }
 
-// A root-approved observation-only component may reside in its declared
-// user's directory tree, but no ancestor may be writable by group/others.
-func (c *ProtectedCatalog) checkObservationDirectory(f *os.File, expectedOwner int, readonly bool) error {
-	if _, err := directoryID(f, c.owner, false); err == nil {
-		return nil
+// Group writable ancestors are permitted only by an exact, protected
+// pathname-to-GID declaration for an observation-only path. Every declaration
+// must actually be an ancestor, and the observed GID and group-write bit must
+// match. No wildcard, world-write, owner mismatch, or mutation authority.
+func validGroupAncestors(path string, readonly bool, groups map[string]int) bool {
+	if len(groups) > 0 && !readonly {
+		return false
 	}
-	if !readonly || expectedOwner == c.owner {
+	for ancestor, gid := range groups {
+		if gid < 0 || !canonicalAbsolute(ancestor) {
+			return false
+		}
+		rel, err := filepath.Rel(ancestor, path)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, "../") || filepath.IsAbs(rel) {
+			return false
+		}
+	}
+	return true
+}
+func (c *ProtectedCatalog) checkObservationDirectory(f *os.File, expectedOwner int, readonly bool, path string, groups map[string]int, seen map[string]bool) error {
+	if f == nil {
 		return ErrDenied
 	}
-	_, err := directoryID(f, expectedOwner, false)
-	return err
+	st := unix.Stat_t{}
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		return err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Mode&0o002 != 0 {
+		return ErrDenied
+	}
+	owner := int(st.Uid)
+	if owner != c.owner && (!readonly || owner != expectedOwner) {
+		return ErrDenied
+	}
+	gid, declared := groups[path]
+	if declared {
+		if !readonly || int(st.Gid) != gid || st.Mode&0o020 == 0 {
+			return ErrDenied
+		}
+		seen[path] = true
+	} else if st.Mode&0o020 != 0 {
+		return ErrDenied
+	}
+	return nil
 }
 func (c *ProtectedCatalog) readonly(id string) bool {
 	service, ok := c.manifest.Services[id]
 	return ok && c.manifest.Modules[service.ModuleID].ProtectedOnly && len(c.policy.Services[id].Updates) == 0 && c.policy.Services[id].BackupDirectory == ""
 }
 func (c *ProtectedCatalog) openRef(spec ProtectedFileSpec, private bool) (FileRef, error) {
-	if !validSpec(spec) || spec.PathOwnerUID != nil && *spec.PathOwnerUID != c.owner {
+	if !validSpec(spec) || len(spec.GroupWritableAncestors) != 0 || spec.PathOwnerUID != nil && *spec.PathOwnerUID != c.owner {
 		return FileRef{}, ErrDenied
 	}
 	d, err := c.openDir(spec.Directory, private)
@@ -313,7 +356,7 @@ func (c *ProtectedCatalog) validatePlist(b LaunchBinding) error {
 	if !readonly && entry.PlistOwnerUID != nil && *entry.PlistOwnerUID != c.owner {
 		return ErrDenied
 	}
-	d, err := c.openDirObserved(filepath.Dir(b.PlistPath), false, owner, readonly)
+	d, err := c.openDirObserved(filepath.Dir(b.PlistPath), false, owner, readonly, entry.PlistGroupWritableAncestors)
 	if err != nil {
 		return err
 	}
@@ -344,6 +387,9 @@ func validateProtectedPolicy(p ProtectedCatalogPolicy, m Manifest) error {
 			return ErrDenied
 		}
 		readonly := m.Modules[s.ModuleID].ProtectedOnly
+		if !validGroupAncestors(entry.Installed.Directory, readonly, entry.Installed.GroupWritableAncestors) || !validGroupAncestors(filepath.Dir(entry.Binding.PlistPath), readonly, entry.PlistGroupWritableAncestors) {
+			return ErrDenied
+		}
 		if readonly {
 			if len(entry.Updates) != 0 || entry.BackupDirectory != "" || entry.PlistOwnerUID == nil || *entry.PlistOwnerUID < 0 {
 				return ErrDenied
@@ -390,7 +436,7 @@ func validateProtectedPolicy(p ProtectedCatalogPolicy, m Manifest) error {
 		for rid, release := range entry.Updates {
 			mod := m.Modules[s.ModuleID]
 			selection, ok := mod.Releases[rid]
-			if !ok || !validSpec(release.Candidate) || !validEntry(release.Candidate.Name) {
+			if !ok || !validSpec(release.Candidate) || len(release.Candidate.GroupWritableAncestors) != 0 || !validEntry(release.Candidate.Name) {
 				return ErrDenied
 			}
 			art, ok := selection.Artifacts[id]

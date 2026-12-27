@@ -473,3 +473,138 @@ func TestProtectedOnlyDarwinDenyOnlyACLIsObservationOnly(t *testing.T) {
 		t.Fatal("mutable target deny ACL accepted")
 	}
 }
+
+func enableDeclaredGroupAncestor(t *testing.T, f *protectedFixture) string {
+	t.Helper()
+	enableProtectedOnly(f)
+	e := f.policy.Services["observe"]
+	dir := e.Installed.Directory
+	if err := os.Chmod(dir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	e.Installed.GroupWritableAncestors = map[string]int{dir: os.Getgid()}
+	f.policy.Services["observe"] = e
+	return dir
+}
+func TestProtectedOnlyExactGroupWritableAncestor(t *testing.T) {
+	f := newProtectedFixture(t)
+	dir := enableDeclaredGroupAncestor(t, &f)
+	f.write(t)
+	c, err := f.load(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	o, err := c.OpenObserved(ctx, f.policy.Services["observe"].Binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.Release()
+	if o.Revalidate(ctx) != nil {
+		t.Fatal("explicit safe group ancestor failed witness")
+	}
+	req := f.request
+	req.ModuleID = "observe"
+	if err = c.AuthorizeRelease(ctx, req); !errors.Is(err, ErrDenied) {
+		t.Fatal("observation-only update authorized")
+	}
+	if err = os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if o.Revalidate(ctx) == nil {
+		t.Fatal("world-write drift did not invalidate witness")
+	}
+}
+func TestProtectedGroupWritableAncestorRejectsUnapprovedAndWrongIdentity(t *testing.T) {
+	cases := map[string]func(*protectedFixture, string){
+		"wrong group": func(f *protectedFixture, dir string) {
+			e := f.policy.Services["observe"]
+			e.Installed.GroupWritableAncestors[dir] = os.Getgid() + 1
+			f.policy.Services["observe"] = e
+		},
+		"undeclared group-write": func(f *protectedFixture, _ string) {
+			e := f.policy.Services["observe"]
+			e.Installed.GroupWritableAncestors = nil
+			f.policy.Services["observe"] = e
+		},
+		"world write": func(f *protectedFixture, dir string) { _ = os.Chmod(dir, 0o777) },
+		"extra nonancestor": func(f *protectedFixture, _ string) {
+			e := f.policy.Services["observe"]
+			e.Installed.GroupWritableAncestors[filepath.Join(f.root, "candidate")] = os.Getgid()
+			f.policy.Services["observe"] = e
+		},
+		"unexpected group-write sibling ancestor": func(f *protectedFixture, dir string) {
+			e := f.policy.Services["observe"]
+			nested := filepath.Join(dir, "nested")
+			_ = os.Mkdir(nested, 0o775)
+			_ = os.Chmod(nested, 0o775)
+			_ = os.Rename(filepath.Join(dir, "binary"), filepath.Join(nested, "binary"))
+			e.Installed.Directory = nested
+			f.policy.Services["observe"] = e
+		},
+		"mutable target allowance": func(f *protectedFixture, _ string) {
+			e := f.policy.Services["target"]
+			e.Installed.GroupWritableAncestors = map[string]int{e.Installed.Directory: os.Getgid()}
+			_ = os.Chmod(e.Installed.Directory, 0o775)
+			f.policy.Services["target"] = e
+		},
+		"candidate allowance": func(f *protectedFixture, _ string) {
+			e := f.policy.Services["target"]
+			r := e.Updates["approved"]
+			r.Candidate.GroupWritableAncestors = map[string]int{r.Candidate.Directory: os.Getgid()}
+			e.Updates["approved"] = r
+			f.policy.Services["target"] = e
+		},
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newProtectedFixture(t)
+			dir := enableDeclaredGroupAncestor(t, &f)
+			mutate(&f, dir)
+			f.write(t)
+			if _, err := f.load(t); err == nil {
+				t.Fatal("invalid group path accepted")
+			}
+		})
+	}
+	f := newProtectedFixture(t)
+	// The same owned synthetic fd is treated as a foreign owner relative to
+	// the two different expected UID values; no actual ownership is changed.
+	bogus := &ProtectedCatalog{owner: f.owner + 1}
+	if err := bogus.checkObservationDirectory(f.anchor, f.owner+2, true, f.root, nil, map[string]bool{}); err == nil {
+		t.Fatal("foreign owner accepted")
+	}
+}
+func TestProtectedOnlyPlistGroupAncestorOnly(t *testing.T) {
+	f := newProtectedFixture(t)
+	enableProtectedOnly(&f)
+	e := f.policy.Services["observe"]
+	dir := filepath.Join(f.root, "observe-plist")
+	if err := os.Mkdir(dir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	next := filepath.Join(dir, "fixture.plist")
+	if err := os.Rename(e.Binding.PlistPath, next); err != nil {
+		t.Fatal(err)
+	}
+	e.Binding.PlistPath = next
+	e.PlistGroupWritableAncestors = map[string]int{dir: os.Getgid()}
+	f.policy.Services["observe"] = e
+	f.write(t)
+	c, err := f.load(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Service(context.Background(), f.manifest.Services["observe"]); err != nil {
+		t.Fatal(err)
+	}
+	e.PlistGroupWritableAncestors = nil
+	f.policy.Services["observe"] = e
+	f.write(t)
+	if _, err := f.load(t); err == nil {
+		t.Fatal("undeclared plist group-write accepted")
+	}
+}

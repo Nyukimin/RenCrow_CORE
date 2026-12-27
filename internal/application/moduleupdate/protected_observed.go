@@ -30,7 +30,7 @@ func (c *ProtectedCatalog) openObservation(spec ProtectedFileSpec, readonly bool
 	if !readonly && spec.PathOwnerUID != nil && *spec.PathOwnerUID != c.owner {
 		return nil, observationStamp{}, ErrDenied
 	}
-	dir, err := c.openDirObserved(spec.Directory, false, owner, readonly)
+	dir, err := c.openDirObserved(spec.Directory, false, owner, readonly, spec.GroupWritableAncestors)
 	if err != nil {
 		return nil, observationStamp{}, err
 	}
