@@ -28,6 +28,13 @@ var ErrBoardCommunicationCompositionUnavailable = errors.New("BOARD communicatio
 
 const boardInboxQueueSnapshotLimit = 5000
 
+const (
+	// An exact canonical mismatch is not a transient timeout. Preserve the
+	// unacknowledged item, avoid hot retry, and let other valid work progress.
+	boardInboxStructuralRetryBase = 5 * time.Minute
+	boardInboxStructuralRetryMax  = 30 * time.Minute
+)
+
 type scheduledBoardInboxQueueItem struct {
 	WorkID    string
 	Title     string
@@ -107,17 +114,19 @@ type boardCommunicationCompositionDeps struct {
 }
 
 type boardCommunicationComposition struct {
-	deps                boardCommunicationCompositionDeps
-	ownerMio            *conversationruntime.BoardOwnerRequestRuntime
-	ownerAgent          *conversationruntime.BoardOwnerRequestRuntime
-	ownerRequestActorID string
-	peerMio             *conversationruntime.Runtime
-	peerResponder       *agent.BoardPeerChatRuntime
-	peerOwner           boardInboxOwner
-	boardClient         *boardcommunication.Client
-	ownerPendingAfter   modulecore.EventSeq
-	deferredMu          sync.Mutex
-	deferredInboxItems  map[string]time.Time
+	deps                        boardCommunicationCompositionDeps
+	ownerMio                    *conversationruntime.BoardOwnerRequestRuntime
+	ownerAgent                  *conversationruntime.BoardOwnerRequestRuntime
+	ownerRequestActorID         string
+	peerMio                     *conversationruntime.Runtime
+	peerResponder               *agent.BoardPeerChatRuntime
+	peerOwner                   boardInboxOwner
+	boardClient                 *boardcommunication.Client
+	ownerPendingAfter           modulecore.EventSeq
+	deferredMu                  sync.Mutex
+	deferredInboxItems          map[string]time.Time
+	structuralInboxFailures     map[string]uint8
+	yieldAfterStructuralFailure bool
 }
 
 func newBoardCommunicationComposition(deps boardCommunicationCompositionDeps) (*boardCommunicationComposition, error) {
@@ -779,7 +788,8 @@ func (c *boardCommunicationComposition) PlanScheduledBoardWork(ctx context.Conte
 		return agentheartbeat.Work{}, false, err
 	}
 
-	item, priority, found, err := nextScheduledBoardInboxItemSkippingWithPriorityFilter(ctx, c.boardClient, c.deps.InboxScope, c.deferredInboxSnapshot(), c.scheduledBoardInboxPriority)
+	deferred, structural, yield := c.boardInboxSelectionSnapshot()
+	item, priority, found, err := nextScheduledBoardInboxItemWithRetryPreference(ctx, c.boardClient, c.deps.InboxScope, deferred, c.scheduledBoardInboxPriority, structural, yield)
 	if err != nil || !found {
 		return agentheartbeat.Work{}, found, err
 	}
@@ -789,7 +799,14 @@ func (c *boardCommunicationComposition) PlanScheduledBoardWork(ctx context.Conte
 			if boardWorkStopRequested(stop) {
 				return nil
 			}
+			// A plan can be discarded by the actor scheduler. Consume the
+			// regular-work opportunity only when its existing runner starts.
+			c.beginScheduledBoardInboxItem(item.ItemID)
 			due, err := handleBoardInboxItemWithStop(runCtx, c.boardClient, c.peerOwner, c.deps.InboxScope, item, stop)
+			if errors.Is(err, ErrBoardInboxCanonicalMismatch) {
+				c.deferStructuralBoardInboxItem(item.ItemID)
+				return err
+			}
 			if errors.Is(err, boardcommunication.ErrClaimActive) {
 				c.deferBoardInboxItem(item.ItemID, due)
 				return nil
@@ -805,14 +822,19 @@ func (c *boardCommunicationComposition) PlanScheduledBoardWork(ctx context.Conte
 				c.deferBoardInboxItem(item.ItemID, due)
 				return nil
 			}
-			c.clearDeferredBoardInboxItem(item.ItemID)
+			// A cooperative stop is not a repair/completion observation.
+			if !boardWorkStopRequested(stop) {
+				c.clearDeferredBoardInboxItem(item.ItemID)
+			}
 			return err
 		},
 	}, true, nil
 }
 
-// ReadScheduledBoardInboxQueue returns eligible pending Inbox preview metadata in the
-// same priority order used by PlanScheduledBoardWork. It never reads a thread,
+// ReadScheduledBoardInboxQueue returns eligible pending Inbox preview metadata
+// in the canonical base priority/FIFO order, with not_before retry metadata.
+// The work planner may yield one ordinary opportunity after a structural
+// failure even when its retry delay has elapsed. It never reads a thread,
 // claims an item, acknowledges it, or invokes the body_read-producing Inbox
 // API. BOARD supplies only a bounded title excerpt and routing metadata.
 func (c *boardCommunicationComposition) ReadScheduledBoardInboxQueue(ctx context.Context, actorID string) ([]scheduledBoardInboxQueueItem, error) {
@@ -958,13 +980,33 @@ func nextScheduledBoardInboxItemSkippingWithPriorityFilter(
 	deferred map[string]time.Time,
 	priorityFilter func(context.Context, boardcommunication.InboxItem) (domaintask.Priority, bool, error),
 ) (boardcommunication.InboxItem, domaintask.Priority, bool, error) {
+	return nextScheduledBoardInboxItemWithRetryPreference(ctx, client, scope, deferred, priorityFilter, nil, false)
+}
+
+// The ordinary and retry choices are made in one complete canonical Inbox
+// scan, preserving all existing scope/priority checks and body-read semantics.
+// No second fetch, ACK, claim or new permission is needed for fairness.
+func nextScheduledBoardInboxItemWithRetryPreference(
+	ctx context.Context,
+	client *boardcommunication.Client,
+	scope boardInboxScope,
+	deferred map[string]time.Time,
+	priorityFilter func(context.Context, boardcommunication.InboxItem) (domaintask.Priority, bool, error),
+	structural map[string]bool,
+	yieldOrdinary bool,
+) (boardcommunication.InboxItem, domaintask.Priority, bool, error) {
 	if ctx == nil || client == nil || !validBoardInboxScope(scope) {
 		return boardcommunication.InboxItem{}, domaintask.PriorityNormal, false, ErrBoardInboxInvalidScope
 	}
 	cursor := ""
 	visited := make(map[string]struct{})
-	var selected boardcommunication.InboxItem
-	selectedPriority := domaintask.PriorityNormal
+	var selected, regular boardcommunication.InboxItem
+	selectedPriority, regularPriority := domaintask.PriorityNormal, domaintask.PriorityNormal
+	earlier := func(item, existing boardcommunication.InboxItem, priority, existingPriority domaintask.Priority) bool {
+		return existing.ItemID == "" || boardInboxPriorityHigher(priority, existingPriority) ||
+			(priority == existingPriority && (item.CreatedAt.Before(existing.CreatedAt) ||
+				(item.CreatedAt.Equal(existing.CreatedAt) && item.ItemID < existing.ItemID)))
+	}
 	for pageCount := 0; pageCount < 256; pageCount++ {
 		if err := ctx.Err(); err != nil {
 			return boardcommunication.InboxItem{}, domaintask.PriorityNormal, false, err
@@ -989,14 +1031,22 @@ func nextScheduledBoardInboxItemSkippingWithPriorityFilter(
 					continue
 				}
 			}
-			if selected.ItemID == "" || boardInboxPriorityHigher(priority, selectedPriority) ||
-				(priority == selectedPriority && (item.CreatedAt.Before(selected.CreatedAt) ||
-					(item.CreatedAt.Equal(selected.CreatedAt) && item.ItemID < selected.ItemID))) {
-				selected = item
-				selectedPriority = priority
+			if earlier(item, selected, priority, selectedPriority) {
+				selected, selectedPriority = item, priority
+			}
+			if yieldOrdinary && !structural[item.ItemID] && earlier(item, regular, priority, regularPriority) {
+				regular, regularPriority = item, priority
 			}
 		}
 		if page.NextCursor == "" {
+			// After a structural failure, give one non-failed eligible
+			// request a turn, even if the failed item's backoff expired
+			// while the actor was unavailable. Ordinary priority/FIFO is
+			// unchanged within that class. Retry remains eligible after
+			// that opportunity, or when there is no ordinary request.
+			if yieldOrdinary && regular.ItemID != "" {
+				return regular, regularPriority, true, nil
+			}
 			return selected, selectedPriority, selected.ItemID != "", nil
 		}
 		if page.NextCursor == cursor {
@@ -1086,8 +1136,13 @@ func (c *boardCommunicationComposition) scheduledReplyCanonicalParent(ctx contex
 }
 
 func (c *boardCommunicationComposition) deferredInboxSnapshot() map[string]time.Time {
+	d, _, _ := c.boardInboxSelectionSnapshot()
+	return d
+}
+
+func (c *boardCommunicationComposition) boardInboxSelectionSnapshot() (map[string]time.Time, map[string]bool, bool) {
 	if c == nil {
-		return nil
+		return nil, nil, false
 	}
 	c.deferredMu.Lock()
 	defer c.deferredMu.Unlock()
@@ -1097,11 +1152,70 @@ func (c *boardCommunicationComposition) deferredInboxSnapshot() map[string]time.
 			delete(c.deferredInboxItems, id)
 		}
 	}
-	copyOfDeferred := make(map[string]time.Time, len(c.deferredInboxItems))
+	deferred := make(map[string]time.Time, len(c.deferredInboxItems))
 	for id, due := range c.deferredInboxItems {
-		copyOfDeferred[id] = due
+		deferred[id] = due
 	}
-	return copyOfDeferred
+	structural := make(map[string]bool, len(c.structuralInboxFailures))
+	for id := range c.structuralInboxFailures {
+		structural[id] = true
+	}
+	return deferred, structural, c.yieldAfterStructuralFailure
+}
+
+func (c *boardCommunicationComposition) beginScheduledBoardInboxItem(itemID string) {
+	if c == nil || itemID == "" {
+		return
+	}
+	c.deferredMu.Lock()
+	defer c.deferredMu.Unlock()
+	if _, failed := c.structuralInboxFailures[itemID]; !failed {
+		c.yieldAfterStructuralFailure = false
+	}
+}
+
+func (c *boardCommunicationComposition) deferStructuralBoardInboxItem(itemID string) {
+	if c == nil || itemID == "" {
+		return
+	}
+	c.deferredMu.Lock()
+	defer c.deferredMu.Unlock()
+	if c.deferredInboxItems == nil {
+		c.deferredInboxItems = make(map[string]time.Time)
+	}
+	if c.structuralInboxFailures == nil {
+		c.structuralInboxFailures = make(map[string]uint8)
+	}
+	attempts, exists := c.structuralInboxFailures[itemID]
+	// Bound the scheduling hint, not the durable Inbox. If saturation occurs,
+	// a new mismatch is still delayed; no item is discarded/acknowledged.
+	if !exists && len(c.structuralInboxFailures) >= boardInboxQueueSnapshotLimit {
+		victim := ""
+		now := time.Now().UTC()
+		for id := range c.structuralInboxFailures {
+			if !c.deferredInboxItems[id].After(now) && (victim == "" || id < victim) {
+				victim = id
+			}
+		}
+		if victim != "" {
+			delete(c.structuralInboxFailures, victim)
+		}
+	}
+	if attempts < 4 {
+		attempts++
+	}
+	delay := boardInboxStructuralRetryBase
+	for i := uint8(1); i < attempts; i++ {
+		delay *= 2
+	}
+	if delay > boardInboxStructuralRetryMax {
+		delay = boardInboxStructuralRetryMax
+	}
+	if exists || len(c.structuralInboxFailures) < boardInboxQueueSnapshotLimit {
+		c.structuralInboxFailures[itemID] = attempts
+	}
+	c.deferredInboxItems[itemID] = time.Now().UTC().Add(delay)
+	c.yieldAfterStructuralFailure = true
 }
 
 func (c *boardCommunicationComposition) deferBoardInboxItem(itemID string, due time.Time) {
@@ -1125,6 +1239,10 @@ func (c *boardCommunicationComposition) clearDeferredBoardInboxItem(itemID strin
 	}
 	c.deferredMu.Lock()
 	delete(c.deferredInboxItems, itemID)
+	delete(c.structuralInboxFailures, itemID)
+	if len(c.structuralInboxFailures) == 0 {
+		c.yieldAfterStructuralFailure = false
+	}
 	c.deferredMu.Unlock()
 }
 
