@@ -90,3 +90,39 @@ unsigned char *fixture_sign_digest(SecKeyRef key,const unsigned char digest[32],
  unsigned char *p=copy_data(d,n,128);if(d)CFRelease(d);if(e)CFRelease(e);CFRelease(input);return p;
 }
 void fixture_release_key(SecKeyRef key){if(key)CFRelease(key);}
+
+#include <libproc.h>
+#include <sys/proc_info.h>
+#include <unistd.h>
+
+int fixture_root_parent(char *path,size_t n,uint64_t *sec,uint64_t *usec){
+ if(!path||n<PROC_PIDPATHINFO_MAXSIZE||!sec||!usec)return 0;
+ pid_t p=getppid();if(p<=1)return 0;
+ struct proc_bsdinfo a={0},b={0};
+ if(proc_pidinfo(p,PROC_PIDTBSDINFO,0,&a,sizeof(a))!=sizeof(a)||a.pbi_pid!=(uint32_t)p||a.pbi_uid!=0||a.pbi_ruid!=0)return 0;
+ if(proc_pidpath(p,path,(uint32_t)n)<=0)return 0;
+ if(proc_pidinfo(p,PROC_PIDTBSDINFO,0,&b,sizeof(b))!=sizeof(b)||getppid()!=p||b.pbi_pid!=a.pbi_pid||b.pbi_uid!=0||b.pbi_ruid!=0||a.pbi_start_tvsec!=b.pbi_start_tvsec||a.pbi_start_tvusec!=b.pbi_start_tvusec)return 0;
+ *sec=a.pbi_start_tvsec;*usec=a.pbi_start_tvusec;return (int)p;
+}
+int fixture_check_installer_image(const char *path){
+ if(!path||!*path)return 0;
+ SecStaticCodeRef code=NULL;SecRequirementRef rule=NULL;CFDictionaryRef info=NULL;int ok=0;
+ CFURLRef url=CFURLCreateFromFileSystemRepresentation(NULL,(const UInt8*)path,strlen(path),false);
+ if(!url)goto end;
+ if(SecStaticCodeCreateWithPath(url,kSecCSDefaultFlags,&code)!=errSecSuccess||!code)goto end;
+ if(SecRequirementCreateWithString(CFSTR("identifier \"com.rencrow.owner-module-update.fixture.installer\""),kSecCSDefaultFlags,&rule)!=errSecSuccess||!rule)goto end;
+ if(SecStaticCodeCheckValidity(code,kSecCSStrictValidate|kSecCSCheckAllArchitectures,rule)!=errSecSuccess)goto end;
+ if(SecCodeCopySigningInformation((SecCodeRef)code,kSecCSSigningInformation,&info)!=errSecSuccess||!info)goto end;
+ if(!equal(CFDictionaryGetValue(info,kSecCodeInfoIdentifier),CFSTR("com.rencrow.owner-module-update.fixture.installer")))goto end;
+ CFTypeRef f=CFDictionaryGetValue(info,kSecCodeInfoFlags);int64_t flags=0;
+ if(!f||CFGetTypeID(f)!=CFNumberGetTypeID()||!CFNumberGetValue(f,kCFNumberSInt64Type,&flags)||!(flags&kSecCodeSignatureRuntime)||!(flags&kSecCodeSignatureAdhoc)||CFDictionaryGetValue(info,kSecCodeInfoTeamIdentifier))goto end;
+ CFTypeRef ent=CFDictionaryGetValue(info,kSecCodeInfoEntitlementsDict);
+ if(ent){
+  if(CFGetTypeID(ent)!=CFDictionaryGetTypeID())goto end;
+  CFStringRef forbidden[]={CFSTR("com.apple.security.get-task-allow"),CFSTR("get-task-allow"),CFSTR("com.apple.security.cs.disable-library-validation"),CFSTR("com.apple.security.cs.allow-unsigned-executable-memory"),CFSTR("com.apple.security.cs.allow-dyld-environment-variables"),CFSTR("com.apple.security.cs.disable-executable-page-protection"),CFSTR("com.apple.security.cs.allow-jit"),CFSTR("com.apple.security.cs.debugger")};
+  for(size_t i=0;i<sizeof(forbidden)/sizeof(forbidden[0]);i++)if(CFDictionaryContainsKey(ent,forbidden[i]))goto end;
+ }
+ ok=1;
+end:
+ if(info)CFRelease(info);if(rule)CFRelease(rule);if(code)CFRelease(code);if(url)CFRelease(url);return ok;
+}

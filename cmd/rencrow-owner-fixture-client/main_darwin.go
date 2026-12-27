@@ -150,7 +150,7 @@ func digestFile(path string, protected bool, imageIdentity *string) (string, err
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return "", denied
 	}
-	if protected && path != "/Library/Application Support/RenCrow/owner-module-update-fixture/client" && path != "/Library/Application Support/RenCrow/owner-module-update-fixture/broker" {
+	if protected && path != "/Library/Application Support/RenCrow/owner-module-update-fixture/client" && path != "/Library/Application Support/RenCrow/owner-module-update-fixture/broker" && !rootInstallerPath.MatchString(path) {
 		return "", denied
 	}
 	fd, e = unix.Open("/", flags|unix.O_DIRECTORY, 0)
@@ -239,17 +239,25 @@ type fixtureKey interface {
 	Close()
 }
 type fixtureSigner struct {
-	key      fixtureKey
-	approved moduleupdate.OwnerInvocation
-	used     bool
+	key       fixtureKey
+	approved  moduleupdate.OwnerInvocation
+	used      bool
+	rootCheck func() bool
 }
 
 func (s *fixtureSigner) SignApprovedOwnerUpdate(ctx context.Context, i moduleupdate.OwnerInvocation, c moduleupdate.OwnerChallenge) ([]byte, error) {
 	if s.used || ctx.Err() != nil || i != s.approved || c.Invocation != i || !time.Now().Before(c.ExpiresAt) {
 		return nil, denied
 	}
+	if s.rootCheck != nil && !s.rootCheck() {
+		return nil, denied
+	}
 	s.used = true
-	return s.key.SignChallenge(c.Bytes())
+	sig, e := s.key.SignChallenge(c.Bytes())
+	if e != nil || (s.rootCheck != nil && !s.rootCheck()) || ctx.Err() != nil || !time.Now().Before(c.ExpiresAt) {
+		return nil, denied
+	}
+	return sig, nil
 }
 func publicSPKIBytes(b []byte) (string, error) {
 	if len(b) != 65 {
@@ -274,7 +282,8 @@ func spkiFingerprint(spki string) string {
 	return hex.EncodeToString(h[:])
 }
 func runMain() int {
-	adhoc := len(os.Args) == 2 && os.Args[1] == "--prepare-explicit-adhoc-fixture"
+	rootEnroll := len(os.Args) == 2 && os.Args[1] == "--prepare-root-enrolled-fixture"
+	adhoc := rootEnroll || (len(os.Args) == 2 && os.Args[1] == "--prepare-explicit-adhoc-fixture")
 	if len(os.Args) != 2 || (!adhoc && os.Args[1] != "--prepare-explicit-fixture") || os.Geteuid() == 0 {
 		fmt.Fprintln(os.Stderr, "fixture only: explicit approval required")
 		return 2
@@ -283,6 +292,13 @@ func runMain() int {
 	if e != nil || self.UID == 0 {
 		fmt.Fprintln(os.Stderr, denied)
 		return 1
+	}
+	var parent rootParentWitness
+	if rootEnroll {
+		parent, e = rootEnrollmentPreflight(self)
+		if e != nil {
+			return 1
+		}
 	}
 	key, e := createFixtureKey(adhoc)
 	if e != nil {
@@ -294,6 +310,12 @@ func runMain() int {
 	if e != nil {
 		fmt.Fprintln(os.Stderr, denied)
 		return 1
+	}
+	if rootEnroll {
+		checked, e := rootEnrollmentPreflight(self)
+		if e != nil || checked != parent {
+			return 1
+		}
 	}
 	if json.NewEncoder(os.Stdout).Encode(struct {
 		Self                  selfIdentity
@@ -313,6 +335,11 @@ func runMain() int {
 			input <- scanner.Text()
 		}
 	}()
+	if rootEnroll {
+		if runRootEnrollment(input, self, spki, key, parent) != nil {
+			return 1
+		}
+	}
 	next := func(want string) bool {
 		select {
 		case s, ok := <-input:
@@ -326,9 +353,18 @@ func runMain() int {
 	}
 	v := fixturePin{self: self, spki: spki}
 	run := func(i moduleupdate.OwnerInvocation) (moduleupdate.Phase, error) {
+		if rootEnroll {
+			checked, e := rootEnrollmentPreflight(self)
+			if e != nil || checked != parent {
+				return "", denied
+			}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		s := &fixtureSigner{key: key, approved: i}
+		if rootEnroll {
+			s.rootCheck = func() bool { checked, e := rootEnrollmentPreflight(self); return e == nil && checked == parent }
+		}
 		client, e := ownerxpc.OpenInstalledOwnerFixtureClient(ctx, v, s)
 		if e != nil {
 			return "", e
