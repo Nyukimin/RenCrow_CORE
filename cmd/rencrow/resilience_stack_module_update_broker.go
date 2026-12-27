@@ -99,11 +99,13 @@ func decodeModulePolicyObject(b []byte) (map[string]json.RawMessage, error) {
 }
 
 type resilienceModuleBrokerPolicy struct {
-	Schema           string                             `json:"schema"`
-	LaunchPlanSHA256 string                             `json:"launch_plan_sha256"`
-	Manifest         moduleupdate.Manifest              `json:"manifest"`
-	Bindings         map[string]resilienceModuleBinding `json:"bindings"`
-	BudgetSeconds    int                                `json:"budget_seconds"`
+	Schema                    string                             `json:"schema"`
+	LaunchPlanSHA256          string                             `json:"launch_plan_sha256"`
+	Manifest                  moduleupdate.Manifest              `json:"manifest"`
+	Bindings                  map[string]resilienceModuleBinding `json:"bindings"`
+	BudgetSeconds             int                                `json:"budget_seconds"`
+	ArtifactCatalogSHA256     string                             `json:"artifact_catalog_sha256,omitempty"`
+	RuntimeContinuityServices []string                           `json:"runtime_continuity_services,omitempty"`
 }
 
 func readResilienceModuleBrokerPolicy() (resilienceModuleBrokerPolicy, error) {
@@ -161,7 +163,7 @@ type resilienceModuleRequestVerifier interface {
 	VerifyModuleRequest(context.Context, resilienceModuleBrokerRequest) error
 }
 type resilienceModuleExecutorFactory interface {
-	PrepareModuleExecutor(context.Context, resilienceModuleBrokerPolicy, resilienceModuleJournalStore) (moduleupdate.Executor, error)
+	PrepareModuleExecutor(context.Context, resilienceModuleBrokerPolicy, *resilienceModuleJournalStore, moduleupdate.Request) (moduleupdate.Executor, error)
 }
 
 type resilienceModuleBroker struct {
@@ -219,7 +221,7 @@ func (a *heldResilienceModuleAuthority) TrustedManifest(ctx context.Context) (mo
 }
 func (b resilienceModuleBroker) Handle(ctx context.Context, r resilienceModuleBrokerRequest) (moduleupdate.Record, error) {
 	zero := moduleupdate.Record{}
-	if ctx == nil || ctx.Err() != nil || b.uid == nil || b.uid() != 0 || b.lock == nil || b.maintenance == nil || b.loadPlan == nil || b.loadPolicy == nil || b.repository == nil || b.operator == nil || b.witness == nil || b.verifier == nil || b.factory == nil || b.now == nil || !r.valid() {
+	if ctx == nil || ctx.Err() != nil || b.uid == nil || b.uid() != 0 || b.lock == nil || b.maintenance == nil || b.loadPlan == nil || b.loadPolicy == nil || b.repository == nil || b.operator == nil || b.verifier == nil || b.factory == nil || b.now == nil || !r.valid() {
 		return zero, moduleupdate.ErrDenied
 	}
 	if b.verifier.VerifyModuleRequest(ctx, r) != nil {
@@ -260,12 +262,12 @@ func (b resilienceModuleBroker) Handle(ctx context.Context, r resilienceModuleBr
 		return zero, moduleupdate.ErrDenied
 	}
 	store := resilienceModuleJournalStore{UID: 0, Plan: plan, Manifest: policy.Manifest, Bindings: policy.Bindings, Repository: b.repository, Operator: b.operator, Witness: b.witness, Now: b.now}
+	exec, e := b.factory.PrepareModuleExecutor(ctx, policy, &store, r.operation())
+	if e != nil || exec == nil || store.Witness == nil {
+		return zero, moduleupdate.ErrDenied
+	}
 	if _, _, _, e = store.boundPolicy(); e != nil {
 		return zero, e
-	}
-	exec, e := b.factory.PrepareModuleExecutor(ctx, policy, store)
-	if e != nil || exec == nil {
-		return zero, moduleupdate.ErrDenied
 	}
 	// Re-read the exact policy and plan after adapter preparation. A changed
 	// root policy is not resolved by adopting a newer unreviewed release.
@@ -277,10 +279,25 @@ func (b resilienceModuleBroker) Handle(ctx context.Context, r resilienceModuleBr
 	auth := &heldResilienceModuleAuthority{authenticated: true, alreadyHeld: true, manifest: policy.Manifest}
 	defer func() { auth.alreadyHeld = false }()
 	ctl := moduleupdate.Controller{Authority: auth, Store: store, Executor: exec, Budget: time.Duration(policy.BudgetSeconds) * time.Second}
+	var result moduleupdate.Record
 	if r.Action == "begin" {
-		return ctl.Begin(ctx, r.operation())
+		result, e = ctl.Begin(ctx, r.operation())
+	} else {
+		result, e = ctl.Recover(ctx, r.operation())
 	}
-	return ctl.Recover(ctx, r.operation())
+	if e != nil {
+		return result, e
+	}
+	// A real deployment factory keeps the owner ingress seal until the
+	// durable terminal receipt/monitor baseline have been committed. On a
+	// duplicate or recovery call, the same terminal receipt safely retries
+	// only the idempotent release, never the binary/process mutations.
+	if fin, ok := b.factory.(resilienceModulePostCommitRelease); ok {
+		if e = fin.ReleaseAfterCommit(ctx, result); e != nil {
+			return result, moduleupdate.ErrRecovery
+		}
+	}
+	return result, nil
 }
 
 // OwnerInvocationExecutor adapter for the independent challenge/peer broker.

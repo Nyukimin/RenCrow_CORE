@@ -16,10 +16,10 @@ func (f fixtureModuleVerifier) VerifyModuleRequest(ctx context.Context, r resili
 	return f(ctx, r)
 }
 
-type fixtureModuleFactory func(context.Context, resilienceModuleBrokerPolicy, resilienceModuleJournalStore) (moduleupdate.Executor, error)
+type fixtureModuleFactory func(context.Context, resilienceModuleBrokerPolicy, *resilienceModuleJournalStore, moduleupdate.Request) (moduleupdate.Executor, error)
 
-func (f fixtureModuleFactory) PrepareModuleExecutor(ctx context.Context, p resilienceModuleBrokerPolicy, s resilienceModuleJournalStore) (moduleupdate.Executor, error) {
-	return f(ctx, p, s)
+func (f fixtureModuleFactory) PrepareModuleExecutor(ctx context.Context, p resilienceModuleBrokerPolicy, s *resilienceModuleJournalStore, r moduleupdate.Request) (moduleupdate.Executor, error) {
+	return f(ctx, p, s, r)
 }
 func fixtureModuleBroker(t *testing.T) (resilienceModuleBroker, *bridgeExecutor, *bool, *int) {
 	t.Helper()
@@ -55,7 +55,7 @@ func fixtureModuleBroker(t *testing.T) (resilienceModuleBroker, *bridgeExecutor,
 			authCalls++
 			return nil
 		}),
-		factory: fixtureModuleFactory(func(_ context.Context, _ resilienceModuleBrokerPolicy, s resilienceModuleJournalStore) (moduleupdate.Executor, error) {
+		factory: fixtureModuleFactory(func(_ context.Context, _ resilienceModuleBrokerPolicy, s *resilienceModuleJournalStore, r moduleupdate.Request) (moduleupdate.Executor, error) {
 			if !held || s.Repository != store.Repository {
 				t.Fatal("executor prepared without exact protected store")
 			}
@@ -124,7 +124,7 @@ func TestResilienceStackModuleBrokerFailClosedBeforeEffect(t *testing.T) {
 					return p, e
 				}
 			case "no-executor":
-				b.factory = fixtureModuleFactory(func(context.Context, resilienceModuleBrokerPolicy, resilienceModuleJournalStore) (moduleupdate.Executor, error) {
+				b.factory = fixtureModuleFactory(func(context.Context, resilienceModuleBrokerPolicy, *resilienceModuleJournalStore, moduleupdate.Request) (moduleupdate.Executor, error) {
 					return nil, nil
 				})
 			}

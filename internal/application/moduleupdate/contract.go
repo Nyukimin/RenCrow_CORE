@@ -43,9 +43,10 @@ type Release struct {
 	Artifacts map[string]Artifact
 }
 type Module struct {
-	ID       string
-	Services []string
-	Releases map[string]Release
+	ID            string
+	ProtectedOnly bool `json:",omitempty"`
+	Services      []string
+	Releases      map[string]Release
 }
 type Manifest struct {
 	Modules  map[string]Module
@@ -170,7 +171,7 @@ func (m Manifest) validate() error {
 	}
 	assigned := map[string]bool{}
 	for id, mod := range m.Modules {
-		if !idPattern.MatchString(id) || mod.ID != id || len(mod.Services) == 0 || len(mod.Releases) == 0 {
+		if !idPattern.MatchString(id) || mod.ID != id || len(mod.Services) == 0 || (!mod.ProtectedOnly && len(mod.Releases) == 0) || (mod.ProtectedOnly && len(mod.Releases) != 0) {
 			return ErrInvalid
 		}
 		member := map[string]bool{}
@@ -272,7 +273,7 @@ func makePlan(m Manifest, r Request, baseline map[string]Witness, now time.Time,
 		return Plan{}, ErrInvalid
 	}
 	module, ok := m.Modules[r.ModuleID]
-	if !ok {
+	if !ok || module.ProtectedOnly {
 		return Plan{}, ErrDenied
 	}
 	release, ok := module.Releases[r.ReleaseID]

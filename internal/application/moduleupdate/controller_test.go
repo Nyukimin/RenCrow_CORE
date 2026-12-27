@@ -476,3 +476,19 @@ func TestUpdateTransitiveDependencyRequiresEveryEdge(t *testing.T) {
 		t.Fatal(rec.Phase, err)
 	}
 }
+
+func TestProtectedOnlyModuleIncludedButNeverUpdateTarget(t *testing.T) {
+	ctl, a, _, f, r := setup()
+	ext := a.m.Modules["external"]
+	ext.ProtectedOnly = true
+	ext.Releases = nil
+	a.m.Modules["external"] = ext
+	before := copyValue(f.state)
+	denied := Request{OperationID: "op-invalid", ModuleID: "external", ReleaseID: "release"}
+	if _, e := ctl.Begin(context.Background(), denied); !errors.Is(e, ErrDenied) || len(f.trace) != 0 {
+		t.Fatal("protected-only dependency admitted as a target", e)
+	}
+	if rec, e := ctl.Begin(context.Background(), r); e != nil || rec.Phase != Committed || f.state["base"] != before["base"] || f.state["external"] != before["external"] {
+		t.Fatal("protected dependencies not preserved", e)
+	}
+}

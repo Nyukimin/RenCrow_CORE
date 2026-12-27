@@ -123,6 +123,9 @@ func (g *guardFixture) VerifyPending(ctx context.Context, p Plan, s Step) error 
 }
 func (g *guardFixture) Drain(context.Context, Plan, LaunchBinding) error { g.drains++; return nil }
 func (g *guardFixture) CommitBaseline(context.Context, Plan, Step) error { g.commits++; return nil }
+func (g *guardFixture) VerifyRecoveryPending(ctx context.Context, p Plan, s Step) error {
+	return g.VerifyPending(ctx, p, s)
+}
 func (g *guardFixture) ProveTerminal(context.Context, Plan, Step) (Outcome, error) {
 	return g.outcome, nil
 }

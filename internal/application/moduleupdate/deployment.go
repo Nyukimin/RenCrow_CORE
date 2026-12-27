@@ -68,6 +68,7 @@ type DeploymentLauncher interface {
 type DeploymentGuard interface {
 	VerifyObservation(context.Context, Manifest) error
 	VerifyPending(context.Context, Plan, Step) error
+	VerifyRecoveryPending(context.Context, Plan, Step) error
 	Drain(context.Context, Plan, LaunchBinding) error
 	CommitBaseline(context.Context, Plan, Step) error
 	// ProveTerminal must independently prove physical completion/cancellation,
@@ -263,7 +264,7 @@ func (d *DeploymentExecutor) ResolvePending(ctx context.Context, p Plan, s Step)
 	if err != nil {
 		return Unknown, err
 	}
-	if err := d.Guard.VerifyPending(ctx, p, s); err != nil {
+	if err := d.Guard.VerifyRecoveryPending(ctx, p, s); err != nil {
 		return Unknown, ErrDenied
 	}
 	if service.ID != "" {
