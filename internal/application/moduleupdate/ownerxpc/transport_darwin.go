@@ -39,6 +39,22 @@ func (t *Transport) BindInstalledListener(listener unsafe.Pointer) error {
 	return nil
 }
 
+// BindInstalledFixtureListener is a separate fixed Mach service. A fixture
+// broker cannot bind the production channel via this entry point.
+func (t *Transport) BindInstalledFixtureListener(listener unsafe.Pointer) error {
+	if t == nil || listener == nil {
+		return moduleupdate.ErrDenied
+	}
+	h := cgo.NewHandle(t)
+	r := C.CString(t.requirement)
+	defer C.free(unsafe.Pointer(r))
+	if C.rencrow_xpc_bind_fixture_listener((C.xpc_connection_t)(listener), r, C.uintptr_t(h)) != 0 {
+		h.Delete()
+		return moduleupdate.ErrDenied
+	}
+	return nil
+}
+
 //export rencrowOwnerXPCAccept
 func rencrowOwnerXPCAccept(h C.uintptr_t) C.uintptr_t {
 	t := cgo.Handle(h).Value().(*Transport)

@@ -24,10 +24,10 @@ static void reject_peer(xpc_connection_t peer) {
  xpc_connection_cancel(peer);
 }
 
-int rencrow_xpc_bind_installed_listener(xpc_connection_t listener, const char *requirement, uintptr_t handle) {
+static int bind_exact_listener(xpc_connection_t listener,const char *requirement,uintptr_t handle,const char *expected){
  if (geteuid()!=0 || !listener || !requirement || !*requirement || !handle) return EACCES;
  const char *name=xpc_connection_get_name(listener);
- if (!name || strcmp(name,"com.rencrow.owner-module-update")!=0) return EACCES;
+ if (!name || strcmp(name,expected)!=0) return EACCES;
  // Each accepted connection has its own gate; no listener creation, launchd
  // service registration or arbitrary endpoint is done here. The installed
  // root entry must supply a fresh inactive listener for the fixed service.
@@ -73,3 +73,6 @@ int rencrow_xpc_bind_installed_listener(xpc_connection_t listener, const char *r
  xpc_connection_activate(listener);
  return 0;
 }
+
+int rencrow_xpc_bind_installed_listener(xpc_connection_t listener,const char *requirement,uintptr_t handle){return bind_exact_listener(listener,requirement,handle,"com.rencrow.owner-module-update");}
+int rencrow_xpc_bind_fixture_listener(xpc_connection_t listener,const char *requirement,uintptr_t handle){return bind_exact_listener(listener,requirement,handle,"com.rencrow.owner-module-update.fixture");}

@@ -700,3 +700,23 @@ func uniqueJSONKeys(raw []byte) bool {
 	_, err := decoder.Token()
 	return errors.Is(err, io.EOF)
 }
+
+// VerifyFixedDeploymentPaths provides an extra scope guard for a narrowly
+// installed acceptance-only broker. It does not grant a caller any path
+// selection or file operation; values must be compiled policy constants.
+func (c *ProtectedCatalog) VerifyFixedDeploymentPaths(serviceID string, installed ProtectedFileSpec, candidates map[string]ProtectedFileSpec, backup string, runUID int) error {
+	if c == nil {
+		return ErrDenied
+	}
+	entry, ok := c.policy.Services[serviceID]
+	if !ok || !reflect.DeepEqual(entry.Installed, installed) || entry.BackupDirectory != backup || entry.RunUID != runUID || len(entry.Updates) != len(candidates) {
+		return ErrDenied
+	}
+	for id, spec := range candidates {
+		r, ok := entry.Updates[id]
+		if !ok || !reflect.DeepEqual(r.Candidate, spec) {
+			return ErrDenied
+		}
+	}
+	return nil
+}

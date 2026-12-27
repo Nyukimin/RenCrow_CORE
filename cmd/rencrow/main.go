@@ -62,6 +62,8 @@ func main() {
 		cmdMigrationHook()
 	case "resilience":
 		cmdResilience()
+	case "owner-fixture-broker":
+		cmdOwnerFixtureBroker()
 	case "channels":
 		cmdChannels()
 	case "gateway":

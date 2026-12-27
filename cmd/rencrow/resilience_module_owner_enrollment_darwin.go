@@ -120,12 +120,18 @@ func verifyModuleOwnerStaticSignature(path string, o *resilienceModuleEnrolledOw
 	if _, e := o.verificationKey(); e != nil {
 		return e
 	}
-	cd, e := hex.DecodeString(o.CDHash)
+	return verifyModuleStaticCode(path, o.Identifier, o.TeamID, o.CDHash)
+}
+func verifyModuleStaticCode(path, identifier, team, cdhash string) error {
+	if !moduleOwnerIdentifier.MatchString(identifier) || !moduleOwnerTeam.MatchString(team) || !moduleOwnerCDHash.MatchString(cdhash) {
+		return moduleupdate.ErrDenied
+	}
+	cd, e := hex.DecodeString(cdhash)
 	if e != nil {
 		return moduleupdate.ErrDenied
 	}
-	req := fmt.Sprintf("anchor apple generic and identifier \"%s\" and certificate leaf[subject.OU] = \"%s\" and cdhash H\"%s\"", o.Identifier, o.TeamID, o.CDHash)
-	pathC, reqC, idC, teamC := C.CString(path), C.CString(req), C.CString(o.Identifier), C.CString(o.TeamID)
+	req := fmt.Sprintf("anchor apple generic and identifier \"%s\" and certificate leaf[subject.OU] = \"%s\" and cdhash H\"%s\"", identifier, team, cdhash)
+	pathC, reqC, idC, teamC := C.CString(path), C.CString(req), C.CString(identifier), C.CString(team)
 	defer C.free(unsafe.Pointer(pathC))
 	defer C.free(unsafe.Pointer(reqC))
 	defer C.free(unsafe.Pointer(idC))
