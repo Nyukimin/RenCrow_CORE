@@ -319,3 +319,16 @@ func (f resilienceModuleDeploymentFactory) ReleaseAfterCommit(ctx context.Contex
 	}
 	return releaser.ReleaseAfterCommit(ctx, rec)
 }
+
+func validateRequiredModuleRuntimeContinuity(m moduleupdate.Manifest, bindings map[string]resilienceModuleBinding, continuity map[string]bool) error {
+	for id, b := range bindings {
+		switch b.Label {
+		case "com.rencrow.mio-gemma4", "com.rencrow.qwen36-wild", "com.rencrow.llm-runtime-205", "com.rencrow.llm-runtime-206":
+			svc, ok := m.Services[id]
+			if !ok || !m.Modules[svc.ModuleID].ProtectedOnly || !continuity[id] {
+				return moduleupdate.ErrDenied
+			}
+		}
+	}
+	return nil
+}
