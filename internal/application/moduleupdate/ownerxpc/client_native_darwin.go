@@ -43,6 +43,34 @@ func OpenInstalledOwnerClient(ctx context.Context, v OwnerClientPinVerifier, s P
 	}
 	return client, e
 }
+
+// OpenInstalledOwnerFixtureClient is separate from the production service.
+func OpenInstalledOwnerFixtureClient(ctx context.Context, v OwnerClientPinVerifier, s ProtectedOwnerSigner) (*Client, error) {
+	if ctx == nil || ctx.Err() != nil || v == nil || s == nil {
+		return nil, errClient
+	}
+	p, e := v.VerifyClientPin(ctx)
+	if e != nil || !validPin(p) {
+		return nil, errClient
+	}
+	req := C.CString(fmt.Sprintf("anchor apple generic and identifier \"%s\" and certificate leaf[subject.OU] = \"%s\" and cdhash H\"%s\"", p.BrokerIdentifier, p.BrokerTeamID, p.BrokerCDHash))
+	defer C.free(unsafe.Pointer(req))
+	native := C.rencrow_owner_fixture_client_connect(req)
+	if native == nil {
+		return nil, errClient
+	}
+	conn := &nativeClientConnection{c: native}
+	uid, _, e := conn.actualSelf()
+	if e != nil || uid != p.OwnerUID {
+		conn.close()
+		return nil, errClient
+	}
+	client, e := newClient(conn, p, v, s)
+	if e != nil {
+		conn.close()
+	}
+	return client, e
+}
 func (c *nativeClientConnection) actualSelf() (uint32, uint32, error) {
 	var u, a C.uint32_t
 	if C.rencrow_owner_client_self(&u, &a) != 0 {

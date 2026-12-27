@@ -22,6 +22,17 @@ xpc_connection_t rencrow_owner_client_connect(const char *req){
  if(rc!=0){xpc_connection_cancel(c);xpc_release(c);return NULL;}
  return c;
 }
+xpc_connection_t rencrow_owner_fixture_client_connect(const char *req){
+ if(geteuid()==0||!req||!*req)return NULL;
+ // Fixed named privileged bootstrap namespace; never caller-supplied service.
+ xpc_connection_t c=xpc_connection_create_mach_service("com.rencrow.owner-module-update.fixture",NULL,XPC_CONNECTION_MACH_SERVICE_PRIVILEGED);
+ if(!c)return NULL;
+ int rc=rencrow_xpc_install_gate(c,req);
+ xpc_connection_set_event_handler(c,^(xpc_object_t e){(void)e;});
+ xpc_connection_activate(c);
+ if(rc!=0){xpc_connection_cancel(c);xpc_release(c);return NULL;}
+ return c;
+}
 int rencrow_owner_client_self(uint32_t *uid,uint32_t *asid){
  if(!uid||!asid)return -1;
  audit_token_t t={0};mach_msg_type_number_t count=TASK_AUDIT_TOKEN_COUNT;
