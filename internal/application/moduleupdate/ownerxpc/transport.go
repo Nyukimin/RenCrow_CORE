@@ -124,9 +124,10 @@ func strictObject(payload []byte) (map[string]string, error) {
 }
 
 type reply struct {
-	Status    string                       `json:"status"`
-	Challenge *moduleupdate.OwnerChallenge `json:"challenge,omitempty"`
-	Receipt   *moduleupdate.OwnerReceipt   `json:"receipt,omitempty"`
+	ConnectionID string                       `json:"connection_id,omitempty"`
+	Status       string                       `json:"status"`
+	Challenge    *moduleupdate.OwnerChallenge `json:"challenge,omitempty"`
+	Receipt      *moduleupdate.OwnerReceipt   `json:"receipt,omitempty"`
 }
 
 func replyBytes(r reply) []byte { b, _ := json.Marshal(r); return b }
@@ -147,7 +148,7 @@ func (t *Transport) handle(d *delivery, payload []byte) []byte {
 		if e != nil {
 			return replyBytes(denied)
 		}
-		return replyBytes(reply{Status: "challenge", Challenge: &c})
+		return replyBytes(reply{Status: "challenge", Challenge: &c, ConnectionID: d.connectionID})
 	case "execute":
 		if len(m) != 3 || m["nonce"] == "" || m["proof"] == "" || len(m["proof"]) > 4096 {
 			return replyBytes(denied)
