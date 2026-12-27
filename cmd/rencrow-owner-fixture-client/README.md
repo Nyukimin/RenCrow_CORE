@@ -117,3 +117,45 @@ hardened ad-hoc exact XPC positive/negative and CryptoKit SecureEnclave
 proof was reported by the parent experiment; this candidate still needs
 its own explicit authorized exact signing/enrollment and installed root
 fixture end-to-end verification. Do not infer production authorization.
+
+## Isolated fixture acceptance and post-authorization enrollment
+
+The explicit ad-hoc, digest-pinned **fixture-only** acceptance path has now
+been exercised on macOS arm64 with one separately authorized initial root
+installation:
+
+- Native authenticated XPC, same-process opaque Secure Enclave owner
+  signature and protected exact image witnesses: passed.
+- Benign fixture v1 → v2 and v2 → v1: committed. Downloaded or arbitrary
+  binaries were not used; the separate signed test images matched their
+  actual mapped inode and digest.
+- Deliberate Start failure: an unknown outcome was reported, followed by
+  exact **same-operation** recovery on a new XPC connection returning
+  rolled-back. The restored v1 mapped image/digest was independently
+  confirmed. This is not evidence of a packet-loss or actual transport
+  disconnection injected during a side effect.
+- Independent deadline watchdog: all temporary fixture registrations,
+  files and processes were absent after expiry. Non-target services
+  retained their process identities and readiness.
+- No production module was authorized or changed. Production permanent
+  owner enrollment, module migration, and drain/continuity integration
+  are separate gates, not covered by this fixture acceptance.
+
+To remove an avoidable operator timing problem, the new separate
+`--prepare-root-enrolled-fixture` mode allows the initial approved root
+installer to launch the exact root-protected fixture client as the
+approved non-root owner. A private inherited pipe conveys a fresh
+single-use nonce; the client signs a domain-separated transcript binding
+that nonce, its PID, full artifact SHA-256, live CDHash and canonical
+P-256 public key. Root must separately prove child identity and the
+actual OS audit session, and verify the signature before pinning any
+key. The owner approval wait occurs **before** enrollment and therefore
+does not consume the fixture operation deadline. An independent
+post-authentication setup timeout/watchdog remains necessary.
+
+The new client mode is compiled and has positive/negative synthetic
+transcript coverage, including malformed and replayed proofs and
+non-root-parent denial. It does not claim actual root-child Secure
+Enclave enrollment, which still requires the separate authorized
+end-to-end trial. It is intentionally unavailable to the production
+owner listener and does not establish a persistent key.
