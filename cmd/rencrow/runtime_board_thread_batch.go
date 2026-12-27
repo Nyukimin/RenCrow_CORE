@@ -39,6 +39,10 @@ func boardThreadBatchEarlier(a, b boardcommunication.InboxItem) bool {
 // exclusion (never authorization). Runner performs exact canonical read before
 // claim, resolves the durable thread identity and uses the existing session.
 func (c *boardCommunicationComposition) threadBatchHeads(ctx context.Context, actor string) ([]boardThreadBatchCandidate, error) {
+	return c.threadBatchHeadsWithRetryHint(ctx, actor, nil)
+}
+
+func (c *boardCommunicationComposition) threadBatchHeadsWithRetryHint(ctx context.Context, actor string, retryHint *agentheartbeat.Work) ([]boardThreadBatchCandidate, error) {
 	if err := c.validateScheduledBoardWork(ctx, actor); err != nil {
 		return nil, err
 	}
@@ -91,9 +95,14 @@ func (c *boardCommunicationComposition) threadBatchHeads(ctx context.Context, ac
 			for _, a := range heads {
 				// A deferred or failed head blocks only its own thread. We don't skip
 				// the head and accidentally process a later message in the same thread.
-				if !ambiguous[a.lane()] && !deferUntil[a.item.ItemID].After(now) {
-					out = append(out, a)
+				if ambiguous[a.lane()] {
+					continue
 				}
+				if due := deferUntil[a.item.ItemID]; due.After(now) {
+					noteScheduledBoardRetryHint(retryHint, a.priority, due, structural[a.item.ItemID])
+					continue
+				}
+				out = append(out, a)
 			}
 			sort.Slice(out, func(i, j int) bool {
 				a, b := out[i], out[j]
@@ -126,9 +135,13 @@ func (c *boardCommunicationComposition) planThreadBatchWork(ctx context.Context,
 	if policy.limit < 1 || policy.limit > 2 || policy.canContinue == nil {
 		return agentheartbeat.Work{}, false, ErrBoardCommunicationCompositionUnavailable
 	}
-	heads, err := c.threadBatchHeads(ctx, actor)
-	if err != nil || len(heads) == 0 {
+	var retryHint agentheartbeat.Work
+	heads, err := c.threadBatchHeadsWithRetryHint(ctx, actor, &retryHint)
+	if err != nil {
 		return agentheartbeat.Work{}, false, err
+	}
+	if len(heads) == 0 {
+		return retryHint, false, nil
 	}
 	highest := heads[0].priority
 	for _, h := range heads[1:] {

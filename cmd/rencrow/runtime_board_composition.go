@@ -797,9 +797,13 @@ func (c *boardCommunicationComposition) PlanScheduledBoardWork(ctx context.Conte
 	}
 
 	deferred, structural, yield := c.boardInboxSelectionSnapshot()
-	item, priority, found, err := nextScheduledBoardInboxItemWithRetryPreference(ctx, c.boardClient, c.deps.InboxScope, deferred, c.scheduledBoardInboxPriority, structural, yield)
-	if err != nil || !found {
-		return agentheartbeat.Work{}, found, err
+	var retryHint agentheartbeat.Work
+	item, priority, found, err := nextScheduledBoardInboxItemAndRetryHint(ctx, c.boardClient, c.deps.InboxScope, deferred, c.scheduledBoardInboxPriority, structural, yield, &retryHint)
+	if err != nil {
+		return agentheartbeat.Work{}, false, err
+	}
+	if !found {
+		return retryHint, false, nil
 	}
 	return c.scheduledBoardInboxWork(item, priority), true, nil
 }
@@ -1007,6 +1011,21 @@ func nextScheduledBoardInboxItemWithRetryPreference(
 	structural map[string]bool,
 	yieldOrdinary bool,
 ) (boardcommunication.InboxItem, domaintask.Priority, bool, error) {
+	return nextScheduledBoardInboxItemAndRetryHint(ctx, client, scope, deferred, priorityFilter, structural, yieldOrdinary, nil)
+}
+
+// One complete Inbox scan also witnesses any still-eligible short retry.
+// Empty/stale/structural defers must not manufacture a reservation.
+func nextScheduledBoardInboxItemAndRetryHint(
+	ctx context.Context,
+	client *boardcommunication.Client,
+	scope boardInboxScope,
+	deferred map[string]time.Time,
+	priorityFilter func(context.Context, boardcommunication.InboxItem) (domaintask.Priority, bool, error),
+	structural map[string]bool,
+	yieldOrdinary bool,
+	retryHint *agentheartbeat.Work,
+) (boardcommunication.InboxItem, domaintask.Priority, bool, error) {
 	if ctx == nil || client == nil || !validBoardInboxScope(scope) {
 		return boardcommunication.InboxItem{}, domaintask.PriorityNormal, false, ErrBoardInboxInvalidScope
 	}
@@ -1028,7 +1047,12 @@ func nextScheduledBoardInboxItemWithRetryPreference(
 			return boardcommunication.InboxItem{}, domaintask.PriorityNormal, false, err
 		}
 		for _, item := range page.Items {
-			if !scheduledBoardInboxCandidate(scope, item) || deferred[item.ItemID].After(time.Now().UTC()) {
+			if !scheduledBoardInboxCandidate(scope, item) {
+				continue
+			}
+			due := deferred[item.ItemID]
+			waiting := due.After(time.Now().UTC())
+			if waiting && (retryHint == nil || !shortBoardRetryWindow(due, structural[item.ItemID])) {
 				continue
 			}
 			priority := domaintask.PriorityNormal
@@ -1037,11 +1061,19 @@ func nextScheduledBoardInboxItemWithRetryPreference(
 				var err error
 				priority, eligible, err = priorityFilter(ctx, item)
 				if err != nil {
+					if waiting {
+						// Unproven deferred authority cannot inhibit ready work.
+						continue
+					}
 					return boardcommunication.InboxItem{}, domaintask.PriorityNormal, false, err
 				}
 				if !eligible {
 					continue
 				}
+			}
+			if waiting {
+				noteScheduledBoardRetryHint(retryHint, priority, due, structural[item.ItemID])
+				continue
 			}
 			if earlier(item, selected, priority, selectedPriority) {
 				selected, selectedPriority = item, priority
@@ -1071,6 +1103,22 @@ func nextScheduledBoardInboxItemWithRetryPreference(
 		cursor = page.NextCursor
 	}
 	return boardcommunication.InboxItem{}, domaintask.PriorityNormal, false, ErrBoardInboxCursorStalled
+}
+
+func shortBoardRetryWindow(due time.Time, structural bool) bool {
+	wait := time.Until(due)
+	return !structural && wait > 0 && wait <= agentheartbeat.MaxBoardRetryAdmissionWindow
+}
+
+func noteScheduledBoardRetryHint(hint *agentheartbeat.Work, priority domaintask.Priority, due time.Time, structural bool) {
+	if hint == nil || !shortBoardRetryWindow(due, structural) || (priority != domaintask.PriorityNormal && priority != domaintask.PriorityHigh) {
+		return
+	}
+	// Prefer the genuine owner/high class; otherwise the earliest retry.
+	if hint.PendingBoardRetryUntil.IsZero() || boardInboxPriorityHigher(priority, hint.Priority) ||
+		(priority == hint.Priority && due.Before(hint.PendingBoardRetryUntil)) {
+		*hint = agentheartbeat.Work{Priority: priority, PendingBoardRetryUntil: due.UTC()}
+	}
 }
 
 func boardInboxPriorityHigher(left, right domaintask.Priority) bool {

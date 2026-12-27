@@ -19,6 +19,9 @@ const (
 	maxSeriesWorkIDs        = 4096
 	// Bound ordinary BOARD preference; owner-high retains priority.
 	maxOrdinaryBoardBurst = 3
+	// A short, authoritative BOARD retry delay is not equivalent to an empty queue.
+	// This limits the admission hint to one ordinary claim window.
+	MaxBoardRetryAdmissionWindow = 75 * time.Second
 )
 
 var (
@@ -33,11 +36,15 @@ var (
 // Work describes a task discovered without claiming or executing it. Run owns
 // those effects after the scheduler has reserved the actor's single work slot.
 type Work struct {
-	ID               string
-	Priority         domaintask.Priority
-	CreatedAt        time.Time
-	ActivityKind     ActivityKind
-	VisibilityTaskID modulecore.TaskID
+	ID        string
+	Priority  domaintask.Priority
+	CreatedAt time.Time
+	// PendingBoardRetryUntil is a non-executable planning hint from Board when
+	// found=false. Priority is the eligible pending request's actual priority.
+	// It neither reserves an actor nor grants authority to retry early.
+	PendingBoardRetryUntil time.Time
+	ActivityKind           ActivityKind
+	VisibilityTaskID       modulecore.TaskID
 	// Participants adds actors to reserve with idle Work. It is ignored for
 	// BOARD and private work.
 	Participants []string
@@ -1317,6 +1324,7 @@ func (s *Scheduler) discoverTasks(ctx context.Context, actor string, boardOnly b
 	tasksEmpty := true
 	var dueRoutine Work
 	var hasDueRoutine bool
+	var holdLowWork bool
 	if !boardOnly {
 		if work, found, err := s.ask(s.sources.DueRoutine, ctx, actor); err != nil {
 			// Unknown due state must not authorize idle work.
@@ -1341,8 +1349,16 @@ func (s *Scheduler) discoverTasks(ctx context.Context, actor string, boardOnly b
 			return work, workSourceBoard, boardAvailable, false
 		}
 		return dueRoutine, workSourceRoutine, boardAvailable, false
+	} else if s.validBoardRetryHint(work) {
+		// A short claim/backoff gap must not admit an uninterruptible low
+		// routine before the existing request can retry. Ready BOARD work
+		// always takes its usual path; required routine fairness still applies.
+		holdLowWork = !hasDueRoutine || work.Priority == domaintask.PriorityHigh || s.ordinaryBoardTurn(actor)
+		if holdLowWork {
+			tasksEmpty = false
+		}
 	}
-	if hasDueRoutine {
+	if hasDueRoutine && !holdLowWork {
 		return dueRoutine, workSourceRoutine, boardAvailable, false
 	}
 	if ctx.Err() != nil || boardOnly {
@@ -1352,10 +1368,17 @@ func (s *Scheduler) discoverTasks(ctx context.Context, actor string, boardOnly b
 	if work, found, err := s.ask(s.sources.Private, ctx, actor); err != nil {
 		s.reportError(actor, "private", err, ctx)
 		return Work{}, workSourceNone, boardAvailable, false
-	} else if found {
+	} else if found && (!holdLowWork || priorityRank(work.Priority) >= priorityRank(domaintask.PriorityNormal)) {
+		// A pending retry is not a reason to hold another normal/high user task.
 		return work, workSourcePrivate, boardAvailable, false
 	}
 	return Work{}, workSourceNone, boardAvailable, tasksEmpty && ctx.Err() == nil
+}
+
+func (s *Scheduler) validBoardRetryHint(work Work) bool {
+	wait := time.Until(work.PendingBoardRetryUntil)
+	return work.ID == "" && work.Run == nil && wait > 0 && wait <= MaxBoardRetryAdmissionWindow &&
+		(work.Priority == domaintask.PriorityNormal || work.Priority == domaintask.PriorityHigh)
 }
 
 // Update this counter only on an accepted reservation, never a discarded scan.
@@ -1392,6 +1415,11 @@ func (s *Scheduler) ask(source Source, parent context.Context, actor string) (wo
 	if !found {
 		if err := ctx.Err(); err != nil {
 			return Work{}, false, err
+		}
+		// Only retain bounded, non-executable retry metadata. The caller
+		// still receives found=false, so no runner is executed.
+		if s.validBoardRetryHint(work) {
+			return Work{Priority: work.Priority, PendingBoardRetryUntil: work.PendingBoardRetryUntil}, false, nil
 		}
 		return Work{}, false, nil
 	}
