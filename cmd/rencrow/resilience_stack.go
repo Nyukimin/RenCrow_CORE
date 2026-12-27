@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Nyukimin/RenCrow_CORE/internal/application/moduleupdate"
 )
 
 const (
@@ -82,13 +84,14 @@ type resilienceStackOperator interface {
 }
 
 type resilienceStackState struct {
-	CorePID            int                       `json:"core_pid"`
-	PlannedUpdate      *resiliencePlannedUpdate  `json:"planned_update,omitempty"`
-	LastPlannedUpdate  *resiliencePlannedReceipt `json:"last_planned_update,omitempty"`
-	PendingPlanSHA256  string                    `json:"pending_plan_sha256,omitempty"`
-	PendingPhase       string                    `json:"pending_phase,omitempty"`
-	PendingStopCursor  int                       `json:"pending_stop_cursor,omitempty"`
-	PendingStartCursor int                       `json:"pending_start_cursor,omitempty"`
+	CorePID             int                       `json:"core_pid"`
+	ModuleUpdateJournal *moduleupdate.Journal     `json:"module_update_journal,omitempty"`
+	PlannedUpdate       *resiliencePlannedUpdate  `json:"planned_update,omitempty"`
+	LastPlannedUpdate   *resiliencePlannedReceipt `json:"last_planned_update,omitempty"`
+	PendingPlanSHA256   string                    `json:"pending_plan_sha256,omitempty"`
+	PendingPhase        string                    `json:"pending_phase,omitempty"`
+	PendingStopCursor   int                       `json:"pending_stop_cursor,omitempty"`
+	PendingStartCursor  int                       `json:"pending_start_cursor,omitempty"`
 }
 
 type resilienceStackStateStore interface {
@@ -764,6 +767,9 @@ func validateResilienceStackProcessSnapshot(snapshot resilienceStackSnapshot) er
 }
 
 func validateResilienceStackStateFields(state resilienceStackState) error {
+	if err := validateResilienceModuleJournalState(state); err != nil {
+		return err
+	}
 	if err := validatePlannedUpdateFields(state.PlannedUpdate); err != nil {
 		return err
 	}

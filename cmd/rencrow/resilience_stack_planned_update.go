@@ -31,11 +31,12 @@ var plannedOpaqueKey = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$`
 // ProcessIdentity is an opaque, trusted identity of the actual started
 // execution (e.g. a hash of PID/start identity). It is not a caller PID hint.
 type resiliencePlannedProcess struct {
-	PID             int    `json:"pid"`
-	ProcessIdentity string `json:"process_identity,omitempty"`
-	Loaded          bool   `json:"loaded"`
-	Running         bool   `json:"running"`
-	Disabled        bool   `json:"disabled"`
+	PID                  int    `json:"pid"`
+	ProcessIdentity      string `json:"process_identity,omitempty"`
+	Loaded               bool   `json:"loaded"`
+	Running              bool   `json:"running"`
+	Disabled             bool   `json:"disabled"`
+	IntentionallyStopped bool   `json:"intentionally_stopped,omitempty"`
 }
 
 type resiliencePlannedTarget struct {
@@ -50,19 +51,20 @@ type resiliencePlannedTarget struct {
 }
 
 type resiliencePlannedUpdate struct {
-	Schema        string                              `json:"schema"`
-	OperationID   string                              `json:"operation_id"`
-	ModuleID      string                              `json:"module_id"`
-	ReleaseID     string                              `json:"release_id"`
-	PlanSHA256    string                              `json:"plan_sha256"`
-	PolicySHA256  string                              `json:"policy_sha256"`
-	Phase         string                              `json:"phase"`
-	StartedUnix   int64                               `json:"started_unix"`
-	DeadlineUnix  int64                               `json:"deadline_unix"`
-	Targets       []resiliencePlannedTarget           `json:"targets"`
-	Baseline      map[string]resiliencePlannedProcess `json:"baseline"`
-	AbortRequired bool                                `json:"abort_required,omitempty"`
-	Incidents     []string                            `json:"incidents,omitempty"`
+	Schema              string                              `json:"schema"`
+	OperationID         string                              `json:"operation_id"`
+	ModuleID            string                              `json:"module_id"`
+	ReleaseID           string                              `json:"release_id"`
+	PlanSHA256          string                              `json:"plan_sha256"`
+	PolicySHA256        string                              `json:"policy_sha256"`
+	Phase               string                              `json:"phase"`
+	StartedUnix         int64                               `json:"started_unix"`
+	DeadlineUnix        int64                               `json:"deadline_unix"`
+	Targets             []resiliencePlannedTarget           `json:"targets"`
+	Baseline            map[string]resiliencePlannedProcess `json:"baseline"`
+	ToleratedDependents []string                            `json:"tolerated_dependents,omitempty"`
+	AbortRequired       bool                                `json:"abort_required,omitempty"`
+	Incidents           []string                            `json:"incidents,omitempty"`
 }
 
 type resiliencePlannedWitness struct {
@@ -91,7 +93,7 @@ type resiliencePlannedWitnessReader interface {
 func validatePlannedProcess(p resiliencePlannedProcess) error {
 	if p.PID < 0 || (p.Running && (!p.Loaded || p.PID <= 0 || !plannedOpaqueKey.MatchString(p.ProcessIdentity))) ||
 		(!p.Running && (p.PID != 0 || p.ProcessIdentity != "")) ||
-		(p.Disabled && p.Running) {
+		((p.Disabled || p.IntentionallyStopped) && p.Running) {
 		return errors.New("planned update has an invalid process baseline")
 	}
 	return nil
@@ -145,7 +147,7 @@ func validatePlannedUpdateFields(u *resiliencePlannedUpdate) error {
 		}
 		// Only explicitly disabled non-targets may be non-running at admission.
 		// This is not permission to start a deliberately stopped service.
-		if !baseline.Running && !baseline.Disabled {
+		if !baseline.Running && !baseline.Disabled && !baseline.IntentionallyStopped {
 			return errors.New("planned update baseline is not healthy or intentionally disabled")
 		}
 	}
@@ -154,10 +156,18 @@ func validatePlannedUpdateFields(u *resiliencePlannedUpdate) error {
 			return err
 		}
 		baseline, ok := u.Baseline[target.Label]
-		if seen[target.Label] || !ok || !baseline.Running || baseline.Disabled {
+		if seen[target.Label] || !ok || !baseline.Running || baseline.Disabled || baseline.IntentionallyStopped {
 			return errors.New("planned update target duplicates or is intentionally stopped")
 		}
 		seen[target.Label] = true
+	}
+	dependentSeen := map[string]bool{}
+	for _, label := range u.ToleratedDependents {
+		base, ok := u.Baseline[label]
+		if !ok || seen[label] || dependentSeen[label] || !base.Running {
+			return errors.New("invalid approved dependent in planned update")
+		}
+		dependentSeen[label] = true
 	}
 	seen = map[string]bool{}
 	for _, label := range u.Incidents {
@@ -189,6 +199,12 @@ func validatePlannedUpdateForPlan(u *resiliencePlannedUpdate, plan resilienceSta
 	for _, target := range u.Targets {
 		if domains[target.Label] != target.Domain {
 			return errors.New("planned update target domain differs from approved launchd plan")
+		}
+	}
+	affected := plannedDependentServices(plan, targetSet(u))
+	for _, label := range u.ToleratedDependents {
+		if !affected[label] {
+			return errors.New("approved dependent is unrelated to planned target graph")
 		}
 	}
 	return nil
@@ -263,7 +279,10 @@ func observeResiliencePlannedUpdate(ctx context.Context, plan resilienceStackPla
 		return resilienceStackResult{}, errors.New("planned update observation requires durable ownership")
 	}
 	targets := targetSet(u)
-	dependents := plannedDependentServices(plan, targets)
+	dependents := make(map[string]bool, len(u.ToleratedDependents))
+	for _, label := range u.ToleratedDependents {
+		dependents[label] = true
+	}
 	result := resilienceStackResult{Action: "planned-update", Reason: "target-scoped planned update", UpdateOperation: u.OperationID, CorePID: snapshots["com.rencrow.core"].PID}
 	incidents := make(map[string]bool)
 	for _, label := range u.Incidents {
@@ -294,7 +313,7 @@ func observeResiliencePlannedUpdate(ctx context.Context, plan resilienceStackPla
 			result.Degraded = append(result.Degraded, label)
 			continue
 		}
-		if before.Disabled {
+		if before.Disabled || before.IntentionallyStopped {
 			continue
 		}
 		if validateResilienceStackProcessSnapshot(snapshot) != nil || operator.Readiness(ctx, service) != nil {
@@ -399,7 +418,7 @@ func beginResiliencePlannedUpdate(ctx context.Context, plan resilienceStackPlan,
 		if !samePlannedProcess(before, snapshot) {
 			return state, errors.New("planned update baseline no longer matches")
 		}
-		if before.Disabled {
+		if before.Disabled || before.IntentionallyStopped {
 			continue
 		}
 		if err := operator.Readiness(ctx, service); err != nil {
@@ -417,6 +436,7 @@ func beginResiliencePlannedUpdate(ctx context.Context, plan resilienceStackPlan,
 	next := state
 	// Copy input collections so caller mutation cannot alter a handed-off plan.
 	intent.Targets = append([]resiliencePlannedTarget(nil), intent.Targets...)
+	intent.ToleratedDependents = append([]string(nil), intent.ToleratedDependents...)
 	baseline := make(map[string]resiliencePlannedProcess, len(intent.Baseline))
 	for k, v := range intent.Baseline {
 		baseline[k] = v
@@ -501,7 +521,7 @@ func finishResiliencePlannedUpdate(ctx context.Context, plan resilienceStackPlan
 		before := u.Baseline[label]
 		if !isTarget {
 			preserved := samePlannedProcess(before, snapshot)
-			if preserved && !before.Disabled {
+			if preserved && !before.Disabled && !before.IntentionallyStopped {
 				w, e := witnessReader.ReadPlannedExecution(ctx, service, false)
 				preserved = e == nil && w.Process == before && operator.Readiness(ctx, service) == nil
 			}

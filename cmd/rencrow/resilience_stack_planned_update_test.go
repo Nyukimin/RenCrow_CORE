@@ -62,6 +62,11 @@ func makePlannedFixture(t *testing.T, labels ...string) (resilienceStackPlan, *f
 			u.Targets = append(u.Targets, resiliencePlannedTarget{Label: s.Label, Domain: s.Domain, PreviousVersion: w.Version, PreviousArtifactSHA256: w.ArtifactSHA256, PreviousExecutionIdentity: w.ExecutionIdentity, ExpectedVersion: "v2", ExpectedArtifactSHA256: strings.Repeat("b", 64), ExpectedExecutionIdentity: "new-exec:" + s.Label})
 		}
 	}
+	for _, label := range labels {
+		if label == "com.rencrow.core" {
+			u.ToleratedDependents = []string{"com.rencrow.board-gateway.public", "com.rencrow.portal"}
+		}
+	}
 	if len(u.Targets) != len(labels) {
 		t.Fatal("fixture target missing")
 	}

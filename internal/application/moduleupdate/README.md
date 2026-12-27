@@ -58,3 +58,5 @@ secure terminal proof; generic HTTP completion alone is not sufficient.
 Tests use a non-privileged in-memory CAS journal, synthetic service witnesses
 and an executor fixture. No actual host control, root credentials, privileges,
 model lifecycle, configuration publication or install authority are implied.
+
+See [planned module update](../../../docs/planned-module-update.md) for the protected monitor bridge and EcoSystem contract.
