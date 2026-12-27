@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/moduleupdate"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -56,5 +57,34 @@ func TestUnsignedTestExecutableRejected(t *testing.T) {
 	}
 	if _, e := actualSelf(false); e == nil {
 		t.Fatal("uninstalled test image accepted as signed fixture client")
+	}
+}
+
+func TestStagedImageIdentityAndAncestorSymlink(t *testing.T) {
+	d, e := filepath.EvalSymlinks(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	p := filepath.Join(d, "client")
+	if os.WriteFile(p, []byte("fixture-only"), 0600) != nil {
+		t.Fatal("write")
+	}
+	var before, after string
+	a, e := digestFile(p, false, &before)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if os.Rename(p, p+".old") != nil || os.WriteFile(p, []byte("fixture-only"), 0600) != nil {
+		t.Fatal("replace")
+	}
+	b, e := digestFile(p, false, &after)
+	if e != nil || a != b || before == after {
+		t.Fatal("identity not bound")
+	}
+	if os.Symlink(d, filepath.Join(d, "alias")) != nil {
+		t.Fatal("symlink")
+	}
+	if _, e := digestFile(filepath.Join(d, "alias", "client"), false, nil); e == nil {
+		t.Fatal("ancestor symlink accepted")
 	}
 }

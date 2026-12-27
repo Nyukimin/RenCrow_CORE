@@ -25,6 +25,7 @@ import (
 	"golang.org/x/sys/unix"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -38,6 +39,7 @@ type selfIdentity struct {
 	Identifier, Team, CDHash string
 	Mode, SHA256             string
 	UID                      uint32
+	imageIdentity            string
 }
 type pinFile struct {
 	Self                  selfIdentity
@@ -71,7 +73,7 @@ func actualSelf(adhoc bool) (selfIdentity, error) {
 		if e != nil {
 			return selfIdentity{}, denied
 		}
-		sha, e := digestFile(path, false)
+		sha, e := digestFile(path, false, &s.imageIdentity)
 		if e != nil {
 			return selfIdentity{}, denied
 		}
@@ -141,42 +143,39 @@ func readPin() (pinFile, error) {
 	return p, nil
 }
 
-func digestFile(path string, protected bool) (string, error) {
+func digestFile(path string, protected bool, imageIdentity *string) (string, error) {
 	flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_CLOEXEC
 	var fd int
 	var e error
-	if protected {
-		if path != "/Library/Application Support/RenCrow/owner-module-update-fixture/client" && path != "/Library/Application Support/RenCrow/owner-module-update-fixture/broker" {
-			return "", denied
-		}
-		fd, e = unix.Open("/", flags|unix.O_DIRECTORY, 0)
-		if e != nil {
-			return "", denied
-		}
-		parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
-		for n, p := range parts {
-			var st unix.Stat_t
-			if unix.Fstat(fd, &st) != nil || st.Uid != 0 || st.Mode&0022 != 0 || C.fixture_no_acl(C.int(fd)) != 1 {
-				unix.Close(fd)
-				return "", denied
-			}
-			f := flags
-			if n < len(parts)-1 {
-				f |= unix.O_DIRECTORY
-			}
-			next, e := unix.Openat(fd, p, f, 0)
-			unix.Close(fd)
-			if e != nil {
-				return "", denied
-			}
-			fd = next
-		}
-	} else {
-		fd, e = unix.Open(path, flags, 0)
-		if e != nil {
-			return "", denied
-		}
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return "", denied
 	}
+	if protected && path != "/Library/Application Support/RenCrow/owner-module-update-fixture/client" && path != "/Library/Application Support/RenCrow/owner-module-update-fixture/broker" {
+		return "", denied
+	}
+	fd, e = unix.Open("/", flags|unix.O_DIRECTORY, 0)
+	if e != nil {
+		return "", denied
+	}
+	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	for n, p := range parts {
+		var st unix.Stat_t
+		if unix.Fstat(fd, &st) != nil || (protected && (st.Uid != 0 || st.Mode&0022 != 0 || C.fixture_no_acl(C.int(fd)) != 1)) {
+			unix.Close(fd)
+			return "", denied
+		}
+		f := flags
+		if n < len(parts)-1 {
+			f |= unix.O_DIRECTORY
+		}
+		next, e := unix.Openat(fd, p, f, 0)
+		unix.Close(fd)
+		if e != nil {
+			return "", denied
+		}
+		fd = next
+	}
+
 	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
 	var st, end unix.Stat_t
@@ -190,6 +189,9 @@ func digestFile(path string, protected bool) (string, error) {
 	n, e := io.Copy(h, io.LimitReader(f, st.Size+1))
 	if e != nil || n != st.Size || unix.Fstat(fd, &end) != nil || st.Dev != end.Dev || st.Ino != end.Ino || st.Size != end.Size || st.Mtim != end.Mtim || st.Ctim != end.Ctim {
 		return "", denied
+	}
+	if imageIdentity != nil {
+		*imageIdentity = fmt.Sprintf("%d:%d:%d:%v:%v", st.Dev, st.Ino, st.Size, st.Mtim, st.Ctim)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
@@ -208,18 +210,20 @@ func (v fixturePin) VerifyClientPin(ctx context.Context) (ownerxpc.OwnerClientPi
 		return ownerxpc.OwnerClientPin{}, denied
 	}
 	p, e := readPin()
-	if e != nil || p.Self != s || p.OwnerPublicSPKI != v.spki || p.OwnerPublicSPKISHA256 != spkiFingerprint(v.spki) || p.Pin.OwnerUID != s.UID || p.Pin.OwnerCDHash != s.CDHash || p.Pin.BrokerIdentifier != "com.rencrow.owner-module-update.fixture.broker" {
+	publicSelf := s
+	publicSelf.imageIdentity = ""
+	if e != nil || p.Self != publicSelf || p.OwnerPublicSPKI != v.spki || p.OwnerPublicSPKISHA256 != spkiFingerprint(v.spki) || p.Pin.OwnerUID != s.UID || p.Pin.OwnerCDHash != s.CDHash || p.Pin.BrokerIdentifier != "com.rencrow.owner-module-update.fixture.broker" {
 		return ownerxpc.OwnerClientPin{}, denied
 	}
 	if s.Mode == "adhoc-exact-fixture" {
 		if p.Pin.Mode != s.Mode || p.Pin.OwnerSHA256 != s.SHA256 || p.Pin.BrokerTeamID != "" {
 			return ownerxpc.OwnerClientPin{}, denied
 		}
-		owner, e := digestFile("/Library/Application Support/RenCrow/owner-module-update-fixture/client", true)
+		owner, e := digestFile("/Library/Application Support/RenCrow/owner-module-update-fixture/client", true, nil)
 		if e != nil || owner != p.Pin.OwnerSHA256 {
 			return ownerxpc.OwnerClientPin{}, denied
 		}
-		broker, e := digestFile("/Library/Application Support/RenCrow/owner-module-update-fixture/broker", true)
+		broker, e := digestFile("/Library/Application Support/RenCrow/owner-module-update-fixture/broker", true, nil)
 		if e != nil || broker != p.Pin.BrokerSHA256 {
 			return ownerxpc.OwnerClientPin{}, denied
 		}
