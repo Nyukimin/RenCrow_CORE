@@ -17,6 +17,8 @@ const (
 	Interval                = 10 * time.Second
 	defaultDiscoveryTimeout = 2 * time.Second
 	maxSeriesWorkIDs        = 4096
+	// Bound ordinary BOARD preference; owner-high retains priority.
+	maxOrdinaryBoardBurst = 3
 )
 
 var (
@@ -149,14 +151,15 @@ type agentState struct {
 	scanGeneration    uint64
 	scanTick          uint64
 
-	rescanAfterRun  bool
-	rescanContext   context.Context
-	rescanTick      uint64
-	rescanAllowIdle bool
-	pendingWake     bool
-	seriesTick      uint64
-	seriesSeen      map[string]struct{}
-	seriesSaturated bool
+	rescanAfterRun     bool
+	rescanContext      context.Context
+	rescanTick         uint64
+	rescanAllowIdle    bool
+	pendingWake        bool
+	seriesTick         uint64
+	seriesSeen         map[string]struct{}
+	seriesSaturated    bool
+	ordinaryBoardBurst int
 }
 
 type reservation struct {
@@ -167,6 +170,7 @@ type reservation struct {
 	background       bool
 	idle             bool
 	cooperativeDrain bool
+	routineFairTurn  bool
 	source           workSource
 	activityKind     ActivityKind
 	gameID           string
@@ -1176,6 +1180,10 @@ func (s *Scheduler) kickScanMode(parent context.Context, actor string, tickGener
 	state := s.agents[actor]
 	groupControllerOnly := state != nil && state.gameGroup != nil
 	activePrivate := state != nil && state.active != nil && state.active.background && state.active.source == workSourcePrivate && !state.active.idle
+	// Observe later BOARD arrivals during a low-priority due routine without
+	// claiming, overlapping execution, or stopping an unproven system job.
+	activeLowRoutine := state != nil && state.active != nil && state.active.background && state.active.source == workSourceRoutine && priorityRank(state.active.priority) < priorityRank(domaintask.PriorityNormal)
+	activeDiscovery := activePrivate || activeLowRoutine
 	paused := s.automaticPausedLocked(actor)
 	if state == nil || s.closed || (paused && !groupControllerOnly) || parent.Err() != nil {
 		s.mu.Unlock()
@@ -1194,7 +1202,7 @@ func (s *Scheduler) kickScanMode(parent context.Context, actor string, tickGener
 		s.mu.Unlock()
 		return
 	}
-	if (!groupControllerOnly && len(state.waiters) != 0) || (state.active != nil && !state.active.idle && !activePrivate) {
+	if (!groupControllerOnly && len(state.waiters) != 0) || (state.active != nil && !state.active.idle && !activeDiscovery) {
 		s.mergeRescanLocked(state, parent, tickGeneration, allowIdle)
 		s.mu.Unlock()
 		return
@@ -1221,7 +1229,7 @@ func (s *Scheduler) kickScanMode(parent context.Context, actor string, tickGener
 		s.mergeRescanLocked(state, parent, tickGeneration, true)
 	}
 	var expectedActive *reservation
-	if activePrivate {
+	if activeDiscovery {
 		expectedActive = state.active
 	}
 	state.scanGeneration++
@@ -1307,21 +1315,35 @@ func (s *Scheduler) discover(ctx context.Context, actor string, allowIdle bool, 
 func (s *Scheduler) discoverTasks(ctx context.Context, actor string, boardOnly bool) (Work, workSource, bool, bool) {
 	boardAvailable := s.sources.Board != nil
 	tasksEmpty := true
+	var dueRoutine Work
+	var hasDueRoutine bool
 	if !boardOnly {
 		if work, found, err := s.ask(s.sources.DueRoutine, ctx, actor); err != nil {
-			// Due work is mandatory. Keep probing independent task queues, but do
-			// not treat the slot as idle-safe while its due state is unknown.
+			// Unknown due state must not authorize idle work.
 			tasksEmpty = false
 			s.reportError(actor, "due-routine", err, ctx)
 		} else if found {
-			return work, workSourceRoutine, boardAvailable, false
+			// Preserve the existing mandatory priority contract. Only low
+			// routines yield to higher-priority conversation.
+			if priorityRank(work.Priority) >= priorityRank(domaintask.PriorityNormal) {
+				return work, workSourceRoutine, boardAvailable, false
+			}
+			dueRoutine, hasDueRoutine = work, true
+			tasksEmpty = false
 		}
 	}
 	if work, found, err := s.ask(s.sources.Board, ctx, actor); err != nil {
 		boardAvailable = false
 		s.reportError(actor, "board", err, ctx)
 	} else if found {
-		return work, workSourceBoard, boardAvailable, false
+		if !hasDueRoutine || work.Priority == domaintask.PriorityHigh ||
+			(priorityRank(work.Priority) > priorityRank(dueRoutine.Priority) && s.ordinaryBoardTurn(actor)) {
+			return work, workSourceBoard, boardAvailable, false
+		}
+		return dueRoutine, workSourceRoutine, boardAvailable, false
+	}
+	if hasDueRoutine {
+		return dueRoutine, workSourceRoutine, boardAvailable, false
 	}
 	if ctx.Err() != nil || boardOnly {
 		return Work{}, workSourceNone, boardAvailable, false
@@ -1334,6 +1356,14 @@ func (s *Scheduler) discoverTasks(ctx context.Context, actor string, boardOnly b
 		return work, workSourcePrivate, boardAvailable, false
 	}
 	return Work{}, workSourceNone, boardAvailable, tasksEmpty && ctx.Err() == nil
+}
+
+// Update this counter only on an accepted reservation, never a discarded scan.
+func (s *Scheduler) ordinaryBoardTurn(actor string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.agents[actor]
+	return state != nil && state.ordinaryBoardBurst < maxOrdinaryBoardBurst
 }
 
 func (s *Scheduler) ask(source Source, parent context.Context, actor string) (work Work, found bool, err error) {
@@ -1426,7 +1456,8 @@ func (s *Scheduler) startWork(parent context.Context, actor string, work Work, s
 	}
 	if expectedActive != nil {
 		s.mergeRescanLocked(state, parent, tickGeneration, false)
-		if source == workSourceBoard && len(state.waiters) == 0 && expectedActive.background && expectedActive.source == workSourcePrivate &&
+		if source == workSourceBoard && len(state.waiters) == 0 && expectedActive.background &&
+			(expectedActive.source == workSourcePrivate || (expectedActive.source == workSourceRoutine && expectedActive.cooperativeDrain && (!expectedActive.routineFairTurn || work.Priority == domaintask.PriorityHigh))) &&
 			!expectedActive.idle && priorityRank(work.Priority) > priorityRank(expectedActive.priority) {
 			s.closeStopLocked(state.active)
 		}
@@ -1435,7 +1466,8 @@ func (s *Scheduler) startWork(parent context.Context, actor string, work Work, s
 	}
 	if state.active != nil || len(state.waiters) != 0 {
 		if state.active != nil && state.active.background &&
-			((state.active.idle && source != workSourceIdle) || (source != workSourceIdle && priorityRank(work.Priority) > priorityRank(state.active.priority))) {
+			((state.active.idle && source != workSourceIdle) ||
+				(source != workSourceIdle && (state.active.source != workSourceRoutine || (state.active.cooperativeDrain && (!state.active.routineFairTurn || work.Priority == domaintask.PriorityHigh))) && priorityRank(work.Priority) > priorityRank(state.active.priority))) {
 			s.closeStopLocked(state.active)
 		}
 		s.mergeRescanLocked(state, parent, tickGeneration, false)
@@ -1451,6 +1483,7 @@ func (s *Scheduler) startWork(parent context.Context, actor string, work Work, s
 		background:       true,
 		idle:             source == workSourceIdle,
 		cooperativeDrain: work.CooperativeDrain,
+		routineFairTurn:  source == workSourceRoutine && state.ordinaryBoardBurst >= maxOrdinaryBoardBurst,
 		source:           source,
 		activityKind:     activityKindFor(source, work.ActivityKind),
 		stop:             make(chan struct{}),
@@ -1461,6 +1494,11 @@ func (s *Scheduler) startWork(parent context.Context, actor string, work Work, s
 		lease.visibilityTaskID = work.VisibilityTaskID
 	}
 	state.active = lease
+	if source == workSourceRoutine {
+		state.ordinaryBoardBurst = 0
+	} else if source == workSourceBoard && work.Priority != domaintask.PriorityHigh && state.ordinaryBoardBurst < maxOrdinaryBoardBurst {
+		state.ordinaryBoardBurst++
+	}
 	if state.seriesSeen == nil {
 		state.seriesSeen = make(map[string]struct{})
 	}
@@ -1853,7 +1891,7 @@ func (s *Scheduler) waiterEligibleLocked(state *agentState, candidate *waiter) b
 func (s *Scheduler) requestStopLocked(state *agentState, priority domaintask.Priority) {
 	active := state.active
 	if active != nil && active.background &&
-		(active.idle || priorityRank(priority) > priorityRank(active.priority)) {
+		(active.idle || ((active.source != workSourceRoutine || active.cooperativeDrain) && priorityRank(priority) > priorityRank(active.priority))) {
 		s.closeStopLocked(active)
 	}
 }
