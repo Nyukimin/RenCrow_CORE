@@ -126,6 +126,7 @@ type boardInboxWireHarness struct {
 	threadByID        map[string]boardcommunication.ThreadPage
 	threadStatus      int
 	claimResults      []boardcommunication.ClaimResult
+	claimResultByItem map[string]boardcommunication.ClaimResult
 	claimErrorsByItem map[string]string
 	sendErrorCode     string
 	expectedItemIDs   map[string]struct{}
@@ -313,7 +314,9 @@ func (h *boardInboxWireHarness) serveHTTP(w http.ResponseWriter, r *http.Request
 			return
 		}
 		var result boardcommunication.ClaimResult
-		if len(h.claimResults) > 0 {
+		if exact, ok := h.claimResultByItem[itemID]; ok {
+			result = exact
+		} else if len(h.claimResults) > 0 {
 			index := claimCall - 1
 			if index >= len(h.claimResults) {
 				index = len(h.claimResults) - 1

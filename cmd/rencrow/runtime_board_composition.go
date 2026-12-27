@@ -765,26 +765,34 @@ func (c *boardCommunicationComposition) validateBrowserReplyFollowup(ctx context
 // PlanScheduledBoardWork discovers one exact BOARD item without reading its
 // canonical thread. The ordinary request/reply handler remains the only path
 // that claims, processes, correlates, and acknowledges the selected item.
-func (c *boardCommunicationComposition) PlanScheduledBoardWork(ctx context.Context, actorID string) (agentheartbeat.Work, bool, error) {
+func (c *boardCommunicationComposition) validateScheduledBoardWork(ctx context.Context, actorID string) error {
 	if c == nil || ctx == nil || c.deps.Store == nil || c.boardClient == nil || c.deps.Now == nil ||
 		actorID == "" || actorID != boardInboxScopeActorID(c.deps.InboxScope) || !validBoardInboxScope(c.deps.InboxScope) {
-		return agentheartbeat.Work{}, false, ErrBoardCommunicationCompositionUnavailable
+		return ErrBoardCommunicationCompositionUnavailable
 	}
 	if err := ctx.Err(); err != nil {
-		return agentheartbeat.Work{}, false, err
+		return err
 	}
 	pin, found, err := readBoardConnectionPinForPrincipal(ctx, c.deps.Store, c.deps.Pin.PrincipalID, c.deps.UsePrincipalScopedPins)
 	if err != nil || !found || !sameBoardCommunicationPin(pin, c.deps.Pin) {
-		return agentheartbeat.Work{}, false, errors.Join(ErrBoardCommunicationCompositionUnavailable, err)
+		return errors.Join(ErrBoardCommunicationCompositionUnavailable, err)
 	}
 	identity, err := c.boardClient.ReadConnection(ctx)
 	if err != nil {
-		return agentheartbeat.Work{}, false, err
+		return err
 	}
 	if identity.PrincipalID != pin.PrincipalID || identity.JournalInstanceID != pin.JournalInstanceID {
-		return agentheartbeat.Work{}, false, boardcommunication.ErrConnectionIdentityMismatch
+		return boardcommunication.ErrConnectionIdentityMismatch
 	}
 	if err := verifyBoardConnectionContexts(ctx, c.boardClient, c.deps.AllowedChannelIDs); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (c *boardCommunicationComposition) PlanScheduledBoardWork(ctx context.Context, actorID string) (agentheartbeat.Work, bool, error) {
+	if err := c.validateScheduledBoardWork(ctx, actorID); err != nil {
 		return agentheartbeat.Work{}, false, err
 	}
 
@@ -793,6 +801,10 @@ func (c *boardCommunicationComposition) PlanScheduledBoardWork(ctx context.Conte
 	if err != nil || !found {
 		return agentheartbeat.Work{}, found, err
 	}
+	return c.scheduledBoardInboxWork(item, priority), true, nil
+}
+
+func (c *boardCommunicationComposition) scheduledBoardInboxWork(item boardcommunication.InboxItem, priority domaintask.Priority) agentheartbeat.Work {
 	return agentheartbeat.Work{
 		ID: "board-inbox:" + item.ItemID, Priority: priority, CreatedAt: item.CreatedAt.UTC(),
 		Run: func(runCtx context.Context, stop <-chan struct{}) error {
@@ -828,7 +840,7 @@ func (c *boardCommunicationComposition) PlanScheduledBoardWork(ctx context.Conte
 			}
 			return err
 		},
-	}, true, nil
+	}
 }
 
 // ReadScheduledBoardInboxQueue returns eligible pending Inbox preview metadata
