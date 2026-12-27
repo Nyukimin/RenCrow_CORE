@@ -68,62 +68,69 @@ so admission can incorrectly treat the queue as empty and start a
 long low-priority routine that cannot safely be preempted. This is
 distinct from ordinary Gateway queue delay or slow decode.
 
-## Admission fix
+## Admission fix: explicit user-selected order
 
-- Keep the existing mandatory non-low-priority routine ordering. When
-  a low-priority due routine and a conversation are both eligible,
-  prefer the higher-priority BOARD work. Authenticated owner-high
-  conversation is never throttled by the ordinary fairness budget.
-  This does not promote ordinary agent messages or trust claims of owner
-  authority in their message bodies.
-- Limit an ordinary BOARD burst to three actual accepted reservations
-  before one pending required low-priority routine gets its turn. High
-  owner conversation still wins. The counter changes on admission,
-  not planning; completed/skipped scans do not spend the budget.
-- During an active low-priority routine, permit read-only BOARD
-  discovery, not a second execution reservation. A late conversation
-  may request the existing cooperative stop only if the routine owner
-  explicitly declared durable checkpoint/resumption support. An
-  unproven system job (cancellation may produce an unknown effect)
-  remains running until its owner returns. The ordinary fairness turn
-  itself is not repeatedly interrupted by ordinary BOARD.
-- Already optional read-only hobby/reading uses the existing stop and
-  durable close path. The subsequent BOARD request cannot execute
-  before the old owner returns; the next low-priority routine must not
-  overtake an eligible conversation. Foreground admission also must
-  not force an unproven active routine into unknown state.
+The operator explicitly selected direct user dialogue first, BOARD second,
+all other ordinary work third. The earlier three-BOARD burst quota would
+allow lower-class work to overtake a pending conversation, so that
+cross-class quota is removed. Existing permission, structural retry
+fairness *within* BOARD, durable ownership, explicit critical-work
+admission and physical capacity restrictions are unchanged.
+
+- Authenticated direct dialogue takes its existing foreground actor
+  reservation. A high-priority foreground waiter takes precedence over
+  BOARD continuations, including an already admitted owner-browser
+  request, at its existing safe boundary. A pending foreground waiter
+  prevents background admission. Request priority cannot be derived from
+  untrusted text.
+- When an actor is free, select a ready, authorized BOARD item ahead
+  of every noncritical due routine or private background task. Within
+  BOARD, the existing authenticated owner-high/FIFO and structural retry
+  preference remain authoritative. Background work can run when no
+  higher-class work is admitted; a continuous BOARD backlog intentionally
+  delays it. We do not artificially promote background work after three
+  messages.
+- A routine or private task already executing does not lose ownership.
+  For noncritical background work, BOARD can request a cooperative
+  handoff using the task owner's existing stop channel. A routine owner
+  must explicitly declare durable checkpoint/resumption support; an
+  unproven system job remains running until its owner returns. Private
+  text work retains its existing durable queue stop contract. Direct
+  foreground admission uses the same safe rule. The actor's next runner
+  is not admitted before the current owner returns.
 - Preserve a non-executable, bounded pending-retry admission hint from
   the same fully scanned, authorized BOARD inbox when there is no ready
   BOARD candidate. A valid short retry window (at most 75 s) prevents
-  starting a new low-priority routine, low-priority private job or
-  optional idle job before the existing conversation can retry. This
-  neither claims early, acknowledges, restarts the lease nor reserves
-  another slot. Eligible ready BOARD requests on other threads and
-  ordinary/high private requests remain runnable; genuine owner-high
-  keeps priority and the existing ordinary fairness budget still
-  protects required low-priority routines. Structural failures, stale
-  hints, unauthorized items, and expired or unbounded waits do not
-  create an admission hold. The separately authorized thread-batch
-  planner preserves the same hint only from a valid deferred thread
-  head. Normal heartbeat discovery rechecks the original due time
-  rather than busy-spinning or starting an independent timer.
+  starting other noncritical routine, private or optional idle work
+  before the existing conversation can retry. This neither claims
+  early, acknowledges, restarts the lease nor reserves another slot.
+  Other ready BOARD threads remain runnable and foreground admission
+  remains available. Explicit critical work retains its safety admission.
+  Structural failures, stale hints, unauthorized items, and expired or
+  unbounded waits do not create an admission hold. The separately
+  authorized thread-batch planner preserves the same hint only from a
+  valid deferred thread head. Normal heartbeat discovery rechecks the
+  original due time rather than busy-spinning or starting a separate timer.
 - Keep the actor reservation count, distinct thread execution policy,
   Gateway resource-group capacity and model configuration unchanged.
-  In particular this is not an instruction to reduce physical
-  model concurrency or interrupt active unrelated generation.
+  In particular this does not interrupt active unrelated physical
+  generation or increase/reduce model concurrency.
 
-The scheduler tests cover normal and owner-high admission, late
-arrival during cooperative and unproven routines, reading checkpoint
-ordering, foreground handoff, ordinary burst fairness, owner-high
-override and existing stale BOARD retries. The retry-gap regression
-also exercises a real scheduler sequence (first attempt, short defer,
-retry, low routine), a scoped synthetic HTTP claim/reacquire/ACK path,
-ready other-thread work, owner priority, ordinary fairness, unauthorized
+Regression tests cover more than three BOARD requests without a routine
+overtaking, direct dialogue ahead of high-priority BOARD at a safe
+handoff, normal BOARD ahead of a cooperative high-priority routine and
+equal-priority private work, critical safety admission, owner
+authentication, reading checkpoint ordering, and existing structural
+stale-item retries. The retry-gap regression exercises the real scheduler
+sequence (first attempt, short defer, retry, other routine) and scoped
+synthetic HTTP claim/reacquire/ACK, ready other-thread work, unauthorized
 or stale metadata, expired windows and the batch admission boundary.
-A routine already executing without verified cooperative checkpoint
-support is still not forcibly stopped. A normal conversation following
-its ordinary fairness turn can still wait for required work; these
-guards do not establish a hard production response-time SLO. Actual production
+
+An already executing routine without verified cooperative checkpoint
+support is still not forcibly stopped. The physical Gateway's existing
+resource limits are not changed; other actors' active inference and
+noncooperative work can affect elapsed response time. These guards do
+not establish a hard production response-time SLO. Actual production
 deployment and a post-update BOARD latency remeasurement are separate
-acceptance steps; a successful isolated test is not evidence that
-the running service already uses the fix.
+acceptance steps; a successful isolated test is not evidence that the
+running service already uses the fix.

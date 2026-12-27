@@ -17,8 +17,6 @@ const (
 	Interval                = 10 * time.Second
 	defaultDiscoveryTimeout = 2 * time.Second
 	maxSeriesWorkIDs        = 4096
-	// Bound ordinary BOARD preference; owner-high retains priority.
-	maxOrdinaryBoardBurst = 3
 	// A short, authoritative BOARD retry delay is not equivalent to an empty queue.
 	// This limits the admission hint to one ordinary claim window.
 	MaxBoardRetryAdmissionWindow = 75 * time.Second
@@ -158,15 +156,14 @@ type agentState struct {
 	scanGeneration    uint64
 	scanTick          uint64
 
-	rescanAfterRun     bool
-	rescanContext      context.Context
-	rescanTick         uint64
-	rescanAllowIdle    bool
-	pendingWake        bool
-	seriesTick         uint64
-	seriesSeen         map[string]struct{}
-	seriesSaturated    bool
-	ordinaryBoardBurst int
+	rescanAfterRun  bool
+	rescanContext   context.Context
+	rescanTick      uint64
+	rescanAllowIdle bool
+	pendingWake     bool
+	seriesTick      uint64
+	seriesSeen      map[string]struct{}
+	seriesSaturated bool
 }
 
 type reservation struct {
@@ -177,7 +174,6 @@ type reservation struct {
 	background       bool
 	idle             bool
 	cooperativeDrain bool
-	routineFairTurn  bool
 	source           workSource
 	activityKind     ActivityKind
 	gameID           string
@@ -1187,10 +1183,10 @@ func (s *Scheduler) kickScanMode(parent context.Context, actor string, tickGener
 	state := s.agents[actor]
 	groupControllerOnly := state != nil && state.gameGroup != nil
 	activePrivate := state != nil && state.active != nil && state.active.background && state.active.source == workSourcePrivate && !state.active.idle
-	// Observe later BOARD arrivals during a low-priority due routine without
+	// Observe later BOARD arrivals during a non-critical due routine without
 	// claiming, overlapping execution, or stopping an unproven system job.
-	activeLowRoutine := state != nil && state.active != nil && state.active.background && state.active.source == workSourceRoutine && priorityRank(state.active.priority) < priorityRank(domaintask.PriorityNormal)
-	activeDiscovery := activePrivate || activeLowRoutine
+	activeRoutine := state != nil && state.active != nil && state.active.background && state.active.source == workSourceRoutine && state.active.priority != domaintask.PriorityCritical
+	activeDiscovery := activePrivate || activeRoutine
 	paused := s.automaticPausedLocked(actor)
 	if state == nil || s.closed || (paused && !groupControllerOnly) || parent.Err() != nil {
 		s.mu.Unlock()
@@ -1324,16 +1320,16 @@ func (s *Scheduler) discoverTasks(ctx context.Context, actor string, boardOnly b
 	tasksEmpty := true
 	var dueRoutine Work
 	var hasDueRoutine bool
-	var holdLowWork bool
+	var holdOtherWork bool
 	if !boardOnly {
 		if work, found, err := s.ask(s.sources.DueRoutine, ctx, actor); err != nil {
 			// Unknown due state must not authorize idle work.
 			tasksEmpty = false
 			s.reportError(actor, "due-routine", err, ctx)
 		} else if found {
-			// Preserve the existing mandatory priority contract. Only low
-			// routines yield to higher-priority conversation.
-			if priorityRank(work.Priority) >= priorityRank(domaintask.PriorityNormal) {
+			// Explicit critical work retains the pre-existing emergency
+			// safety admission. All other routines yield to BOARD.
+			if work.Priority == domaintask.PriorityCritical {
 				return work, workSourceRoutine, boardAvailable, false
 			}
 			dueRoutine, hasDueRoutine = work, true
@@ -1344,21 +1340,15 @@ func (s *Scheduler) discoverTasks(ctx context.Context, actor string, boardOnly b
 		boardAvailable = false
 		s.reportError(actor, "board", err, ctx)
 	} else if found {
-		if !hasDueRoutine || work.Priority == domaintask.PriorityHigh ||
-			(priorityRank(work.Priority) > priorityRank(dueRoutine.Priority) && s.ordinaryBoardTurn(actor)) {
-			return work, workSourceBoard, boardAvailable, false
-		}
-		return dueRoutine, workSourceRoutine, boardAvailable, false
+		return work, workSourceBoard, boardAvailable, false
 	} else if s.validBoardRetryHint(work) {
-		// A short claim/backoff gap must not admit an uninterruptible low
-		// routine before the existing request can retry. Ready BOARD work
-		// always takes its usual path; required routine fairness still applies.
-		holdLowWork = !hasDueRoutine || work.Priority == domaintask.PriorityHigh || s.ordinaryBoardTurn(actor)
-		if holdLowWork {
-			tasksEmpty = false
-		}
+		// The same conversation retains its class through a short authoritative
+		// retry window. No new routine or idle/private work may jump the queue.
+		// This is a scheduling hint, never permission to retry early.
+		holdOtherWork = true
+		tasksEmpty = false
 	}
-	if hasDueRoutine && !holdLowWork {
+	if hasDueRoutine && !holdOtherWork {
 		return dueRoutine, workSourceRoutine, boardAvailable, false
 	}
 	if ctx.Err() != nil || boardOnly {
@@ -1368,8 +1358,9 @@ func (s *Scheduler) discoverTasks(ctx context.Context, actor string, boardOnly b
 	if work, found, err := s.ask(s.sources.Private, ctx, actor); err != nil {
 		s.reportError(actor, "private", err, ctx)
 		return Work{}, workSourceNone, boardAvailable, false
-	} else if found && (!holdLowWork || priorityRank(work.Priority) >= priorityRank(domaintask.PriorityNormal)) {
-		// A pending retry is not a reason to hold another normal/high user task.
+	} else if found && (!holdOtherWork || work.Priority == domaintask.PriorityCritical) {
+		// Preserve explicit critical work; ordinary queued tasks are not direct
+		// dialogue and must not overtake a pending BOARD retry.
 		return work, workSourcePrivate, boardAvailable, false
 	}
 	return Work{}, workSourceNone, boardAvailable, tasksEmpty && ctx.Err() == nil
@@ -1379,14 +1370,6 @@ func (s *Scheduler) validBoardRetryHint(work Work) bool {
 	wait := time.Until(work.PendingBoardRetryUntil)
 	return work.ID == "" && work.Run == nil && wait > 0 && wait <= MaxBoardRetryAdmissionWindow &&
 		(work.Priority == domaintask.PriorityNormal || work.Priority == domaintask.PriorityHigh)
-}
-
-// Update this counter only on an accepted reservation, never a discarded scan.
-func (s *Scheduler) ordinaryBoardTurn(actor string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	state := s.agents[actor]
-	return state != nil && state.ordinaryBoardBurst < maxOrdinaryBoardBurst
 }
 
 func (s *Scheduler) ask(source Source, parent context.Context, actor string) (work Work, found bool, err error) {
@@ -1484,19 +1467,19 @@ func (s *Scheduler) startWork(parent context.Context, actor string, work Work, s
 	}
 	if expectedActive != nil {
 		s.mergeRescanLocked(state, parent, tickGeneration, false)
-		if source == workSourceBoard && len(state.waiters) == 0 && expectedActive.background &&
-			(expectedActive.source == workSourcePrivate || (expectedActive.source == workSourceRoutine && expectedActive.cooperativeDrain && (!expectedActive.routineFairTurn || work.Priority == domaintask.PriorityHigh))) &&
-			!expectedActive.idle && priorityRank(work.Priority) > priorityRank(expectedActive.priority) {
+		if source == workSourceBoard && len(state.waiters) == 0 && boardMayRequestStop(expectedActive) && !expectedActive.idle {
 			s.closeStopLocked(state.active)
 		}
 		s.mu.Unlock()
 		return
 	}
 	if state.active != nil || len(state.waiters) != 0 {
-		if state.active != nil && state.active.background &&
-			((state.active.idle && source != workSourceIdle) ||
-				(source != workSourceIdle && (state.active.source != workSourceRoutine || (state.active.cooperativeDrain && (!state.active.routineFairTurn || work.Priority == domaintask.PriorityHigh))) && priorityRank(work.Priority) > priorityRank(state.active.priority))) {
-			s.closeStopLocked(state.active)
+		active := state.active
+		if active != nil && active.background &&
+			((source == workSourceBoard && boardMayRequestStop(active)) ||
+				(source != workSourceBoard && ((active.idle && source != workSourceIdle) ||
+					(source != workSourceIdle && (active.source != workSourceRoutine || active.cooperativeDrain) && priorityRank(work.Priority) > priorityRank(active.priority))))) {
+			s.closeStopLocked(active)
 		}
 		s.mergeRescanLocked(state, parent, tickGeneration, false)
 		s.mu.Unlock()
@@ -1511,7 +1494,6 @@ func (s *Scheduler) startWork(parent context.Context, actor string, work Work, s
 		background:       true,
 		idle:             source == workSourceIdle,
 		cooperativeDrain: work.CooperativeDrain,
-		routineFairTurn:  source == workSourceRoutine && state.ordinaryBoardBurst >= maxOrdinaryBoardBurst,
 		source:           source,
 		activityKind:     activityKindFor(source, work.ActivityKind),
 		stop:             make(chan struct{}),
@@ -1522,11 +1504,6 @@ func (s *Scheduler) startWork(parent context.Context, actor string, work Work, s
 		lease.visibilityTaskID = work.VisibilityTaskID
 	}
 	state.active = lease
-	if source == workSourceRoutine {
-		state.ordinaryBoardBurst = 0
-	} else if source == workSourceBoard && work.Priority != domaintask.PriorityHigh && state.ordinaryBoardBurst < maxOrdinaryBoardBurst {
-		state.ordinaryBoardBurst++
-	}
 	if state.seriesSeen == nil {
 		state.seriesSeen = make(map[string]struct{})
 	}
@@ -1916,10 +1893,34 @@ func (s *Scheduler) waiterEligibleLocked(state *agentState, candidate *waiter) b
 	return false
 }
 
+// boardMayRequestStop changes admission precedence, not ownership. No active
+// generation is cancelled; only the existing task owner's stop channel is
+// closed, and that owner must finish its durable handoff before the next slot.
+func boardMayRequestStop(active *reservation) bool {
+	if active == nil || !active.background || active.priority == domaintask.PriorityCritical {
+		return false
+	}
+	switch active.source {
+	case workSourceRoutine:
+		return active.cooperativeDrain
+	case workSourceIdle, workSourcePrivate:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Scheduler) requestStopLocked(state *agentState, priority domaintask.Priority) {
 	active := state.active
-	if active != nil && active.background &&
-		(active.idle || ((active.source != workSourceRoutine || active.cooperativeDrain) && priorityRank(priority) > priorityRank(active.priority))) {
+	if active == nil || !active.background {
+		return
+	}
+	// Direct authenticated high-priority dialogue outranks BOARD, including
+	// an already admitted owner-browser BOARD request. Existing boundaries
+	// govern when that request can safely return; no context-kill is used.
+	directDialogue := priorityRank(priority) >= priorityRank(domaintask.PriorityHigh) &&
+		active.priority != domaintask.PriorityCritical && (active.source == workSourceBoard || boardMayRequestStop(active))
+	if directDialogue || active.idle || ((active.source != workSourceRoutine || active.cooperativeDrain) && priorityRank(priority) > priorityRank(active.priority)) {
 		s.closeStopLocked(active)
 	}
 }

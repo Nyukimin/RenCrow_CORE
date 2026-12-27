@@ -85,22 +85,22 @@ func TestBoardRetryAdmissionBoundaries(t *testing.T) {
 		name             string
 		priority         domaintask.Priority
 		wait             time.Duration
-		burst            int
 		routine, private domaintask.Priority
 		readyBoard       bool
 		want             workSource
 	}{
-		{"short-normal", domaintask.PriorityNormal, 15 * time.Second, 1, domaintask.PriorityLow, "", false, workSourceNone},
-		{"owner-even-at-fair-turn", domaintask.PriorityHigh, 15 * time.Second, maxOrdinaryBoardBurst, domaintask.PriorityLow, "", false, workSourceNone},
-		{"ordinary-fair-turn", domaintask.PriorityNormal, 15 * time.Second, maxOrdinaryBoardBurst, domaintask.PriorityLow, "", false, workSourceRoutine},
-		{"expired", domaintask.PriorityNormal, -time.Second, 0, domaintask.PriorityLow, "", false, workSourceRoutine},
-		{"unbounded", domaintask.PriorityNormal, MaxBoardRetryAdmissionWindow + time.Minute, 0, domaintask.PriorityLow, "", false, workSourceRoutine},
-		{"unknown-priority", "", 15 * time.Second, 0, domaintask.PriorityLow, "", false, workSourceRoutine},
-		{"existing-required-routine", domaintask.PriorityHigh, 15 * time.Second, 0, domaintask.PriorityNormal, "", false, workSourceRoutine},
-		{"independent-private-request", domaintask.PriorityNormal, 15 * time.Second, 0, domaintask.PriorityLow, domaintask.PriorityHigh, false, workSourcePrivate},
-		{"low-private-does-not-overtake", domaintask.PriorityNormal, 15 * time.Second, 0, domaintask.PriorityLow, domaintask.PriorityLow, false, workSourceNone},
-		{"optional-idle-does-not-overtake", domaintask.PriorityNormal, 15 * time.Second, maxOrdinaryBoardBurst, "", "", false, workSourceNone},
-		{"different-ready-board", domaintask.PriorityNormal, 15 * time.Second, 0, domaintask.PriorityLow, "", true, workSourceBoard},
+		{"short-normal", domaintask.PriorityNormal, 15 * time.Second, domaintask.PriorityLow, "", false, workSourceNone},
+		{"owner-short", domaintask.PriorityHigh, 15 * time.Second, domaintask.PriorityHigh, "", false, workSourceNone},
+		{"normal-over-high-routine", domaintask.PriorityNormal, 15 * time.Second, domaintask.PriorityHigh, "", false, workSourceNone},
+		{"expired", domaintask.PriorityNormal, -time.Second, domaintask.PriorityLow, "", false, workSourceRoutine},
+		{"unbounded", domaintask.PriorityNormal, MaxBoardRetryAdmissionWindow + time.Minute, domaintask.PriorityLow, "", false, workSourceRoutine},
+		{"unknown-priority", "", 15 * time.Second, domaintask.PriorityLow, "", false, workSourceRoutine},
+		{"critical-safety", domaintask.PriorityHigh, 15 * time.Second, domaintask.PriorityCritical, "", false, workSourceRoutine},
+		{"private-high-does-not-overtake", domaintask.PriorityNormal, 15 * time.Second, domaintask.PriorityLow, domaintask.PriorityHigh, false, workSourceNone},
+		{"critical-private-can-proceed", domaintask.PriorityNormal, 15 * time.Second, "", domaintask.PriorityCritical, false, workSourcePrivate},
+		{"low-private-does-not-overtake", domaintask.PriorityNormal, 15 * time.Second, domaintask.PriorityLow, domaintask.PriorityLow, false, workSourceNone},
+		{"optional-idle-does-not-overtake", domaintask.PriorityNormal, 15 * time.Second, "", "", false, workSourceNone},
+		{"different-ready-board", domaintask.PriorityNormal, 15 * time.Second, domaintask.PriorityHigh, "", true, workSourceBoard},
 	}
 	work := func(id string, p domaintask.Priority) Work {
 		return Work{ID: id, Priority: p, Run: func(context.Context, <-chan struct{}) error { return nil }}
@@ -124,14 +124,11 @@ func TestBoardRetryAdmissionBoundaries(t *testing.T) {
 					return work("idle", domaintask.PriorityLow), true, nil
 				},
 			}, nil)
-			s.agents["shiro"].ordinaryBoardBurst = tc.burst
 			_, got := s.discover(context.Background(), "shiro", true, false)
 			if got != tc.want {
 				t.Fatalf("got source %v, want %v", got, tc.want)
 			}
-			if s.agents["shiro"].ordinaryBoardBurst != tc.burst {
-				t.Fatal("mere deferred discovery spent fairness budget")
-			}
+
 		})
 	}
 }

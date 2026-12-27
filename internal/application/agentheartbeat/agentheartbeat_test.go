@@ -156,7 +156,7 @@ func TestTickRunsBoardWorkBeforePrivateOrIdle(t *testing.T) {
 	waitSignal(t, boardRan, time.Second, "BOARD work did not run")
 }
 
-func TestDueRoutineRunsBeforePersistentBoardWorkAndContinuation(t *testing.T) {
+func TestCriticalDueRoutineRetainsEmergencyAdmissionBeforeBoardAndContinuation(t *testing.T) {
 	dueStarted := make(chan struct{})
 	finishDue := make(chan struct{})
 	boardRan := make(chan struct{})
@@ -168,7 +168,7 @@ func TestDueRoutineRunsBeforePersistentBoardWorkAndContinuation(t *testing.T) {
 			if dueCalls.Add(1) != 1 {
 				return Work{}, false, nil
 			}
-			return Work{ID: "mandatory-routine", Priority: domaintask.PriorityNormal, Run: func(context.Context, <-chan struct{}) error {
+			return Work{ID: "mandatory-routine", Priority: domaintask.PriorityCritical, Run: func(context.Context, <-chan struct{}) error {
 				close(dueStarted)
 				<-finishDue
 				order <- "routine"
@@ -565,7 +565,7 @@ func TestTickPreemptsLowerPriorityPrivateRunForHigherPriorityBoardWork(t *testin
 	waitSignal(t, boardReturned, time.Second, "BOARD work did not finish")
 }
 
-func TestTickDoesNotPreemptPrivateRunForEqualPriorityBoardWork(t *testing.T) {
+func TestTickRequestsPrivateHandoffForEqualPriorityBoardWork(t *testing.T) {
 	privateStarted := make(chan struct{})
 	privateStopSeen := make(chan struct{})
 	finishPrivate := make(chan struct{})
@@ -608,12 +608,8 @@ func TestTickDoesNotPreemptPrivateRunForEqualPriorityBoardWork(t *testing.T) {
 	waitSignal(t, privateStarted, time.Second, "private background work did not start")
 	scheduler.Tick(context.Background())
 	waitSignal(t, boardProbeDuringPrivate, time.Second, "BOARD was not probed during active private work")
+	waitSignal(t, privateStopSeen, time.Second, "BOARD class did not request cooperative private handoff")
 	waitForScanStopped(t, scheduler, "mio")
-	select {
-	case <-privateStopSeen:
-		t.Fatal("equal-priority BOARD work stopped the private run")
-	case <-time.After(30 * time.Millisecond):
-	}
 	scheduler.mu.Lock()
 	rescanAfterRun := scheduler.agents["mio"].rescanAfterRun
 	scheduler.mu.Unlock()

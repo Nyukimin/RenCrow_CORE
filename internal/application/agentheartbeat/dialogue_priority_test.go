@@ -199,115 +199,164 @@ func TestReadingIdleDoesNotGetAnotherLowRoutineAheadOfWaitingConversation(t *tes
 	waitSignal(t, boardRan, time.Second, "conversation was not preferred to another due low routine")
 }
 
-func TestOrdinaryBoardBurstDoesNotStarveDueRoutineAndOwnerRemainsFirst(t *testing.T) {
+func TestBoardBacklogRunsBeforeOtherRoutinesUntilEmpty(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ch := make(chan string, 16)
-	var seq atomic.Int32
-	var ownerHigh atomic.Bool
+	order := make(chan string, 16)
+	var boardDone atomic.Int32
+	var routineDone atomic.Bool
 	s := New([]string{"shiro"}, Sources{
 		DueRoutine: func(context.Context, string) (Work, bool, error) {
-			n := seq.Add(1)
-			return Work{ID: fmt.Sprintf("routine-%d", n), Priority: domaintask.PriorityLow, Run: func(c context.Context, stop <-chan struct{}) error {
-				select {
-				case ch <- "routine":
-					return nil
-				case <-c.Done():
-					return c.Err()
-				}
+			if routineDone.Load() {
+				return Work{}, false, nil
+			}
+			return Work{ID: "required-other-routine", Priority: domaintask.PriorityHigh, Run: func(context.Context, <-chan struct{}) error {
+				routineDone.Store(true)
+				order <- "routine"
+				return nil
 			}}, true, nil
 		},
 		Board: func(context.Context, string) (Work, bool, error) {
-			n := seq.Add(1)
-			p := domaintask.PriorityNormal
-			if ownerHigh.Load() {
-				p = domaintask.PriorityHigh
+			n := boardDone.Load()
+			if n >= 6 {
+				return Work{}, false, nil
 			}
-			return Work{ID: fmt.Sprintf("board-%d", n), Priority: p, Run: func(c context.Context, stop <-chan struct{}) error {
-				select {
-				case ch <- "board":
-					return nil
-				case <-c.Done():
-					return c.Err()
-				}
+			return Work{ID: fmt.Sprintf("board-%d", n), Priority: domaintask.PriorityNormal, Run: func(context.Context, <-chan struct{}) error {
+				boardDone.Add(1)
+				order <- "board"
+				return nil
 			}}, true, nil
 		},
 	}, nil)
 	s.Tick(ctx)
-	for _, want := range []string{"board", "board", "board", "routine", "board"} {
+	for _, want := range []string{"board", "board", "board", "board", "board", "board", "routine"} {
 		select {
-		case got := <-ch:
+		case got := <-order:
 			if got != want {
 				t.Fatalf("got %s want %s", got, want)
 			}
 		case <-time.After(time.Second):
-			t.Fatal("bounded fairness sequence stalled")
+			t.Fatalf("missing %s", want)
 		}
-	}
-	cancel()
-	// Independently exercise the owner-high selection when normal budget is exhausted.
-	other := New([]string{"shiro"}, Sources{DueRoutine: func(context.Context, string) (Work, bool, error) {
-		return Work{ID: "routine", Priority: domaintask.PriorityLow, Run: func(context.Context, <-chan struct{}) error { return nil }}, true, nil
-	}, Board: func(context.Context, string) (Work, bool, error) {
-		return Work{ID: "owner", Priority: domaintask.PriorityHigh, Run: func(context.Context, <-chan struct{}) error { return nil }}, true, nil
-	}}, nil)
-	other.mu.Lock()
-	other.agents["shiro"].ordinaryBoardBurst = maxOrdinaryBoardBurst
-	other.mu.Unlock()
-	w, src, _, _ := other.discoverTasks(context.Background(), "shiro", false)
-	if src != workSourceBoard || w.ID != "owner" {
-		t.Fatal("owner-high incorrectly throttled")
 	}
 }
 
-func TestFairnessTurnIsNotRepeatedlyCancelledByOrdinaryConversation(t *testing.T) {
+func TestNormalBoardRequestsSafeHandoffFromHighRoutine(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	started, stopped, finish, boardRan, probed := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
-	var dueDone, boardDone atomic.Bool
-	var release, probeOnce sync.Once
+	started, stopped, finish, boardRan := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var available, done, boardDone atomic.Bool
+	var release sync.Once
 	defer release.Do(func() { close(finish) })
 	s := New([]string{"shiro"}, Sources{
 		DueRoutine: func(context.Context, string) (Work, bool, error) {
-			if dueDone.Load() {
+			if done.Load() {
 				return Work{}, false, nil
 			}
-			return Work{ID: "fair-routine", Priority: domaintask.PriorityLow, CooperativeDrain: true, Run: func(c context.Context, stop <-chan struct{}) error {
+			return Work{ID: "cooperative-other-routine", Priority: domaintask.PriorityHigh, CooperativeDrain: true, Run: func(c context.Context, stop <-chan struct{}) error {
 				close(started)
 				select {
 				case <-stop:
 					close(stopped)
 					<-finish
-				case <-finish:
 				case <-c.Done():
 					return c.Err()
 				}
-				dueDone.Store(true)
+				done.Store(true)
 				return nil
 			}}, true, nil
 		},
 		Board: func(context.Context, string) (Work, bool, error) {
-			if boardDone.Load() {
+			if !available.Load() || boardDone.Load() {
 				return Work{}, false, nil
 			}
-			probeOnce.Do(func() { close(probed) })
-			return Work{ID: "normal-board", Priority: domaintask.PriorityNormal, Run: func(context.Context, <-chan struct{}) error { boardDone.Store(true); close(boardRan); return nil }}, true, nil
+			return Work{ID: "normal-board", Priority: domaintask.PriorityNormal, Run: func(context.Context, <-chan struct{}) error {
+				if !done.Load() {
+					t.Error("BOARD overlapped earlier task owner")
+				}
+				boardDone.Store(true)
+				close(boardRan)
+				return nil
+			}}, true, nil
 		},
 	}, nil)
-	s.mu.Lock()
-	s.agents["shiro"].ordinaryBoardBurst = maxOrdinaryBoardBurst
-	s.mu.Unlock()
 	s.Tick(ctx)
-	waitSignal(t, started, time.Second, "due fairness turn not started")
+	waitSignal(t, started, time.Second, "routine did not start before BOARD arrived")
+	available.Store(true)
 	s.Tick(ctx)
-	waitForScanStopped(t, s, "shiro")
+	waitSignal(t, stopped, time.Second, "normal BOARD did not request safe routine handoff")
 	select {
-	case <-stopped:
-		t.Fatal("normal BOARD canceled the reserved fairness turn")
-	case <-time.After(20 * time.Millisecond):
+	case <-boardRan:
+		t.Fatal("lower owner not yet returned")
+	default:
 	}
 	release.Do(func() { close(finish) })
-	waitSignal(t, boardRan, time.Second, "BOARD did not follow the due fairness turn")
+	waitSignal(t, boardRan, time.Second, "BOARD did not follow checkpointed owner")
+}
+
+func TestDirectDialoguePrecedesHighBoardAndOtherWork(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started, stopSeen, finish, dialogueDone, otherRan := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var complete, otherDone atomic.Bool
+	var release sync.Once
+	defer release.Do(func() { close(finish) })
+	s := New([]string{"shiro"}, Sources{
+		Board: func(context.Context, string) (Work, bool, error) {
+			if complete.Load() {
+				return Work{}, false, nil
+			}
+			return Work{ID: "owner-browser-board", Priority: domaintask.PriorityHigh, Run: func(c context.Context, stop <-chan struct{}) error {
+				close(started)
+				select {
+				case <-stop:
+					close(stopSeen)
+					<-finish
+				case <-c.Done():
+					return c.Err()
+				}
+				complete.Store(true)
+				return nil
+			}}, true, nil
+		},
+		DueRoutine: func(context.Context, string) (Work, bool, error) {
+			if otherDone.Load() {
+				return Work{}, false, nil
+			}
+			return Work{ID: "other", Priority: domaintask.PriorityHigh, Run: func(context.Context, <-chan struct{}) error {
+				select {
+				case <-dialogueDone:
+				default:
+					t.Error("other work overtook direct dialogue")
+				}
+				otherDone.Store(true)
+				close(otherRan)
+				return nil
+			}}, true, nil
+		},
+	}, nil)
+	s.Tick(ctx)
+	waitSignal(t, started, time.Second, "high BOARD did not start")
+	go func() {
+		r, err := s.Acquire(ctx, "shiro", domaintask.PriorityHigh)
+		if err != nil {
+			return
+		}
+		if !complete.Load() {
+			t.Error("foreground overlapped BOARD owner")
+		}
+		close(dialogueDone)
+		r()
+	}()
+	waitSignal(t, stopSeen, time.Second, "direct dialogue did not request BOARD handoff")
+	select {
+	case <-dialogueDone:
+		t.Fatal("direct dialogue ran before BOARD returned")
+	default:
+	}
+	release.Do(func() { close(finish) })
+	waitSignal(t, dialogueDone, time.Second, "direct dialogue not admitted first")
+	waitSignal(t, otherRan, time.Second, "other work did not resume when dialogue and BOARD empty")
 }
 
 func TestForegroundCannotDestroyUnprovenDueRoutine(t *testing.T) {
