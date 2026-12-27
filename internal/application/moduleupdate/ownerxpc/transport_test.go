@@ -82,3 +82,24 @@ func TestVerifiedDeliveryMustBeLiveAndPinnedEnrollment(t *testing.T) {
 		t.Fatal("changed enrollment")
 	}
 }
+
+func TestFixtureAdHocRequirementOnlyExactPinnedFixtureIdentifier(t *testing.T) {
+	e := fixtureEnrollment()
+	e.Mode = "adhoc-exact-fixture"
+	e.Identifier = "com.rencrow.owner-module-update.fixture.client"
+	e.TeamID = ""
+	e.ArtifactSHA256 = strings.Repeat("a", 64)
+	req, err := e.requirement()
+	if err != nil || strings.Contains(req, "anchor apple") || !strings.Contains(req, "cdhash") {
+		t.Fatal("fixture exact code gate not established")
+	}
+	e.Identifier = "com.rencrow.owner-module-update"
+	if _, err = e.requirement(); err == nil {
+		t.Fatal("adhoc production identity accepted")
+	}
+	e.Identifier = "com.rencrow.owner-module-update.fixture.client"
+	e.ArtifactSHA256 = ""
+	if _, err = e.requirement(); err == nil {
+		t.Fatal("missing artifact digest accepted")
+	}
+}

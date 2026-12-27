@@ -21,6 +21,8 @@ import (
 // the ordinary automation client. The native transport independently verifies
 // the actual installed signed/hardened owner executable.
 type resilienceModuleEnrolledOwner struct {
+	Mode                     string `json:"mode,omitempty"`
+	ArtifactSHA256           string `json:"artifact_sha256,omitempty"`
 	UID                      uint32 `json:"uid"`
 	Identifier               string `json:"identifier"`
 	TeamID                   string `json:"team_id"`
@@ -32,8 +34,17 @@ var moduleOwnerIdentifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,127}
 var moduleOwnerTeam = regexp.MustCompile(`^[A-Z0-9]{10}$`)
 var moduleOwnerCDHash = regexp.MustCompile(`^[a-f0-9]{40}$`)
 
+func (o *resilienceModuleEnrolledOwner) validMode() bool {
+	if o == nil {
+		return false
+	}
+	if o.Mode == "adhoc-exact-fixture" {
+		return o.TeamID == "" && o.Identifier == ownerFixtureClientIdentifier && resilienceStackStateHashPattern.MatchString(o.ArtifactSHA256)
+	}
+	return (o.Mode == "" || o.Mode == "apple-signed") && moduleOwnerTeam.MatchString(o.TeamID)
+}
 func (o *resilienceModuleEnrolledOwner) verificationKey() (*ecdsa.PublicKey, error) {
-	if o == nil || o.UID == 0 || !moduleOwnerIdentifier.MatchString(o.Identifier) || !moduleOwnerTeam.MatchString(o.TeamID) || !moduleOwnerCDHash.MatchString(o.CDHash) || len(o.OwnerIntentPublicKeySPKI) > 1024 {
+	if o == nil || o.UID == 0 || !moduleOwnerIdentifier.MatchString(o.Identifier) || !moduleOwnerCDHash.MatchString(o.CDHash) || len(o.OwnerIntentPublicKeySPKI) > 1024 || !o.validMode() {
 		return nil, moduleupdate.ErrDenied
 	}
 	der, e := base64.StdEncoding.Strict().DecodeString(o.OwnerIntentPublicKeySPKI)

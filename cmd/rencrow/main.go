@@ -64,6 +64,8 @@ func main() {
 		cmdResilience()
 	case "owner-fixture-broker":
 		cmdOwnerFixtureBroker()
+	case "owner-fixture-preflight":
+		cmdOwnerFixturePreflight()
 	case "channels":
 		cmdChannels()
 	case "gateway":

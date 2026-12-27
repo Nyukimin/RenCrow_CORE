@@ -64,3 +64,30 @@ func TestResilienceStackFixturePolicyNeverGrantsProductionScope(t *testing.T) {
 		}
 	}
 }
+
+func TestResilienceStackFixtureAdHocModePinsExactArtifactWithoutProductionGrant(t *testing.T) {
+	p := newFixturePolicyForTest(t)
+	p.BrokerMode = "adhoc-exact-fixture"
+	p.BrokerTeamID = ""
+	p.BrokerSHA256 = strings.Repeat("b", 64)
+	p.Policy.Owner.Mode = p.BrokerMode
+	p.Policy.Owner.TeamID = ""
+	p.Policy.Owner.ArtifactSHA256 = strings.Repeat("c", 64)
+	if e := validateOwnerFixturePolicy(p, time.Now()); e != nil {
+		t.Fatal(e)
+	}
+	p.Policy.Owner.ArtifactSHA256 = ""
+	if e := validateOwnerFixturePolicy(p, time.Now()); e == nil {
+		t.Fatal("missing full SHA allowed")
+	}
+	p.Policy.Owner.ArtifactSHA256 = strings.Repeat("c", 64)
+	p.Policy.Owner.Identifier = "com.rencrow.owner-module-update"
+	if _, e := p.Policy.Owner.verificationKey(); e == nil {
+		t.Fatal("fixture adhoc identity admitted as production owner")
+	}
+	p.Policy.Owner.Identifier = ownerFixtureClientIdentifier
+	p.BrokerTeamID = "ABCDEFGHIJ"
+	if e := validateOwnerFixturePolicy(p, time.Now()); e == nil {
+		t.Fatal("mixed signature modes admitted")
+	}
+}

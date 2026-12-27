@@ -25,7 +25,7 @@ type nativePeer struct {
 // native listener. Only the separately approved root daemon bootstrap can
 // supply it. No public request accepts a pointer or service name.
 func (t *Transport) BindInstalledListener(listener unsafe.Pointer) error {
-	if t == nil || listener == nil {
+	if t == nil || listener == nil || t.initial.Mode == "adhoc-exact-fixture" {
 		return moduleupdate.ErrDenied
 	}
 	h := cgo.NewHandle(t)

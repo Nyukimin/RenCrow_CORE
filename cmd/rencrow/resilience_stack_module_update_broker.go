@@ -111,7 +111,11 @@ type resilienceModuleBrokerPolicy struct {
 }
 
 func readResilienceModuleBrokerPolicy() (resilienceModuleBrokerPolicy, error) {
-	return readResilienceModuleBrokerPolicyAt(resilienceModulePolicyPath, 0)
+	p, e := readResilienceModuleBrokerPolicyAt(resilienceModulePolicyPath, 0)
+	if e != nil || p.Owner == nil || p.Owner.Mode == "adhoc-exact-fixture" {
+		return resilienceModuleBrokerPolicy{}, moduleupdate.ErrDenied
+	}
+	return p, nil
 }
 func readResilienceModuleBrokerPolicyAt(path string, owner int) (resilienceModuleBrokerPolicy, error) {
 	var p resilienceModuleBrokerPolicy

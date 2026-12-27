@@ -25,7 +25,7 @@ static int module_equal_string(CFTypeRef x,const char *s){
     CFStringRef v=CFStringCreateWithCString(kCFAllocatorDefault,s,kCFStringEncodingUTF8);if(!v)return 0;
     int ok=CFEqual(x,v);CFRelease(v);return ok;
 }
-static int module_check_static_owner(const char *path,const char *req,const char *ident,const char *team,const unsigned char *cdhash){
+static int module_check_static_owner(const char *path,const char *req,const char *ident,const char *team,const unsigned char *cdhash,int adhoc){
     CFURLRef url=CFURLCreateFromFileSystemRepresentation(kCFAllocatorDefault,(const UInt8*)path,strlen(path),false);
     CFStringRef requirement=CFStringCreateWithCString(kCFAllocatorDefault,req,kCFStringEncodingUTF8);
     SecStaticCodeRef code=NULL;SecRequirementRef rule=NULL;CFDictionaryRef info=NULL;int ok=0;
@@ -35,7 +35,10 @@ static int module_check_static_owner(const char *path,const char *req,const char
     if(SecCodeCopySigningInformation((SecCodeRef)code,kSecCSSigningInformation,&info)!=errSecSuccess||!info)goto end;
     CFTypeRef flags=CFDictionaryGetValue(info,kSecCodeInfoFlags);int64_t fl=0;
     if(!flags||CFGetTypeID(flags)!=CFNumberGetTypeID()||!CFNumberGetValue(flags,kCFNumberSInt64Type,&fl)||!(fl&kSecCodeSignatureRuntime))goto end;
-    if(!module_equal_string(CFDictionaryGetValue(info,kSecCodeInfoIdentifier),ident)||!module_equal_string(CFDictionaryGetValue(info,kSecCodeInfoTeamIdentifier),team))goto end;
+    if(!module_equal_string(CFDictionaryGetValue(info,kSecCodeInfoIdentifier),ident))goto end;
+    CFTypeRef actualTeam=CFDictionaryGetValue(info,kSecCodeInfoTeamIdentifier);
+    if(adhoc){if(!(fl&kSecCodeSignatureAdhoc)||(actualTeam&&(CFGetTypeID(actualTeam)!=CFStringGetTypeID()||CFStringGetLength((CFStringRef)actualTeam)>0)))goto end;}
+    else if(!module_equal_string(actualTeam,team))goto end;
     CFTypeRef unique=CFDictionaryGetValue(info,kSecCodeInfoUnique);
     if(!unique||CFGetTypeID(unique)!=CFDataGetTypeID()||CFDataGetLength(unique)!=20||memcmp(CFDataGetBytePtr(unique),cdhash,20)!=0)goto end;
     CFTypeRef ents=CFDictionaryGetValue(info,kSecCodeInfoEntitlementsDict);
@@ -55,8 +58,10 @@ import "C"
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -136,7 +141,7 @@ func verifyModuleStaticCode(path, identifier, team, cdhash string) error {
 	defer C.free(unsafe.Pointer(reqC))
 	defer C.free(unsafe.Pointer(idC))
 	defer C.free(unsafe.Pointer(teamC))
-	if C.module_check_static_owner(pathC, reqC, idC, teamC, (*C.uchar)(unsafe.Pointer(&cd[0]))) != 1 {
+	if C.module_check_static_owner(pathC, reqC, idC, teamC, (*C.uchar)(unsafe.Pointer(&cd[0])), 0) != 1 {
 		return moduleupdate.ErrDenied
 	}
 	return nil
@@ -189,6 +194,42 @@ func verifyModuleRootPolicyDescriptor(path string, opened *os.File) error {
 	}
 	b, e := opened.Stat()
 	if e != nil || !os.SameFile(a, b) {
+		return moduleupdate.ErrDenied
+	}
+	return nil
+}
+
+// Separate local fixture-only exact ad-hoc code verification. Production
+// owner identity remains Apple anchor/Team signed and must never call this.
+func verifyFixtureAdHocStaticCode(path, identifier, cdhash, wantSHA string) error {
+	if (identifier != ownerFixtureClientIdentifier && identifier != ownerFixtureBrokerIdentifier) || !moduleOwnerCDHash.MatchString(cdhash) || !resilienceStackStateHashPattern.MatchString(wantSHA) {
+		return moduleupdate.ErrDenied
+	}
+	f, e := openModuleRootProtectedFile(path, true)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, e = io.Copy(h, f); e != nil || hex.EncodeToString(h.Sum(nil)) != wantSHA {
+		return moduleupdate.ErrDenied
+	}
+	cd, e := hex.DecodeString(cdhash)
+	if e != nil {
+		return e
+	}
+	req := fmt.Sprintf("identifier \"%s\" and cdhash H\"%s\"", identifier, cdhash)
+	pc, rc, ic, tc := C.CString(path), C.CString(req), C.CString(identifier), C.CString("")
+	defer C.free(unsafe.Pointer(pc))
+	defer C.free(unsafe.Pointer(rc))
+	defer C.free(unsafe.Pointer(ic))
+	defer C.free(unsafe.Pointer(tc))
+	if C.module_check_static_owner(pc, rc, ic, tc, (*C.uchar)(unsafe.Pointer(&cd[0])), 1) != 1 {
+		return moduleupdate.ErrDenied
+	}
+	before, e := f.Stat()
+	after, ae := os.Lstat(path)
+	if e != nil || ae != nil || !os.SameFile(before, after) {
 		return moduleupdate.ErrDenied
 	}
 	return nil

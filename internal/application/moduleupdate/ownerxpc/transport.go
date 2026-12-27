@@ -29,6 +29,7 @@ var cdhash = regexp.MustCompile("^[a-f0-9]{40}$")
 // entitlements. No client metadata is accepted here.
 type Enrollment struct {
 	UID                                  uint32
+	Mode, ArtifactSHA256                 string
 	Identifier, TeamID, CDHash, Revision string
 }
 type EnrollmentVerifier interface {
@@ -36,7 +37,16 @@ type EnrollmentVerifier interface {
 }
 
 func (e Enrollment) requirement() (string, error) {
-	if e.UID == 0 || e.Revision == "" || len(e.Revision) > 128 || !identifier.MatchString(e.Identifier) || !team.MatchString(e.TeamID) || !cdhash.MatchString(e.CDHash) {
+	if e.UID == 0 || e.Revision == "" || len(e.Revision) > 128 || !identifier.MatchString(e.Identifier) || !cdhash.MatchString(e.CDHash) {
+		return "", moduleupdate.ErrDenied
+	}
+	if e.Mode == "adhoc-exact-fixture" {
+		if e.Identifier != "com.rencrow.owner-module-update.fixture.client" || e.TeamID != "" || !hex64.MatchString(e.ArtifactSHA256) {
+			return "", moduleupdate.ErrDenied
+		}
+		return fmt.Sprintf("identifier \"%s\" and cdhash H\"%s\"", e.Identifier, e.CDHash), nil
+	}
+	if (e.Mode != "" && e.Mode != "apple-signed") || !team.MatchString(e.TeamID) {
 		return "", moduleupdate.ErrDenied
 	}
 	return fmt.Sprintf("anchor apple generic and identifier \"%s\" and certificate leaf[subject.OU] = \"%s\" and cdhash H\"%s\"", e.Identifier, e.TeamID, e.CDHash), nil

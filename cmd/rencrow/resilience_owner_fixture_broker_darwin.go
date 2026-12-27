@@ -15,6 +15,8 @@ import "C"
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -275,7 +277,12 @@ func (v ownerFixtureEnrollment) VerifyInstalledOwnerEnrollment(ctx context.Conte
 		return zero, e
 	}
 	defer f.Close()
-	if e = verifyModuleOwnerStaticSignature(path, p.Policy.Owner); e != nil {
+	if p.Policy.Owner.Mode == "adhoc-exact-fixture" {
+		e = verifyFixtureAdHocStaticCode(path, p.Policy.Owner.Identifier, p.Policy.Owner.CDHash, p.Policy.Owner.ArtifactSHA256)
+	} else {
+		e = verifyModuleOwnerStaticSignature(path, p.Policy.Owner)
+	}
+	if e != nil {
 		return zero, e
 	}
 	before, e := f.Stat()
@@ -288,7 +295,7 @@ func (v ownerFixtureEnrollment) VerifyInstalledOwnerEnrollment(ctx context.Conte
 		return zero, e
 	}
 	o := p.Policy.Owner
-	return ownerxpc.Enrollment{UID: o.UID, Identifier: o.Identifier, TeamID: o.TeamID, CDHash: o.CDHash, Revision: "owner-" + hash}, nil
+	return ownerxpc.Enrollment{UID: o.UID, Identifier: o.Identifier, TeamID: o.TeamID, CDHash: o.CDHash, Revision: "owner-" + hash, Mode: o.Mode, ArtifactSHA256: o.ArtifactSHA256}, nil
 }
 func runOwnerFixtureBroker() error {
 	if os.Geteuid() != 0 {
@@ -321,7 +328,12 @@ func runOwnerFixtureBroker() error {
 	if e != nil || runtimeImage.UID != 0 {
 		return moduleupdate.ErrDenied
 	}
-	if e = verifyModuleStaticCode(self, p.BrokerIdentifier, p.BrokerTeamID, p.BrokerCDHash); e != nil {
+	if p.BrokerMode == "adhoc-exact-fixture" {
+		e = verifyFixtureAdHocStaticCode(self, p.BrokerIdentifier, p.BrokerCDHash, p.BrokerSHA256)
+	} else {
+		e = verifyModuleStaticCode(self, p.BrokerIdentifier, p.BrokerTeamID, p.BrokerCDHash)
+	}
+	if e != nil {
 		return e
 	}
 	// Only an actual instance launched by the exact fixed system daemon with
@@ -422,7 +434,31 @@ func verifyOwnerFixturePlists(ctx context.Context, p ownerFixturePolicy) error {
 	if e = verify(ownerFixtureJobPlist, map[string]any{"Label": ownerFixtureJobLabel, "ProgramArguments": []any{ownerFixtureLivePath}, "UserName": owner.Username, "RunAtLoad": true, "KeepAlive": true}); e != nil {
 		return e
 	}
-	return verify(ownerFixtureBrokerPlist, map[string]any{"Label": ownerFixtureBrokerLabel, "ProgramArguments": []any{filepath.Join(ownerFixtureDir, "broker"), "owner-fixture-broker"}, "RunAtLoad": true, "MachServices": map[string]any{ownerFixtureBrokerLabel: true}})
+	if e = verify(ownerFixtureBrokerPlist, map[string]any{"Label": ownerFixtureBrokerLabel, "ProgramArguments": []any{filepath.Join(ownerFixtureDir, "broker"), "owner-fixture-broker"}, "RunAtLoad": true, "MachServices": map[string]any{ownerFixtureBrokerLabel: true}}); e != nil {
+		return e
+	}
+	// Bind exact reviewed root plist bytes in the same policy challenge, not
+	// merely a logical service name.
+	h := sha256.New()
+	for i, path := range []string{ownerFixtureJobPlist, ownerFixtureBrokerPlist} {
+		f, e := openModuleRootProtectedFile(path, false)
+		if e != nil {
+			return e
+		}
+		raw, e := io.ReadAll(io.LimitReader(f, 65537))
+		f.Close()
+		if e != nil || len(raw) > 65536 {
+			return moduleupdate.ErrDenied
+		}
+		if i > 0 {
+			h.Write([]byte{0})
+		}
+		h.Write(raw)
+	}
+	if hex.EncodeToString(h.Sum(nil)) != p.Policy.LaunchPlanSHA256 {
+		return moduleupdate.ErrDenied
+	}
+	return nil
 }
 
 // Exactly one deliberately failed fixture Start operation. This is not a
