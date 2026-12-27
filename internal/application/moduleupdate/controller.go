@@ -124,7 +124,7 @@ func (c Controller) Recover(ctx context.Context, r Request) (Record, error) {
 	if !validRecord(m, *a) {
 		return *a, ErrRecovery
 	}
-	actual, err := c.observeStable(ctx, m, a.Plan)
+	actual, err := c.observeStable(ctx, m, a.Plan, a.MutationStarted)
 	if err != nil {
 		return c.hold(&j, "unrelated service changed or unavailable")
 	}
@@ -144,8 +144,8 @@ func (c Controller) Recover(ctx context.Context, r Request) (Record, error) {
 		}
 		switch outcome {
 		case Applied:
-			actual, err := c.observeStable(runCtx, m, a.Plan)
-			if err != nil || !unchangedExcept(a.LastWitness, actual, pending.ServiceID) || !stepVerified(a.Plan, pending, a.Undo, actual) {
+			actual, err := c.observeStable(runCtx, m, a.Plan, a.MutationStarted)
+			if err != nil || !unchangedExcept(a.Plan, a.MutationStarted, a.LastWitness, actual, pending.ServiceID) || !stepVerified(a.Plan, pending, a.Undo, actual) {
 				return c.hold(&j, "pending action has no exact verified result")
 			}
 			a.LastWitness = actual
@@ -155,8 +155,8 @@ func (c Controller) Recover(ctx context.Context, r Request) (Record, error) {
 				return c.finish(runCtx, &j, actual)
 			}
 		case NotApplied:
-			actual, err = c.observeStable(runCtx, m, a.Plan)
-			if err != nil || !unchangedExcept(a.LastWitness, actual, "") {
+			actual, err = c.observeStable(runCtx, m, a.Plan, a.MutationStarted)
+			if err != nil || !unchangedExcept(a.Plan, a.MutationStarted, a.LastWitness, actual, "") {
 				return c.hold(&j, "not-applied receipt disagrees with witness")
 			}
 			// A proof of NOT applied permits the exact rollback step to be attempted
@@ -169,13 +169,13 @@ func (c Controller) Recover(ctx context.Context, r Request) (Record, error) {
 			return *a, err
 		}
 	}
-	actual, err = c.observeStable(runCtx, m, a.Plan)
-	if err != nil || !unchangedExcept(a.LastWitness, actual, "") {
+	actual, err = c.observeStable(runCtx, m, a.Plan, a.MutationStarted)
+	if err != nil || !unchangedExcept(a.Plan, a.MutationStarted, a.LastWitness, actual, "") {
 		return c.hold(&j, "current witness differs from last verified result")
 	}
 	if !a.Undo {
 		if !a.MutationStarted {
-			actual, err := c.observeStable(runCtx, m, a.Plan)
+			actual, err := c.observeStable(runCtx, m, a.Plan, a.MutationStarted)
 			if err != nil || !unchangedTargets(a.Plan, actual) {
 				return c.hold(&j, "target baseline no longer matches")
 			}
@@ -206,13 +206,23 @@ func validRecord(m Manifest, a Record) bool {
 		return false
 	}
 	got, _ := manifestSHA(m)
-	if got != p.ManifestSHA256 || p.Domain != rebuilt.Domain || len(p.Services) != len(rebuilt.Services) || len(p.Artifacts) != len(rebuilt.Artifacts) {
+	if got != p.ManifestSHA256 || p.Domain != rebuilt.Domain || len(p.Services) != len(rebuilt.Services) || len(p.Artifacts) != len(rebuilt.Artifacts) || len(p.TransientDependents) != len(rebuilt.TransientDependents) {
 		return false
+	}
+	for i, id := range p.TransientDependents {
+		if id != rebuilt.TransientDependents[i] {
+			return false
+		}
 	}
 	for i, s := range p.Services {
 		v := rebuilt.Services[i]
-		if s.ID != v.ID || s.Domain != v.Domain || s.ModuleID != v.ModuleID || s.IntentionallyStopped != v.IntentionallyStopped || len(s.DependsOn) != len(v.DependsOn) {
+		if s.ID != v.ID || s.Domain != v.Domain || s.ModuleID != v.ModuleID || s.IntentionallyStopped != v.IntentionallyStopped || len(s.DependsOn) != len(v.DependsOn) || len(s.ToleratesProviderRestart) != len(v.ToleratesProviderRestart) {
 			return false
+		}
+		for n, d := range s.ToleratesProviderRestart {
+			if d != v.ToleratesProviderRestart[n] {
+				return false
+			}
 		}
 		for n, d := range s.DependsOn {
 			if d != v.DependsOn[n] {
@@ -256,8 +266,20 @@ func (c Controller) run(ctx context.Context, m Manifest, j *Journal) (Record, er
 			return c.hold(j, "execution deadline or cancellation")
 		}
 		step := sequence[a.Next]
-		observed, err := c.observeStable(ctx, m, a.Plan)
-		if err != nil || !unchangedExcept(a.LastWitness, observed, "") || !stepPrecondition(a.Plan, step, a.Undo, observed) {
+		observed, err := c.observeStable(ctx, m, a.Plan, a.MutationStarted)
+		if step.Action == CommitNew || step.Action == CommitOld {
+			for err == nil && unchangedExcept(a.Plan, a.MutationStarted, a.LastWitness, observed, "") && allReady(a.Plan, a.Undo, observed) && !dependentsReady(a.Plan, observed) {
+				timer := time.NewTimer(50 * time.Millisecond)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return c.hold(j, "declared dependent did not recover before deadline")
+				case <-timer.C:
+				}
+				observed, err = c.observeStable(ctx, m, a.Plan, a.MutationStarted)
+			}
+		}
+		if err != nil || !unchangedExcept(a.Plan, a.MutationStarted, a.LastWitness, observed, "") || !stepPrecondition(a.Plan, step, a.Undo, observed) {
 			return c.hold(j, "step precondition failed")
 		}
 		if a.Undo {
@@ -276,8 +298,8 @@ func (c Controller) run(ctx context.Context, m Manifest, j *Journal) (Record, er
 		if err := c.Executor.Apply(ctx, a.Plan, step); err != nil {
 			return c.hold(j, "action result uncertain")
 		}
-		observed, err = c.observeStable(ctx, m, a.Plan)
-		if err != nil || !unchangedExcept(a.LastWitness, observed, step.ServiceID) || !stepVerified(a.Plan, step, a.Undo, observed) {
+		observed, err = c.observeStable(ctx, m, a.Plan, a.MutationStarted)
+		if err != nil || !unchangedExcept(a.Plan, a.MutationStarted, a.LastWitness, observed, step.ServiceID) || !stepVerified(a.Plan, step, a.Undo, observed) {
 			return c.hold(j, "postcondition not verified")
 		}
 		a.LastWitness = observed
@@ -329,7 +351,7 @@ func (c Controller) finish(ctx context.Context, j *Journal, observed map[string]
 	}
 	return result, nil
 }
-func (c Controller) observeStable(ctx context.Context, m Manifest, p Plan) (map[string]Witness, error) {
+func (c Controller) observeStable(ctx context.Context, m Manifest, p Plan, allowTransient bool) (map[string]Witness, error) {
 	observed, err := c.Executor.Observe(ctx, m)
 	if err != nil || len(observed) != len(p.Baseline) {
 		return nil, ErrRecovery
@@ -339,7 +361,7 @@ func (c Controller) observeStable(ctx context.Context, m Manifest, p Plan) (map[
 		if !ok || !w.Known {
 			return nil, ErrRecovery
 		}
-		if _, target := p.Artifacts[id]; !target && !same(w, old) {
+		if _, target := p.Artifacts[id]; !target && !same(w, old) && !(allowTransient && permitsHealthChange(p, id, old, w)) {
 			return nil, ErrRecovery
 		}
 	}
@@ -386,7 +408,7 @@ func stepPrecondition(p Plan, s Step, undo bool, observed map[string]Witness) bo
 	case Start:
 		return stopped(w) && w.Identity == expected(p, s.ServiceID, undo)
 	case CommitNew, CommitOld:
-		return allReady(p, undo, observed)
+		return allReady(p, undo, observed) && dependentsReady(p, observed)
 	}
 	return false
 }
@@ -402,20 +424,46 @@ func stepVerified(p Plan, s Step, undo bool, observed map[string]Witness) bool {
 	case Start:
 		return healthy(w) && w.Identity == expected(p, s.ServiceID, undo)
 	case CommitNew, CommitOld:
-		return allReady(p, undo, observed)
+		return allReady(p, undo, observed) && dependentsReady(p, observed)
 	}
 	return false
 }
 
 // One service operation must not change the PID, epoch, install identity or
 // health of any other service, including siblings in the same target module.
-func unchangedExcept(previous, current map[string]Witness, exempt string) bool {
+func unchangedExcept(p Plan, allowTransient bool, previous, current map[string]Witness, exempt string) bool {
 	if len(previous) != len(current) {
 		return false
 	}
 	for id, before := range previous {
 		after, ok := current[id]
-		if !ok || (id != exempt && after != before) {
+		if !ok || (id != exempt && after != before && !(allowTransient && permitsHealthChange(p, id, before, after))) {
+			return false
+		}
+	}
+	return true
+}
+
+// Only the healthy bit can differ, and only for a running explicitly
+// approved non-target. PID, birth epoch, artifact identity and known/running
+// state remain exact. A missing observation is never tolerated.
+func permitsHealthChange(p Plan, id string, before, after Witness) bool {
+	approved := false
+	for _, dependent := range p.TransientDependents {
+		if dependent == id {
+			approved = true
+			break
+		}
+	}
+	if !approved || !before.Known || !after.Known || !before.Running || !after.Running || before.PID <= 0 || before.Epoch == "" {
+		return false
+	}
+	after.Healthy = before.Healthy
+	return before == after
+}
+func dependentsReady(p Plan, observed map[string]Witness) bool {
+	for _, id := range p.TransientDependents {
+		if !same(observed[id], p.Baseline[id]) || !healthy(observed[id]) {
 			return false
 		}
 	}

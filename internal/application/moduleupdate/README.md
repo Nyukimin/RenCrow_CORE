@@ -2,8 +2,12 @@
 
 This package does not install or register a privileged service. The only
 public input is the operation ID, canonical module ID and approved release ID.
-All service IDs, domains, executable identities and artifact digests originate
-in the trusted root-owned manifest. Adapter implementation must validate
+All logical service IDs, domains, executable identities and artifact digests
+originate in the trusted root-owned manifest. A production adapter must
+resolve a logical ID using an independently protected exact service binding
+(including actual launchd label, domain and verified plist). Never construct
+a label, path, command or privilege domain by string substitution or from
+the caller's text. Adapter implementation must validate
 actual protected manifest ownership and authorization; there is no fallback.
 
 The Authority lock must be an exclusive, non-blocking cross-process lease
@@ -27,9 +31,16 @@ step. A stopped witness must prove both absence of the exact running service
 and its installed artifact identity where known; a running witness must
 prove exact bytes/version/service identity independently of the process's
 self-report. Intentionally stopped unrelated services are explicit in the
-trusted manifest and preserved. If a non-target service depends on a target
-that would stop, this strict isolation contract refuses the update until a
-separately proven live-compatible strategy exists.
+trusted manifest and preserved. For a running external service, every
+direct/transitive affected dependency edge must be explicitly listed in
+that service's protected ToleratesProviderRestart (a subset of DependsOn).
+Otherwise a cross-module update is rejected. The immutable plan enumerates
+TransientDependents. Only after mutation begins, their health may temporarily
+degrade while the exact process remains known, running, same PID/birth epoch
+and verified executable identity. No operation targets these dependents.
+Before either terminal baseline commit, all must have recovered; bounded
+read-only observation until deadline permits delayed readiness without
+suppressing unrelated faults. The same policy applies during rollback.
 
 A failure or cancellation after a durable Pending record cannot be retried
 blindly. Recovery explicitly authorizes the same operation ID, matches the

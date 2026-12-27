@@ -29,9 +29,10 @@ var (
 type Request struct{ OperationID, ModuleID, ReleaseID string }
 type Identity struct{ Version, Digest, ExecutableID string }
 type Service struct {
-	ID, Domain, ModuleID string
-	DependsOn            []string
-	IntentionallyStopped bool
+	ID, Domain, ModuleID     string
+	DependsOn                []string
+	ToleratesProviderRestart []string
+	IntentionallyStopped     bool
 }
 type Artifact struct {
 	ServiceID string
@@ -67,6 +68,7 @@ type Plan struct {
 	ManifestSHA256      string
 	Domain              string
 	Services            []Service // topological start/install order
+	TransientDependents []string  // exact protected running non-target IDs, health-only tolerance
 	Artifacts           map[string]Artifact
 	Baseline            map[string]Witness
 	StartedAt, Deadline time.Time
@@ -202,6 +204,13 @@ func (m Manifest) validate() error {
 			}
 			seen[d] = true
 		}
+		tolerances := map[string]bool{}
+		for _, d := range s.ToleratesProviderRestart {
+			if !seen[d] || tolerances[d] {
+				return ErrInvalid
+			}
+			tolerances[d] = true
+		}
 	}
 	_, err := m.order()
 	return err
@@ -281,22 +290,44 @@ func makePlan(m Manifest, r Request, baseline map[string]Witness, now time.Time,
 	for _, s := range module.Services {
 		members[s] = true
 	}
-	// A strict isolated stop cannot promise uninterrupted external dependent
-	// health. A future explicit hot-upgrade contract may relax this; never guess.
-	for _, s := range ordered {
-		if !members[s.ID] {
-			for _, d := range s.DependsOn {
-				if members[d] {
-					return Plan{}, fmt.Errorf("%w: external service depends on update target", ErrDenied)
+	// Starting with the explicit targets, walk providers before dependents.
+	// Every running external dependency edge reached by the restart needs
+	// explicit protected permission. A stopped external service is unchanged.
+	affected := map[string]bool{}
+	for id := range members {
+		affected[id] = true
+	}
+	var transient []string
+	for _, service := range ordered {
+		if members[service.ID] || service.IntentionallyStopped {
+			continue
+		}
+		for _, provider := range service.DependsOn {
+			if !affected[provider] {
+				continue
+			}
+			approved := false
+			for _, d := range service.ToleratesProviderRestart {
+				if d == provider {
+					approved = true
+					break
 				}
 			}
+			if !approved {
+				return Plan{}, fmt.Errorf("%w: external dependent edge lacks restart tolerance", ErrDenied)
+			}
+			affected[service.ID] = true
+		}
+		if affected[service.ID] {
+			transient = append(transient, service.ID)
 		}
 	}
+	sort.Strings(transient)
 	sha, err := manifestSHA(m)
 	if err != nil {
 		return Plan{}, err
 	}
-	p := Plan{Request: r, Domain: m.Domain, ManifestSHA256: sha, Artifacts: release.Artifacts, Baseline: baseline, StartedAt: now, Deadline: now.Add(budget)}
+	p := Plan{Request: r, Domain: m.Domain, ManifestSHA256: sha, Artifacts: release.Artifacts, TransientDependents: transient, Baseline: baseline, StartedAt: now, Deadline: now.Add(budget)}
 	for _, s := range ordered {
 		w, ok := baseline[s.ID]
 		if !ok || (members[s.ID] && (s.IntentionallyStopped || !healthy(w))) || (!members[s.ID] && ((!s.IntentionallyStopped && !healthy(w)) || (s.IntentionallyStopped && !stopped(w)))) {

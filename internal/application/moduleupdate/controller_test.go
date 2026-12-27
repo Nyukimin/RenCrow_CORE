@@ -57,19 +57,31 @@ func (a *auth) TryLock(context.Context) (func(), error) {
 func (a *auth) TrustedManifest(context.Context) (Manifest, error) { return copyValue(a.m), nil }
 
 type fake struct {
-	state            map[string]Witness
-	trace            []Step
-	backups          map[string]Identity
-	store            *memoryStore
-	nextpid          int
-	fail             Step
-	failAfter        bool
-	resolve          Outcome
-	entered, proceed chan struct{}
-	unrelatedChange  bool
+	state                                                     map[string]Witness
+	trace                                                     []Step
+	backups                                                   map[string]Identity
+	store                                                     *memoryStore
+	nextpid                                                   int
+	fail                                                      Step
+	failAfter                                                 bool
+	resolve                                                   Outcome
+	entered, proceed                                          chan struct{}
+	unrelatedChange                                           bool
+	provider, dependent                                       string
+	dependentRecoveryObservations                             int
+	dependentPIDChange, dependentMissing, dependentNeverReady bool
+	unrelatedHealthDown                                       bool
 }
 
 func (f *fake) Observe(context.Context, Manifest) (map[string]Witness, error) {
+	if f.dependentRecoveryObservations > 0 {
+		f.dependentRecoveryObservations--
+		if f.dependentRecoveryObservations == 0 && !f.dependentNeverReady {
+			w := f.state[f.dependent]
+			w.Healthy = true
+			f.state[f.dependent] = w
+		}
+	}
 	return copyValue(f.state), nil
 }
 func (f *fake) Apply(ctx context.Context, p Plan, s Step) error {
@@ -115,6 +127,28 @@ func (f *fake) Apply(ctx context.Context, p Plan, s Step) error {
 	case CommitNew, CommitOld:
 	default:
 		return ErrInvalid
+	}
+	if s.ServiceID == f.provider && f.dependent != "" {
+		w := f.state[f.dependent]
+		switch s.Action {
+		case Stop:
+			w.Healthy = false
+			if f.dependentPIDChange {
+				w.PID++
+			}
+			if f.dependentMissing {
+				delete(f.state, f.dependent)
+			} else {
+				f.state[f.dependent] = w
+			}
+		case Start:
+			f.dependentRecoveryObservations = 4
+		}
+	}
+	if f.unrelatedHealthDown {
+		w := f.state["base"]
+		w.Healthy = false
+		f.state["base"] = w
 	}
 	if f.unrelatedChange {
 		w := f.state["external"]
@@ -322,6 +356,123 @@ func TestUpdateCASBeforeEffectAndAfterEffect(t *testing.T) {
 	}
 	f.resolve = Applied
 	if rec, err := c.Recover(context.Background(), r); err != nil || rec.Phase != RolledBack || len(f.trace) != 1 {
+		t.Fatal(rec.Phase, err)
+	}
+}
+
+func allowDependent(a *auth, f *fake) {
+	v := a.m.Services["external"]
+	v.DependsOn = append(v.DependsOn, "beta")
+	v.ToleratesProviderRestart = []string{"beta"}
+	a.m.Services["external"] = v
+	f.provider = "beta"
+	f.dependent = "external"
+}
+func TestUpdateApprovedRunningDependentTransientReadiness(t *testing.T) {
+	c, a, _, f, r := setup()
+	allowDependent(a, f)
+	before := f.state["external"]
+	rec, err := c.Begin(context.Background(), r)
+	if err != nil || rec.Phase != Committed {
+		t.Fatal(rec.Phase, err)
+	}
+	if !reflect.DeepEqual(rec.Plan.TransientDependents, []string{"external"}) || f.state["external"] != before {
+		t.Fatal("dependent instance changed")
+	}
+	for _, step := range f.trace {
+		if step.ServiceID == "external" {
+			t.Fatal("dependent mutated")
+		}
+	}
+}
+func TestUpdateApprovedDependentRecoversOnRollback(t *testing.T) {
+	c, a, _, f, r := setup()
+	allowDependent(a, f)
+	before := f.state["external"]
+	f.fail = Step{Action: Install, ServiceID: "alpha"}
+	f.failAfter = true
+	if _, err := c.Begin(context.Background(), r); !errors.Is(err, ErrRecovery) {
+		t.Fatal(err)
+	}
+	if f.state["external"].Healthy {
+		t.Fatal("dependent never degraded")
+	}
+	f.resolve = Applied
+	f.fail = Step{}
+	rec, err := c.Recover(context.Background(), r)
+	if err != nil || rec.Phase != RolledBack || f.state["external"] != before {
+		t.Fatal(rec.Phase, err)
+	}
+}
+func TestUpdateDependentMissingPIDOrNeverReadyHolds(t *testing.T) {
+	for name, mutate := range map[string]func(*fake){
+		"missing":          func(f *fake) { f.dependentMissing = true },
+		"pid changed":      func(f *fake) { f.dependentPIDChange = true },
+		"never ready":      func(f *fake) { f.dependentNeverReady = true },
+		"unrelated health": func(f *fake) { f.unrelatedHealthDown = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, a, _, f, r := setup()
+			allowDependent(a, f)
+			mutate(f)
+			c.Budget = 150 * time.Millisecond
+			rec, err := c.Begin(context.Background(), r)
+			if !errors.Is(err, ErrRecovery) || rec.Phase != RecoveryRequired {
+				t.Fatal(rec.Phase, err)
+			}
+			for _, step := range f.trace {
+				if step.Action == CommitNew || step.ServiceID == "external" {
+					t.Fatal("unverified dependent committed or changed")
+				}
+			}
+		})
+	}
+}
+func TestUpdateProtectedDependencyEdgesAndIntentionalStop(t *testing.T) {
+	c, a, _, f, r := setup()
+	allowDependent(a, f)
+	v := a.m.Services["external"]
+	v.ToleratesProviderRestart = append(v.ToleratesProviderRestart, "unrelated")
+	a.m.Services["external"] = v
+	if _, err := c.Begin(context.Background(), r); !errors.Is(err, ErrDenied) || len(f.trace) != 0 {
+		t.Fatal("undeclared edge", err)
+	}
+	v.ToleratesProviderRestart = nil
+	v.IntentionallyStopped = true
+	a.m.Services["external"] = v
+	old := f.state["external"]
+	old.Healthy = false
+	old.Running = false
+	old.PID = 0
+	old.Epoch = ""
+	f.state["external"] = old
+	f.dependent = ""
+	rec, err := c.Begin(context.Background(), r)
+	if err != nil || rec.Phase != Committed || f.state["external"] != old || len(rec.Plan.TransientDependents) != 0 {
+		t.Fatal(rec.Phase, err)
+	}
+}
+func TestUpdateTransitiveDependencyRequiresEveryEdge(t *testing.T) {
+	c, a, _, f, r := setup()
+	// base is a target-independent service, remodel it as an external
+	// grandchild using an independent new service to avoid dependency cycles.
+	allowDependent(a, f)
+	mod := a.m.Modules["external"]
+	mod.Services = append(mod.Services, "grandchild")
+	release := mod.Releases["release"]
+	release.Artifacts["grandchild"] = Artifact{ServiceID: "grandchild", Identity: ident("new", "b")}
+	mod.Releases["release"] = release
+	a.m.Modules["external"] = mod
+	a.m.Services["grandchild"] = Service{ID: "grandchild", Domain: "user", ModuleID: "external", DependsOn: []string{"external"}}
+	f.state["grandchild"] = Witness{Known: true, Running: true, Healthy: true, PID: 99, Epoch: "old-epoch", Identity: ident("old", "a")}
+	if _, err := c.Begin(context.Background(), r); !errors.Is(err, ErrDenied) || len(f.trace) != 0 {
+		t.Fatal("unapproved transitive edge", err)
+	}
+	v := a.m.Services["grandchild"]
+	v.ToleratesProviderRestart = []string{"external"}
+	a.m.Services["grandchild"] = v
+	rec, err := c.Begin(context.Background(), r)
+	if err != nil || !reflect.DeepEqual(rec.Plan.TransientDependents, []string{"external", "grandchild"}) {
 		t.Fatal(rec.Phase, err)
 	}
 }
