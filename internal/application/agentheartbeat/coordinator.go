@@ -106,6 +106,9 @@ type Sources struct {
 	// admission for these registered actors. Visibility and explicit foreground
 	// admission remain unchanged.
 	PausedActors map[string]struct{}
+	// BoardBatchActors is set only for reviewed named reply-only BOARD responders.
+	// A missing actor cannot authorize concurrent thread lanes.
+	BoardBatchActors map[string]bool
 }
 
 type Scheduler struct {
@@ -220,6 +223,14 @@ type reservationContextKey struct{}
 // New creates a per-actor scheduler. Actor order is retained and duplicate or
 // empty names are ignored.
 func New(actors []string, sources Sources, report func(actor, stage string, err error)) *Scheduler {
+	if sources.BoardBatchActors != nil {
+		reviewed := make(map[string]bool, len(sources.BoardBatchActors))
+		for actor, v := range sources.BoardBatchActors {
+			reviewed[actor] = v
+		}
+		sources.BoardBatchActors = reviewed
+	}
+
 	s := &Scheduler{
 		agents:           make(map[string]*agentState, len(actors)),
 		sources:          sources,

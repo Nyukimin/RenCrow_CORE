@@ -419,19 +419,21 @@ type Dependencies struct {
 	webGatherDeps                       func() webGatherCLIDeps                     // web-gather diagnostics dependencies for the Public API
 
 	boardCommunicationActorBoots map[string]*boardCommunicationBoot
-	boardCommunicationRootBoot   *boardCommunicationBoot
-	agentHeartbeat               *agentheartbeat.Scheduler
-	agentRoutine                 *agentRoutineRuntime
-	bookReading                  *bookReadingRuntime
-	gameBridgeStore              *viewer.GameBridgeStore
-	gameTaskAdmission            *gameTaskRuntimeAdmission
-	agentAdmission               conversationruntime.ActorAdmission
-	activityReconcileSignal      chan string
-	activityReconcileDone        <-chan struct{}
-	agentHeartbeatStarted        bool
-	agentHeartbeatCancel         context.CancelFunc
-	agentHeartbeatDone           <-chan struct{}
-	agentRunQueue                *superagentapp.RunQueueScheduler
+	// No production source provides a physical concurrency witness yet.
+	boardThreadEngineWitness   boardThreadEngineWitness
+	boardCommunicationRootBoot *boardCommunicationBoot
+	agentHeartbeat             *agentheartbeat.Scheduler
+	agentRoutine               *agentRoutineRuntime
+	bookReading                *bookReadingRuntime
+	gameBridgeStore            *viewer.GameBridgeStore
+	gameTaskAdmission          *gameTaskRuntimeAdmission
+	agentAdmission             conversationruntime.ActorAdmission
+	activityReconcileSignal    chan string
+	activityReconcileDone      <-chan struct{}
+	agentHeartbeatStarted      bool
+	agentHeartbeatCancel       context.CancelFunc
+	agentHeartbeatDone         <-chan struct{}
+	agentRunQueue              *superagentapp.RunQueueScheduler
 }
 
 func newConfiguredTTSAudioAccessOwner(cfg *config.Config, visibility *runtimeSessionVisibility) *ttsAudioAccessOwner {

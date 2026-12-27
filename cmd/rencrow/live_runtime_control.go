@@ -26,12 +26,17 @@ const (
 )
 
 type liveGatewayAlias struct {
-	TargetID         string `json:"target_id"`
-	RoleProfile      string `json:"role_profile"`
-	AgentID          string `json:"agent_id"`
-	ExecutionRole    string `json:"execution_role"`
-	ModelRoute       string `json:"model_route"`
-	RequestedEnabled *bool  `json:"requested_enabled"`
+	TargetID              string `json:"target_id"`
+	RoleProfile           string `json:"role_profile"`
+	AgentID               string `json:"agent_id"`
+	ExecutionRole         string `json:"execution_role"`
+	ModelRoute            string `json:"model_route"`
+	RequestedEnabled      *bool  `json:"requested_enabled"`
+	TargetCapacity        *int   `json:"target_capacity,omitempty"`
+	ResourceGroup         string `json:"resource_group,omitempty"`
+	ResourceGroupCapacity *int   `json:"resource_group_capacity"`
+	EffectiveCapacity     *int   `json:"effective_capacity,omitempty"`
+	CapacityState         string `json:"capacity_state,omitempty"`
 }
 type liveGatewaySnapshot struct {
 	Status              string                      `json:"status"`
@@ -192,7 +197,53 @@ func writeControlJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 func decodeControlRequest(w http.ResponseWriter, r *http.Request, v any) bool {
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, liveControlBodyLimit))
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, liveControlBodyLimit))
+	if err != nil {
+		return false
+	}
+	check := json.NewDecoder(bytes.NewReader(b))
+	var walk func() bool
+	walk = func() bool {
+		tok, err := check.Token()
+		if err != nil {
+			return false
+		}
+		switch tok {
+		case json.Delim('{'):
+			seen := map[string]bool{}
+			for check.More() {
+				k, err := check.Token()
+				key, ok := k.(string)
+				key = strings.ToLower(key)
+				if err != nil || !ok || seen[key] {
+					return false
+				}
+				seen[key] = true
+				if !walk() {
+					return false
+				}
+			}
+			end, err := check.Token()
+			return err == nil && end == json.Delim('}')
+		case json.Delim('['):
+			for check.More() {
+				if !walk() {
+					return false
+				}
+			}
+			end, err := check.Token()
+			return err == nil && end == json.Delim(']')
+		default:
+			return true
+		}
+	}
+	if !walk() {
+		return false
+	}
+	if _, err := check.Token(); err != io.EOF {
+		return false
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
 	return d.Decode(v) == nil && d.Decode(new(any)) == io.EOF
 }
@@ -233,12 +284,13 @@ func newRuntimeControlHandler(s *agentheartbeat.Scheduler, g *liveGatewayOwnerCl
 				AgentID          string  `json:"agent_id,omitempty"`
 				Enabled          *bool   `json:"enabled,omitempty"`
 				AutonomousDrain  *bool   `json:"autonomous_drain,omitempty"`
+				BoardThreadSlots *int    `json:"board_thread_slots,omitempty"`
 			}
 			if !decodeControlRequest(w, r, &wire) || wire.ExpectedRevision == nil {
 				writeControlJSON(w, 400, map[string]string{"error": "invalid_request"})
 				return
 			}
-			v, err := s.ApplyLiveControl(r.Context(), agentheartbeat.LiveControlCommand{ExpectedRevision: *wire.ExpectedRevision, RequestID: wire.RequestID, AgentID: wire.AgentID, Enabled: wire.Enabled, AutonomousDrain: wire.AutonomousDrain})
+			v, err := s.ApplyLiveControl(r.Context(), agentheartbeat.LiveControlCommand{ExpectedRevision: *wire.ExpectedRevision, RequestID: wire.RequestID, AgentID: wire.AgentID, Enabled: wire.Enabled, AutonomousDrain: wire.AutonomousDrain, BoardThreadSlots: wire.BoardThreadSlots})
 			if err != nil {
 				status := 503
 				if errors.Is(err, agentheartbeat.ErrLiveControlConflict) {

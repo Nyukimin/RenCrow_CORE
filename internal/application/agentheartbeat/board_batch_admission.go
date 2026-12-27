@@ -9,6 +9,12 @@ import "context"
 // after the observation can stop further refill, but never steals the held
 // actor reservation or cancels an admitted child's finalization.
 func (s *Scheduler) CanContinueBoardBatch(ctx context.Context, actor string) bool {
+	return s.canContinueBoardBatch(ctx, actor, false)
+}
+func (s *Scheduler) CanContinueOwnerBoardBatch(ctx context.Context, actor string) bool {
+	return s.canContinueBoardBatch(ctx, actor, true)
+}
+func (s *Scheduler) canContinueBoardBatch(ctx context.Context, actor string, requireOwner bool) bool {
 	if s == nil || ctx == nil || ctx.Err() != nil || actor == "" {
 		return false
 	}
@@ -19,6 +25,9 @@ func (s *Scheduler) CanContinueBoardBatch(ctx context.Context, actor string) boo
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	state := s.agents[actor]
+	if requireOwner && (!s.controlInitialized || !s.sources.BoardBatchActors[actor] || s.requestedBoardThreadSlotsLocked(actor) != 2) {
+		return false
+	}
 	return ctx.Err() == nil && !s.closed && !s.actorDisabledLocked(actor) && !s.automaticPausedLocked(actor) && state != nil &&
 		state.active == lease && lease.background && !lease.idle &&
 		lease.source == workSourceBoard && lease.activityKind == ActivityKindBoard &&

@@ -19,6 +19,7 @@ import (
 
 const liveControlUsage = `usage: rencrow control agents status
        rencrow control agent <actor> on|off
+       rencrow control board-thread-slots <actor> 1|2
        rencrow control drain on|off [--expected-revision <revision>]
        rencrow control init-drain-offline
        rencrow control llm status
@@ -63,6 +64,11 @@ func parseLiveControlCLI(args []string) (liveCLIAction, error) {
 			if b, ok := liveBool(args[2]); ok {
 				return liveCLIAction{path: liveAgentControlPath, agent: &agentheartbeat.LiveControlCommand{AgentID: args[1], Enabled: b}}, nil
 			}
+		}
+	case "board-thread-slots":
+		if len(args) == 3 && validControlID(args[1]) && (args[2] == "1" || args[2] == "2") {
+			n, _ := strconv.Atoi(args[2])
+			return liveCLIAction{path: liveAgentControlPath, agent: &agentheartbeat.LiveControlCommand{AgentID: args[1], BoardThreadSlots: &n}}, nil
 		}
 	case "drain":
 		if len(args) == 2 || len(args) == 4 {

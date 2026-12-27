@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -365,6 +366,23 @@ func configureAgentHeartbeatScheduler(cfg *config.Config, deps *Dependencies, ro
 		reportMu.Unlock()
 		log.Printf("agent heartbeat actor=%s stage=%s error=%v", actor, stage, err)
 	}
+
+	boardBatchActors := reviewedBoardThreadBatchActors(deps.boardCommunicationActorBoots, deps.boardThreadEngineWitness)
+	var boardCapacityClient *liveGatewayOwnerClient
+	boardCapacityApiKey := ""
+	// Keep the existing serial source and avoid any new Gateway requests or
+	// credentials access unless an explicitly reviewed engine witness exists.
+	if len(boardBatchActors) > 0 && cfg.LLMGateway.LiveControlEnabled {
+		if token, err := readAgentOpsToken(cfg.LocalAgentOps.AuthTokenFile); err == nil {
+			boardCapacityClient, _ = newLiveGatewayOwnerClient(cfg, token, 400*time.Millisecond)
+		}
+		if cfg.LLMGateway.APIKeyEnv != "" {
+			boardCapacityApiKey = strings.TrimSpace(os.Getenv(cfg.LLMGateway.APIKeyEnv))
+		}
+	}
+	if boardCapacityClient == nil {
+		boardBatchActors = nil
+	}
 	boardSource := func(ctx context.Context, actor string) (agentheartbeat.Work, bool, error) {
 		boot := deps.boardCommunicationActorBoots[actor]
 		if boot == nil {
@@ -376,6 +394,9 @@ func configureAgentHeartbeatScheduler(cfg *config.Config, deps *Dependencies, ro
 		composition, err := boot.ensureComposition(ctx)
 		if err != nil {
 			return agentheartbeat.Work{}, false, err
+		}
+		if boardBatchActors[actor] && boardCapacityClient != nil {
+			return composition.planOwnerBoardThreadWork(ctx, actor, deps.agentHeartbeat, boardCapacityClient, boardCapacityApiKey, deps.boardThreadEngineWitness)
 		}
 		return composition.PlanScheduledBoardWork(ctx, actor)
 	}
@@ -508,6 +529,7 @@ func configureAgentHeartbeatScheduler(cfg *config.Config, deps *Dependencies, ro
 		DueRoutine: dueRoutineSource, Board: boardSource, Private: privateSource, Idle: idleSource,
 		IdleRequiresBoard: cfg.Heartbeat.Routine.Enabled && cfg.BoardCommunication.Enabled,
 		PausedActors:      pausedHeartbeatActors(cfg.Heartbeat.PausedActors),
+		BoardBatchActors:  boardBatchActors,
 	}
 	sources.Idle = externalGameResumeIdleSource(sources.Idle, deps)
 	sources.DueRoutine = wrapWorkSourceWithGameResume(sources.DueRoutine, deps)

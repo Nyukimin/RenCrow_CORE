@@ -16,12 +16,13 @@ import (
 // A deliberate false entry prevents all new actor admission; true explicitly
 // overrides a legacy automatic pause. Older admitted work keeps its lease.
 type LiveControlState struct {
-	Version         int             `json:"version"`
-	Revision        uint64          `json:"revision"`
-	Agents          map[string]bool `json:"agents"`
-	AutonomousDrain bool            `json:"autonomous_drain"`
-	LastRequestID   string          `json:"last_request_id,omitempty"`
-	LastDigest      string          `json:"last_digest,omitempty"`
+	Version          int             `json:"version"`
+	Revision         uint64          `json:"revision"`
+	Agents           map[string]bool `json:"agents"`
+	BoardThreadSlots map[string]int  `json:"board_thread_slots,omitempty"`
+	AutonomousDrain  bool            `json:"autonomous_drain"`
+	LastRequestID    string          `json:"last_request_id,omitempty"`
+	LastDigest       string          `json:"last_digest,omitempty"`
 }
 
 type LiveControlCommand struct {
@@ -30,19 +31,22 @@ type LiveControlCommand struct {
 	AgentID          string `json:"agent_id,omitempty"`
 	Enabled          *bool  `json:"enabled,omitempty"`
 	AutonomousDrain  *bool  `json:"autonomous_drain,omitempty"`
+	BoardThreadSlots *int   `json:"board_thread_slots,omitempty"`
 }
 
 type LiveAgentStatus struct {
-	ActorID                  string `json:"actor_id"`
-	Enabled                  bool   `json:"enabled"`
-	AutomaticPaused          bool   `json:"automatic_paused"`
-	State                    string `json:"state"`
-	Active                   bool   `json:"active"`
-	ActivityKind             string `json:"activity_kind,omitempty"`
-	CooperativeStopRequested bool   `json:"cooperative_stop_requested,omitempty"`
-	Scanning                 bool   `json:"scanning"`
-	AdmittedWaiters          int    `json:"admitted_waiters"`
-	GameReserved             bool   `json:"game_reserved"`
+	ActorID                   string `json:"actor_id"`
+	Enabled                   bool   `json:"enabled"`
+	AutomaticPaused           bool   `json:"automatic_paused"`
+	State                     string `json:"state"`
+	Active                    bool   `json:"active"`
+	ActivityKind              string `json:"activity_kind,omitempty"`
+	CooperativeStopRequested  bool   `json:"cooperative_stop_requested,omitempty"`
+	Scanning                  bool   `json:"scanning"`
+	AdmittedWaiters           int    `json:"admitted_waiters"`
+	GameReserved              bool   `json:"game_reserved"`
+	BoardThreadSlotsRequested int    `json:"board_thread_slots_requested"`
+	BoardThreadBatchCapable   bool   `json:"board_thread_batch_capable"`
 }
 
 type LiveControlSnapshot struct {
@@ -71,6 +75,12 @@ func cloneLiveControlState(s LiveControlState) LiveControlState {
 	for k, v := range s.Agents {
 		x.Agents[k] = v
 	}
+	if s.BoardThreadSlots != nil {
+		x.BoardThreadSlots = make(map[string]int, len(s.BoardThreadSlots))
+		for k, v := range s.BoardThreadSlots {
+			x.BoardThreadSlots[k] = v
+		}
+	}
 	return x
 }
 
@@ -78,7 +88,7 @@ func (s *Scheduler) validateControlStateLocked(v LiveControlState) error {
 	if v.Version != 1 || v.Agents == nil {
 		return ErrLiveControlInvalid
 	}
-	if v.Revision == 0 && (len(v.Agents) != 0 || v.AutonomousDrain || v.LastRequestID != "" || v.LastDigest != "") {
+	if v.Revision == 0 && (len(v.Agents) != 0 || len(v.BoardThreadSlots) != 0 || v.AutonomousDrain || v.LastRequestID != "" || v.LastDigest != "") {
 		return ErrLiveControlInvalid
 	}
 	if v.Revision > 0 {
@@ -91,6 +101,11 @@ func (s *Scheduler) validateControlStateLocked(v LiveControlState) error {
 	}
 	for a := range v.Agents {
 		if s.agents[a] == nil {
+			return ErrLiveControlInvalid
+		}
+	}
+	for a, n := range v.BoardThreadSlots {
+		if s.agents[a] == nil || n != 2 {
 			return ErrLiveControlInvalid
 		}
 	}
@@ -165,7 +180,7 @@ func (s *Scheduler) AutomaticPaused(a string) bool {
 func (s *Scheduler) liveSnapshotLocked() LiveControlSnapshot {
 	x := LiveControlSnapshot{Revision: s.liveControl.Revision, Available: s.controlInitialized && !s.controlFault && s.controlPersist != nil && !s.closed, AutonomousDrain: s.liveControl.AutonomousDrain, AutonomousDrained: true, Agents: []LiveAgentStatus{}}
 	for a, st := range s.agents {
-		y := LiveAgentStatus{ActorID: a, Enabled: !s.actorDisabledLocked(a), AutomaticPaused: s.automaticPausedLocked(a), State: "on", Active: st.active != nil, Scanning: st.scanning, AdmittedWaiters: len(st.waiters), GameReserved: st.gameGroup != nil || st.gameController != nil}
+		y := LiveAgentStatus{ActorID: a, Enabled: !s.actorDisabledLocked(a), AutomaticPaused: s.automaticPausedLocked(a), State: "on", Active: st.active != nil, Scanning: st.scanning, AdmittedWaiters: len(st.waiters), GameReserved: st.gameGroup != nil || st.gameController != nil, BoardThreadSlotsRequested: s.requestedBoardThreadSlotsLocked(a), BoardThreadBatchCapable: s.sources.BoardBatchActors[a]}
 		if st.active != nil {
 			y.ActivityKind = string(st.active.activityKind)
 			y.CooperativeStopRequested = st.active.stopClosed
@@ -210,7 +225,18 @@ func (s *Scheduler) ApplyLiveControl(ctx context.Context, c LiveControlCommand) 
 	if err := ctx.Err(); err != nil {
 		return LiveControlSnapshot{}, err
 	}
-	if !controlRequestID.MatchString(c.RequestID) || (c.Enabled == nil) == (c.AutonomousDrain == nil) || (c.Enabled != nil) != (c.AgentID != "") {
+	mutations := 0
+	if c.Enabled != nil {
+		mutations++
+	}
+	if c.AutonomousDrain != nil {
+		mutations++
+	}
+	if c.BoardThreadSlots != nil {
+		mutations++
+	}
+	if !controlRequestID.MatchString(c.RequestID) || mutations != 1 || ((c.Enabled != nil || c.BoardThreadSlots != nil) != (c.AgentID != "")) ||
+		(c.BoardThreadSlots != nil && *c.BoardThreadSlots != 1 && *c.BoardThreadSlots != 2) {
 		return LiveControlSnapshot{}, ErrLiveControlInvalid
 	}
 	b, _ := json.Marshal(c)
@@ -236,7 +262,7 @@ func (s *Scheduler) ApplyLiveControl(ctx context.Context, c LiveControlCommand) 
 		s.mu.Unlock()
 		return v, ErrLiveControlConflict
 	}
-	if c.Enabled != nil && s.agents[c.AgentID] == nil {
+	if (c.Enabled != nil || c.BoardThreadSlots != nil) && s.agents[c.AgentID] == nil {
 		v := s.liveSnapshotLocked()
 		s.mu.Unlock()
 		return v, ErrUnknownActor
@@ -244,6 +270,20 @@ func (s *Scheduler) ApplyLiveControl(ctx context.Context, c LiveControlCommand) 
 	next := cloneLiveControlState(s.liveControl)
 	if c.Enabled != nil {
 		next.Agents[c.AgentID] = *c.Enabled
+	} else if c.BoardThreadSlots != nil {
+		if *c.BoardThreadSlots == 2 && !s.sources.BoardBatchActors[c.AgentID] {
+			v := s.liveSnapshotLocked()
+			s.mu.Unlock()
+			return v, ErrLiveControlInvalid
+		}
+		if *c.BoardThreadSlots == 1 {
+			delete(next.BoardThreadSlots, c.AgentID)
+		} else {
+			if next.BoardThreadSlots == nil {
+				next.BoardThreadSlots = map[string]int{}
+			}
+			next.BoardThreadSlots[c.AgentID] = 2
+		}
 	} else {
 		next.AutonomousDrain = *c.AutonomousDrain
 	}
@@ -309,4 +349,25 @@ func (s *Scheduler) newForegroundErrorLocked(actor string, st *agentState, kind 
 		return ErrActorPaused
 	}
 	return nil
+}
+
+// BoardThreadSlots is owner-requested logical admission, not engine capacity.
+// Caller independently validates the immutable Gateway routing revision and
+// actual physical quota. Missing or unavailable authority never enables a batch.
+func (s *Scheduler) requestedBoardThreadSlotsLocked(actor string) int {
+	if s.liveControl.BoardThreadSlots[actor] == 2 {
+		return 2
+	}
+	return 1
+}
+func (s *Scheduler) BoardThreadSlots(actor string) int {
+	if s == nil {
+		return 1
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.agents[actor] == nil || !s.controlInitialized || s.controlFault || !s.sources.BoardBatchActors[actor] || s.automaticPausedLocked(actor) {
+		return 1
+	}
+	return s.requestedBoardThreadSlotsLocked(actor)
 }
