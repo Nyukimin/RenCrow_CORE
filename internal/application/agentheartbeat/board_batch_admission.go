@@ -34,3 +34,32 @@ func (s *Scheduler) canContinueBoardBatch(ctx context.Context, actor string, req
 		!lease.stopClosed && len(state.waiters) == 0 &&
 		state.gameGroup == nil && state.gameController == nil && state.pendingGameControllerID == ""
 }
+
+// InstallBoardBatchCapabilities completes the one-time startup composition.
+// CORE builds the Scheduler before its BOARD responder boots. Capture the
+// verified responder set only after those boots are assembled, before any
+// actor work is admitted; subsequent map mutation/reinstallation is refused.
+func (s *Scheduler) InstallBoardBatchCapabilities(capabilities map[string]bool) error {
+	if s == nil {
+		return ErrLiveControlUnavailable
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.started || s.closed || s.sources.BoardBatchActors != nil {
+		return ErrLiveControlUnavailable
+	}
+	for _, state := range s.agents {
+		if state.active != nil || state.scanning || len(state.waiters) != 0 || state.gameGroup != nil || state.gameController != nil || state.pendingGameControllerID != "" {
+			return ErrLiveControlUnavailable
+		}
+	}
+	out := make(map[string]bool, len(capabilities))
+	for actor, capable := range capabilities {
+		if s.agents[actor] == nil || !capable {
+			return ErrLiveControlInvalid
+		}
+		out[actor] = true
+	}
+	s.sources.BoardBatchActors = out
+	return nil
+}

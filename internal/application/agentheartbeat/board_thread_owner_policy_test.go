@@ -75,3 +75,29 @@ func TestBoardThreadOwnerPolicyPersistenceFailureDoesNotModifyPriorIntent(t *tes
 		t.Fatal("failed persistence changed in-memory original")
 	}
 }
+
+func TestBoardBatchCapabilitiesInstalledOnceAfterSchedulerBeforeBootStart(t *testing.T) {
+	ctx := context.Background()
+	s := New([]string{"shiro", "mio"}, Sources{}, nil)
+	if err := s.InstallLiveControl(NewLiveControlState(), func(LiveControlState) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	two := 2
+	if _, err := s.ApplyLiveControl(ctx, LiveControlCommand{ExpectedRevision: 0, RequestID: "before-responder-boot", AgentID: "shiro", BoardThreadSlots: &two}); !errors.Is(err, ErrLiveControlInvalid) {
+		t.Fatal("enabled before BOARD boot capability proof")
+	}
+	caps := map[string]bool{"shiro": true}
+	if err := s.InstallBoardBatchCapabilities(caps); err != nil {
+		t.Fatal(err)
+	}
+	caps["mio"] = true
+	if err := s.InstallBoardBatchCapabilities(map[string]bool{"mio": true}); !errors.Is(err, ErrLiveControlUnavailable) {
+		t.Fatal("capability reinstall allowed")
+	}
+	if _, err := s.ApplyLiveControl(ctx, LiveControlCommand{ExpectedRevision: 0, RequestID: "after-responder-boot", AgentID: "shiro", BoardThreadSlots: &two}); err != nil || s.BoardThreadSlots("shiro") != 2 {
+		t.Fatal("correct startup-ordered capability not admitted")
+	}
+	if s.BoardThreadSlots("mio") != 1 {
+		t.Fatal("mutated caller map expanded authority")
+	}
+}

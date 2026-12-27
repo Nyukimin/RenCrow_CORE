@@ -421,6 +421,7 @@ type Dependencies struct {
 	boardCommunicationActorBoots map[string]*boardCommunicationBoot
 	// No production source provides a physical concurrency witness yet.
 	boardThreadEngineWitness   boardThreadEngineWitness
+	boardThreadCapacityClient  *liveGatewayOwnerClient
 	boardCommunicationRootBoot *boardCommunicationBoot
 	agentHeartbeat             *agentheartbeat.Scheduler
 	agentRoutine               *agentRoutineRuntime
@@ -2297,6 +2298,16 @@ func buildDependenciesWithClassifierTestConfig(cfg *config.Config, classifierTes
 		cfg, deps, canonicalEventStore, sessionRuntime.SessionRepo, agents.Mio, llmRuntime.Conversation,
 		responderWiring,
 	)
+	// BOARD responder boots are created after configureAgentHeartbeatScheduler.
+	// At this point the scheduler has not been started. Install the explicit
+	// reviewed capability once; a failure retains serial behavior.
+	if deps.agentHeartbeat != nil && deps.boardThreadCapacityClient != nil {
+		capability := reviewedBoardThreadBatchActors(deps.boardCommunicationActorBoots, deps.boardThreadEngineWitness)
+		if err := deps.agentHeartbeat.InstallBoardBatchCapabilities(capability); err != nil {
+			log.Printf("BOARD thread batch capability unavailable; retain serial admission")
+		}
+	}
+
 	if err := connectResearchBoardOwner(cfg, deps, conversationRuntime.ResearchEngine); err != nil {
 		log.Fatalf("Research BOARD destination configuration failed: %v", err)
 	}
