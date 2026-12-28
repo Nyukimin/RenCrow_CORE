@@ -156,6 +156,21 @@ func (g *GmailIntake) Receipts(ctx context.Context, limit int) ([]GmailReceipt, 
 	return g.receipts.List(ctx, g.account, limit)
 }
 
+// SupportsCheckpointYield declares the existing message/receipt ownership
+// boundary, never permission to cancel a provider or a partial publication.
+func (g *GmailIntake) SupportsCheckpointYield() bool { return g != nil }
+
+// gmailYieldBeforeUnit is used only before starting the next independently
+// replay-safe message or provider page. The scope retains all durable source
+// receipts, and must not advance a cursor past an unprocessed message.
+func gmailYieldBeforeUnit(ctx context.Context, report *GmailRunReport) error {
+	if err := domainexecution.CheckpointYield(ctx); err != nil {
+		report.HasMore = true
+		return err
+	}
+	return nil
+}
+
 func (g *GmailIntake) Run(ctx context.Context) (GmailRunReport, error) {
 	var report GmailRunReport
 	if err := g.validateRunContext(ctx); err != nil {
@@ -192,6 +207,9 @@ func (g *GmailIntake) Run(ctx context.Context) (GmailRunReport, error) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if err := gmailYieldBeforeUnit(ctx, &report); err != nil {
+			return err
+		}
 		report.Processed++
 		created, status, ids, err := g.processMessage(ctx, message)
 		if err != nil {
@@ -223,6 +241,9 @@ func (g *GmailIntake) Run(ctx context.Context) (GmailRunReport, error) {
 			return report, err
 		}
 		return report, nil
+	}
+	if err := gmailYieldBeforeUnit(ctx, &report); err != nil {
+		return report, err
 	}
 	page, err := g.collector.Collect(ctx, cursor)
 	if err != nil {
@@ -278,6 +299,9 @@ func (g *GmailIntake) RunDiaryBackfill(ctx context.Context) (GmailRunReport, err
 	if !ok {
 		return report, errors.New("Gmail diary backfill collector is unavailable")
 	}
+	if err := gmailYieldBeforeUnit(ctx, &report); err != nil {
+		return report, err
+	}
 	if err := g.resolvePendingDiaryPublicationIntents(ctx); err != nil {
 		return report, fmt.Errorf("resolve pending BOARD diary publication: %w", err)
 	}
@@ -285,6 +309,9 @@ func (g *GmailIntake) RunDiaryBackfill(ctx context.Context) (GmailRunReport, err
 	pageToken := ""
 	for {
 		if err := ctx.Err(); err != nil {
+			return report, err
+		}
+		if err := gmailYieldBeforeUnit(ctx, &report); err != nil {
 			return report, err
 		}
 		page, err := collector.CollectDiaries(ctx, pageToken)
@@ -296,6 +323,9 @@ func (g *GmailIntake) RunDiaryBackfill(ctx context.Context) (GmailRunReport, err
 		}
 		for _, message := range page.Messages {
 			if err := ctx.Err(); err != nil {
+				return report, err
+			}
+			if err := gmailYieldBeforeUnit(ctx, &report); err != nil {
 				return report, err
 			}
 			report.Processed++

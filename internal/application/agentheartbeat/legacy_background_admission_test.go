@@ -177,3 +177,71 @@ func TestLegacyBackgroundNonReplaySafeOwnerNotKilledAndReleasesToForeground(t *t
 	r()
 	waitSignal(t, gotForeground, time.Second, "foreground did not acquire after owner release")
 }
+
+func TestCheckpointedLegacyBackgroundYieldsAtOwnerBoundaryNotOnSignal(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var arrived, done atomic.Bool
+	boardRan := make(chan struct{})
+	s := New([]string{"shiro"}, Sources{Board: func(context.Context, string) (Work, bool, error) {
+		if !arrived.Load() || done.Load() {
+			return Work{}, false, nil
+		}
+		return Work{ID: "new-board", Priority: domaintask.PriorityNormal, Run: func(context.Context, <-chan struct{}) error { done.Store(true); close(boardRan); return nil }}, true, nil
+	}}, nil)
+	r, yield, ok, err := s.TryAcquireCheckpointedBackground(ctx, "shiro")
+	if err != nil || !ok || yield == nil {
+		t.Fatal("checkpointed background did not reserve")
+	}
+	arrived.Store(true)
+	s.Tick(ctx)
+	waitSignal(t, yield, time.Second, "lower owner did not receive safe yield request")
+	select {
+	case <-boardRan:
+		t.Fatal("BOARD began before owner durable checkpoint")
+	default:
+	}
+	if ctx.Err() != nil {
+		t.Fatal("cooperative request canceled owner context")
+	}
+	r()
+	waitSignal(t, boardRan, time.Second, "BOARD did not begin after owner released checkpoint")
+}
+
+func TestCheckpointedLegacyDirectDialoguePrecedesBoardAfterCheckpoint(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var arrived, done atomic.Bool
+	foreground, board := make(chan struct{}), make(chan struct{})
+	holdForeground := make(chan struct{})
+	s := New([]string{"shiro"}, Sources{Board: func(context.Context, string) (Work, bool, error) {
+		if !arrived.Load() || done.Load() {
+			return Work{}, false, nil
+		}
+		return Work{ID: "board", Priority: domaintask.PriorityHigh, Run: func(context.Context, <-chan struct{}) error { done.Store(true); close(board); return nil }}, true, nil
+	}}, nil)
+	r, yield, ok, err := s.TryAcquireCheckpointedBackground(ctx, "shiro")
+	if err != nil || !ok {
+		t.Fatal("checkpointed reservation not granted")
+	}
+	arrived.Store(true)
+	go func() {
+		f, err := s.Acquire(ctx, "shiro", domaintask.PriorityHigh)
+		if err != nil {
+			return
+		}
+		close(foreground)
+		<-holdForeground
+		f()
+	}()
+	waitSignal(t, yield, time.Second, "direct dialogue did not ask owner to yield")
+	r()
+	waitSignal(t, foreground, time.Second, "foreground not admitted after owner return")
+	select {
+	case <-board:
+		t.Fatal("BOARD overtook direct foreground")
+	default:
+	}
+	close(holdForeground)
+	waitSignal(t, board, time.Second, "BOARD not admitted after foreground release")
+}

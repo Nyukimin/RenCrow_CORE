@@ -198,6 +198,35 @@ func TestRunDiaryBackfillUsesFixedQueryAndLeavesGeneralCursorUntouched(t *testin
 	if archive.calls != 2 || board.puts != 2 || board.diary.Revision != 2 {
 		t.Fatalf("backfill sinks archive=%d board=%d", archive.calls, board.puts)
 	}
+	t.Run("checkpoint handoff preserves completed publication and resumes remaining sources", func(t *testing.T) {
+		collector := &diaryBackfillCollectorStub{pages: collector.pages}
+		base := newGmailIntakeReceiptMemory()
+		stop := make(chan struct{})
+		receipts := &checkpointSignalReceiptStore{gmailIntakeReceiptMemory: base, first: first.ID, stop: stop}
+		archive, board := &diaryArchiveWriterStub{}, &diaryBoardWriterStub{}
+		account := collector.pages[""].Account
+		g := NewGmailIntake(account, "synthetic-owner", collector, nil, receipts, nil).WithPersonalArchiveWriter(archive).WithDiaryWriter(board)
+		ctx := domainexecution.WithCheckpointYield(gmailIntakeAgentContext(t, "synthetic-owner"), stop)
+		report, err := g.RunDiaryBackfill(ctx)
+		if !errors.Is(err, domainexecution.ErrCheckpointYield) || ctx.Err() != nil || report.Processed != 1 || !report.HasMore {
+			t.Fatalf("diary did not yield at its durable boundary: %+v err=%v", report, err)
+		}
+		r, found, err := receipts.Get(context.Background(), account, first.ID)
+		if err != nil || !found || r.Status != "complete" || !r.ArchiveSaved || !r.DiarySaved || archive.calls != 1 || board.puts != 1 {
+			t.Fatal("first diary did not finish its full publication before yielding")
+		}
+		if _, found, _ := receipts.Get(context.Background(), account, second.ID); found {
+			t.Fatal("second diary started after pending higher-priority work")
+		}
+		if base.cursorCalls != 0 || base.cursorSaves != 0 {
+			t.Fatal("yield altered ordinary cursor")
+		}
+		report, err = g.RunDiaryBackfill(gmailIntakeAgentContext(t, "synthetic-owner"))
+		if err != nil || report.Processed != 2 || archive.calls != 2 || board.puts != 2 || base.cursorCalls != 0 || base.cursorSaves != 0 {
+			t.Fatalf("diary resume duplicated side effects or lost source: %+v err=%v", report, err)
+		}
+	})
+
 }
 
 func TestSameDateDifferentDiaryPayloadIsComposedAndKeepsProtectedArchive(t *testing.T) {

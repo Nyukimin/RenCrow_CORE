@@ -14,6 +14,7 @@ import (
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/heartbeat"
 	knowledgeapp "github.com/Nyukimin/RenCrow_CORE/internal/application/knowledge"
+	domainexecution "github.com/Nyukimin/RenCrow_CORE/internal/domain/execution"
 	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation/l1sqlite"
 )
 
@@ -73,7 +74,17 @@ type xBookmarkCLIReport struct {
 	ExternalFetchSucceeded int    `json:"external_fetch_succeeded"`
 }
 
+// SupportsCheckpointYield declares the completed pending export and
+// readback-verified staging records as safe continuation boundaries. A browser
+// export or external summary already in progress is never canceled by yield.
+func (r *xBookmarkHeartbeatRunner) SupportsCheckpointYield() bool {
+	return r != nil && r.process != nil && r.store != nil
+}
+
 func (r *xBookmarkHeartbeatRunner) Collect(ctx context.Context) (heartbeat.XBookmarkCollectionReport, error) {
+	if err := domainexecution.CheckpointYield(ctx); err != nil {
+		return heartbeat.XBookmarkCollectionReport{}, err
+	}
 	if r == nil || r.process == nil {
 		return heartbeat.XBookmarkCollectionReport{}, fmt.Errorf("x bookmark collection process is required")
 	}
@@ -108,6 +119,11 @@ func (r *xBookmarkHeartbeatRunner) Collect(ctx context.Context) (heartbeat.XBook
 		if err := r.process.Collect(ctx, outputDir); err != nil {
 			return heartbeat.XBookmarkCollectionReport{}, err
 		}
+	}
+	// A completed export stays in the pending directory, with the live cursor
+	// untouched, if a higher-class request arrived during collection.
+	if err := domainexecution.CheckpointYield(ctx); err != nil {
+		return heartbeat.XBookmarkCollectionReport{}, err
 	}
 	return r.importPendingRun(ctx, outputDir)
 }
@@ -160,16 +176,20 @@ func (r *xBookmarkHeartbeatRunner) importPendingRun(ctx context.Context, outputD
 		return heartbeat.XBookmarkCollectionReport{}, fmt.Errorf("open x bookmark CORE artifact: %w", err)
 	}
 	result, err := knowledgeapp.ImportKnowledgeCoreJSONL(ctx, r.store, coreFile, knowledgeapp.ImportOptions{
-		LinkSummarizer: r.summarizer, PreserveExisting: true,
+		LinkSummarizer: r.summarizer, PreserveExisting: true, CheckpointYield: domainexecution.CheckpointYield,
 	})
 	closeErr := coreFile.Close()
+	yielded := errors.Is(err, domainexecution.ErrCheckpointYield)
+	if yielded && closeErr != nil {
+		return heartbeat.XBookmarkCollectionReport{}, fmt.Errorf("close yielded x bookmark artifact: %w", closeErr)
+	}
 	if err == nil {
 		err = closeErr
 	}
-	if err != nil {
+	if err != nil && !yielded {
 		return heartbeat.XBookmarkCollectionReport{}, fmt.Errorf("import x bookmark CORE artifact: %w", err)
 	}
-	if result.Imported != report.CollectedCount {
+	if (!yielded && result.Imported != report.CollectedCount) || result.Imported > report.CollectedCount {
 		return heartbeat.XBookmarkCollectionReport{}, fmt.Errorf("x bookmark report count does not match imported records")
 	}
 	seen := make(map[string]bool, len(result.Items))
@@ -188,21 +208,24 @@ func (r *xBookmarkHeartbeatRunner) importPendingRun(ctx context.Context, outputD
 	if err := ctx.Err(); err != nil {
 		return heartbeat.XBookmarkCollectionReport{}, err
 	}
+	outcome := heartbeat.XBookmarkCollectionReport{
+		Collected: report.CollectedCount, Imported: result.Imported,
+		ExternalFetched: report.ExternalFetchSucceeded, Summarized: result.LinkSummaries.Ready,
+		SummaryBlocked: result.LinkSummaries.Blocked, SummaryFailed: result.LinkSummaries.Failed,
+		SummaryReused: result.LinkSummaries.Reused,
+	}
+	if yielded {
+		// All completed items passed exact readback above. Do NOT commit the
+		// export cursor/archive or regenerate the browser export on resume.
+		return outcome, domainexecution.ErrCheckpointYield
+	}
 	if err := commitXBookmarkCursor(r.outputRoot, cursor); err != nil {
 		return heartbeat.XBookmarkCollectionReport{}, err
 	}
 	if err := archiveXBookmarkRun(outputDir, "run_"); err != nil {
 		return heartbeat.XBookmarkCollectionReport{}, err
 	}
-	return heartbeat.XBookmarkCollectionReport{
-		Collected:       report.CollectedCount,
-		Imported:        result.Imported,
-		ExternalFetched: report.ExternalFetchSucceeded,
-		Summarized:      result.LinkSummaries.Ready,
-		SummaryBlocked:  result.LinkSummaries.Blocked,
-		SummaryFailed:   result.LinkSummaries.Failed,
-		SummaryReused:   result.LinkSummaries.Reused,
-	}, nil
+	return outcome, nil
 }
 
 func archiveXBookmarkRun(dir, prefix string) error {

@@ -210,6 +210,7 @@ const (
 	workSourcePrivate
 	workSourceIdle
 	workSourceRoutine
+	workSourceLegacy
 )
 
 type waiter struct {
@@ -1186,7 +1187,8 @@ func (s *Scheduler) kickScanMode(parent context.Context, actor string, tickGener
 	// Observe later BOARD arrivals during a non-critical due routine without
 	// claiming, overlapping execution, or stopping an unproven system job.
 	activeRoutine := state != nil && state.active != nil && state.active.background && state.active.source == workSourceRoutine && state.active.priority != domaintask.PriorityCritical
-	activeDiscovery := activePrivate || activeRoutine
+	activeLegacy := state != nil && state.active != nil && state.active.background && state.active.source == workSourceLegacy && state.active.cooperativeDrain
+	activeDiscovery := activePrivate || activeRoutine || activeLegacy
 	paused := s.automaticPausedLocked(actor)
 	if state == nil || s.closed || (paused && !groupControllerOnly) || parent.Err() != nil {
 		s.mu.Unlock()
@@ -1814,7 +1816,7 @@ func (s *Scheduler) releaseLocked(state *agentState, lease *reservation) *rescan
 	if state.active != lease {
 		return nil
 	}
-	if !lease.background {
+	if !lease.background || lease.source == workSourceLegacy {
 		s.mergeRescanLocked(state, s.rescanContextLocked(context.Background()), state.seriesTick, false)
 	}
 	state.active = nil
@@ -1901,7 +1903,7 @@ func boardMayRequestStop(active *reservation) bool {
 		return false
 	}
 	switch active.source {
-	case workSourceRoutine:
+	case workSourceRoutine, workSourceLegacy:
 		return active.cooperativeDrain
 	case workSourceIdle, workSourcePrivate:
 		return true

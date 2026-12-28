@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log"
 	"time"
+
+	domainexecution "github.com/Nyukimin/RenCrow_CORE/internal/domain/execution"
 )
 
 type XBookmarkCollectionReport struct {
@@ -31,16 +33,29 @@ func (s *HeartbeatService) WithXBookmarkCollection(collector XBookmarkCollector,
 }
 
 func (s *HeartbeatService) startXBookmarkCollection() bool {
+	return s.startXBookmarkCollectionMode(false)
+}
+
+func (s *HeartbeatService) retryDeferredXBookmarkCollection() bool {
+	return s.startXBookmarkCollectionMode(true)
+}
+
+func (s *HeartbeatService) startXBookmarkCollectionMode(retryOnly bool) bool {
 	if s == nil || s.xBookmarkCollector == nil {
 		return false
 	}
 	s.xBookmarkMu.Lock()
+	if s.stopRequested() || (retryOnly && !s.xBookmarkRetryPending) {
+		s.xBookmarkMu.Unlock()
+		return false
+	}
 	if s.xBookmarkRunning {
 		s.xBookmarkMu.Unlock()
 		s.emitEvent("heartbeat.x_bookmarks.skipped_running", "collection already running")
 		log.Printf("[Heartbeat] X Bookmark collection skipped: already running")
 		return false
 	}
+	s.xBookmarkRetryPending = false
 	ctx, cancel := context.WithTimeout(context.Background(), s.xBookmarkTimeout)
 	s.xBookmarkRunning = true
 	s.xBookmarkCancel = cancel
@@ -60,8 +75,19 @@ func (s *HeartbeatService) startXBookmarkCollection() bool {
 		}()
 
 		report, err := s.runXBookmarkCollection(ctx)
+		if collectionCheckpointRetry(err) && !s.stopRequested() {
+			s.xBookmarkMu.Lock()
+			s.xBookmarkRetryPending = true
+			s.xBookmarkMu.Unlock()
+		}
+		if errors.Is(err, domainexecution.ErrCheckpointYield) {
+			message := "collection yielded at durable checkpoint; completed export and imported receipts retained"
+			log.Printf("[Heartbeat] X Bookmark %s", message)
+			s.emitEvent("heartbeat.x_bookmarks.deferred", message)
+			return
+		}
 		if errors.Is(err, ErrHeartbeatAdmissionDeferred) {
-			message := "collection deferred: execution capacity unavailable; retry at the next interval"
+			message := "collection deferred: execution capacity unavailable; retry on a later heartbeat tick"
 			log.Printf("[Heartbeat] X Bookmark %s", message)
 			s.emitEvent("heartbeat.x_bookmarks.deferred", message)
 			return
@@ -114,7 +140,7 @@ func (s *HeartbeatService) runXBookmarkCollection(ctx context.Context) (XBookmar
 		return XBookmarkCollectionReport{}, err
 	}
 	defer release()
-	workerCtx, _, finish, err := s.beginWorker(ctx, "X Bookmarkの外部記事を取得し本文から要約する", "x-bookmarks", "scheduled")
+	workerCtx, _, finish, err := s.beginWorkerWithCheckpoint(ctx, "X Bookmarkの外部記事を取得し本文から要約する", "x-bookmarks", "scheduled", supportsCheckpointYield(s.xBookmarkCollector))
 	if err != nil {
 		return XBookmarkCollectionReport{}, err
 	}
@@ -122,5 +148,5 @@ func (s *HeartbeatService) runXBookmarkCollection(ctx context.Context) (XBookmar
 	if err == nil && report.SummaryFailed > 0 {
 		err = fmt.Errorf("external link summaries failed: %d; source records retained", report.SummaryFailed)
 	}
-	return report, errors.Join(err, finish(err))
+	return report, collectionWorkerResult(err, finish(err))
 }

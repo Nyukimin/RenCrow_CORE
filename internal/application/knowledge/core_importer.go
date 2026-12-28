@@ -24,6 +24,10 @@ type ImportOptions struct {
 	LinkSummarizer *ExternalLinkSummarizer
 	// PreserveExisting keeps validation state and captures on a source replay, even without a summarizer.
 	PreserveExisting bool
+	// CheckpointYield optionally permits an owner to defer before the next
+	// record is started. The caller must verify the saved subset before
+	// considering the yield durable. No running summarizer is canceled.
+	CheckpointYield func(context.Context) error
 }
 
 type ImportResult struct {
@@ -82,6 +86,11 @@ func ImportKnowledgeCoreJSONL(ctx context.Context, store StagingStore, r io.Read
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
 			continue
+		}
+		if opts.CheckpointYield != nil {
+			if err := opts.CheckpointYield(ctx); err != nil {
+				return result, err
+			}
 		}
 		var rec coreRecord
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {

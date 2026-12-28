@@ -123,6 +123,7 @@ type HeartbeatService struct {
 	xBookmarkRunOnStart      bool
 	xBookmarkMu              sync.Mutex
 	xBookmarkRunning         bool
+	xBookmarkRetryPending    bool
 	xBookmarkCancel          context.CancelFunc
 	xBookmarkWG              sync.WaitGroup
 	collectionWorkerSlotOnce sync.Once
@@ -304,6 +305,7 @@ func (s *HeartbeatService) loop() {
 				log.Printf("[Heartbeat] workstream tick error: %v", err)
 			}
 			s.runScheduledBacklogIntake(ctx, time.Now().UTC())
+			s.retryDeferredCollections()
 		}
 	}
 }

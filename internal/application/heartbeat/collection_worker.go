@@ -3,7 +3,10 @@ package heartbeat
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
+
+	domainexecution "github.com/Nyukimin/RenCrow_CORE/internal/domain/execution"
 )
 
 // acquireCollectionWorker reserves the single execution slot shared by the
@@ -45,4 +48,28 @@ func (s *HeartbeatService) acquireCollectionWorker(ctx context.Context) (func(),
 			})
 		}, nil
 	}
+}
+
+// Retry only intentional admission deferrals and completed cooperative yields,
+// on the existing heartbeat tick. Ordinary provider and terminal-write errors
+// preserve the normal error and finalization-reconciliation paths.
+func collectionCheckpointRetry(err error) bool {
+	return errors.Is(err, ErrHeartbeatAdmissionDeferred) || errors.Is(err, domainexecution.ErrCheckpointYield)
+}
+
+func collectionWorkerResult(workErr, finishErr error) error {
+	if finishErr != nil && errors.Is(workErr, domainexecution.ErrCheckpointYield) {
+		return fmt.Errorf("checkpointed worker did not finalize: %w", finishErr)
+	}
+	return errors.Join(workErr, finishErr)
+}
+
+func (s *HeartbeatService) retryDeferredCollections() {
+	// The existing terminal reconciliation sweep must finish first. Never
+	// promptly create a replacement Task while an older Task is unresolved.
+	if s.stopRequested() || s.deferredWorkerFinalizationCount() != 0 {
+		return
+	}
+	s.retryDeferredGmailCollection()
+	s.retryDeferredXBookmarkCollection()
 }

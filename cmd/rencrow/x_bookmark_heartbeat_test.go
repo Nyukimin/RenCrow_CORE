@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	knowledgeapp "github.com/Nyukimin/RenCrow_CORE/internal/application/knowledge"
+	domainexecution "github.com/Nyukimin/RenCrow_CORE/internal/domain/execution"
 	"github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/conversation/l1sqlite"
 )
 
@@ -144,5 +146,72 @@ func TestXBookmarkCLIArgsAreExplicitAndHeadless(t *testing.T) {
 	want := []string{"--headless", "--output-dir", "/safe/export/run-1", "--state-file", filepath.Join("/safe/export/run-1", xBookmarkCursorName), "--max-scrolls", "100"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("args=%q, want %q", got, want)
+	}
+}
+
+type yieldAfterStagingStore struct {
+	*l1sqlite.L1SQLiteStore
+	stop chan struct{}
+	once sync.Once
+}
+
+func (s *yieldAfterStagingStore) SaveStagingItem(ctx context.Context, item l1sqlite.L1StagingItem) (*l1sqlite.L1StagingItem, error) {
+	saved, err := s.L1SQLiteStore.SaveStagingItem(ctx, item)
+	if err == nil && saved != nil {
+		s.once.Do(func() { close(s.stop) })
+	}
+	return saved, err
+}
+
+func TestXBookmarkCheckpointYieldRetainsCompletedExportAndStagedIdentity(t *testing.T) {
+	base, err := l1sqlite.NewL1SQLiteStore(filepath.Join(t.TempDir(), "l1.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Close()
+	stop := make(chan struct{})
+	store := &yieldAfterStagingStore{L1SQLiteStore: base, stop: stop}
+	process := &fakeXBookmarkCollectionProcess{
+		coreRecords: []map[string]any{
+			{"domain": "general", "id": "x:1", "raw_text": "first synthetic item", "source_id": "x:bookmarks_browser"},
+			{"domain": "general", "id": "x:2", "raw_text": "second synthetic item", "source_id": "x:bookmarks_browser"},
+		},
+		report: map[string]any{"status": "completed", "collected_count": 2},
+	}
+	root := filepath.Join(t.TempDir(), "exports")
+	runner := newXBookmarkHeartbeatRunner(process, store, root)
+	ctx := domainexecution.WithCheckpointYield(context.Background(), stop)
+	report, err := runner.Collect(ctx)
+	if !errors.Is(err, domainexecution.ErrCheckpointYield) || ctx.Err() != nil || report.Imported != 1 {
+		t.Fatalf("not a durable staged yield: %+v err=%v", report, err)
+	}
+	first, found, err := base.FindStagingItemByNamespaceEventID(context.Background(), "kb:general", "x:1")
+	if err != nil || !found {
+		t.Fatal("first item not persisted")
+	}
+	if _, found, _ := base.FindStagingItemByNamespaceEventID(context.Background(), "kb:general", "x:2"); found {
+		t.Fatal("second item started after checkpoint")
+	}
+	pending := process.outputDir
+	if _, err := os.Stat(filepath.Join(pending, "report.json")); err != nil {
+		t.Fatal("completed pending export not retained")
+	}
+	if _, err := os.Stat(filepath.Join(root, xBookmarkCursorName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("live cursor advanced before complete import")
+	}
+	report, err = runner.Collect(context.Background())
+	if err != nil || report.Imported != 2 || process.outputDir != pending {
+		t.Fatalf("resume regenerated browser export or lost item: %+v err=%v", report, err)
+	}
+	again, found, err := base.FindStagingItemByNamespaceEventID(context.Background(), "kb:general", "x:1")
+	if err != nil || !found || again.ID != first.ID || again.RawHash != first.RawHash {
+		t.Fatal("first durable identity changed on resume")
+	}
+	items, err := base.RecentStagingItems(context.Background(), l1sqlite.L1StagingStatusPending, 10)
+	if err != nil || len(items) != 2 {
+		t.Fatal("resume duplicated or lost staging record")
+	}
+	if _, err := os.Stat(filepath.Join(root, xBookmarkCursorName)); err != nil {
+		t.Fatal("completed cursor not committed")
 	}
 }

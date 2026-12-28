@@ -640,3 +640,50 @@ func sha256Bytes(value []byte) []byte {
 	digest := sha256.Sum256(value)
 	return digest[:]
 }
+
+// The signal arrives during the first message's preparation. Its existing
+// owner must still finish the full receipt before the next unit is admitted.
+type checkpointSignalReceiptStore struct {
+	*gmailIntakeReceiptMemory
+	first string
+	stop  chan struct{}
+	once  sync.Once
+}
+
+func (s *checkpointSignalReceiptStore) Save(ctx context.Context, r GmailReceipt) error {
+	err := s.gmailIntakeReceiptMemory.Save(ctx, r)
+	if err == nil && r.Message.ID == s.first && r.Status == "prepared" {
+		s.once.Do(func() { close(s.stop) })
+	}
+	return err
+}
+
+func TestGmailIntakeCheckpointYieldPreservesReceiptsAndPageCursor(t *testing.T) {
+	first := gmailIntakeMessage("RenCrow Backlog one", "synthetic first specification", "a1")
+	second := gmailIntakeMessage("RenCrow Backlog two", "synthetic second specification", "a2")
+	page := gmailIntakePage(first)
+	page.Messages = append(page.Messages, second)
+	collector := &gmailIntakeCollectorStub{page: page}
+	items := &memoryItemStore{}
+	atlas := appbacklog.NewService(items, nil)
+	base := newGmailIntakeReceiptMemory()
+	stop := make(chan struct{})
+	receipts := &checkpointSignalReceiptStore{gmailIntakeReceiptMemory: base, first: first.ID, stop: stop}
+	intake := NewGmailIntake(page.Account, "user-1", collector, &gmailIntakeEvaluatorStub{}, receipts, atlas)
+	ctx := domainexecution.WithCheckpointYield(gmailIntakeAgentContext(t, "user-1"), stop)
+	report, err := intake.Run(ctx)
+	if !errors.Is(err, domainexecution.ErrCheckpointYield) || ctx.Err() != nil || report.Processed != 1 || !report.HasMore {
+		t.Fatalf("not a safe yield: report=%+v err=%v", report, err)
+	}
+	r, found, err := receipts.Get(context.Background(), page.Account, first.ID)
+	if err != nil || !found || r.Status != "complete" || base.cursorSaves != 0 || len(items.items) != 1 {
+		t.Fatal("first message or unchanged page cursor not durable")
+	}
+	if _, found, _ := receipts.Get(context.Background(), page.Account, second.ID); found {
+		t.Fatal("second message started after checkpoint request")
+	}
+	report, err = intake.Run(gmailIntakeAgentContext(t, "user-1"))
+	if err != nil || report.Created != 1 || len(items.items) != 2 || base.cursorSaves != 1 {
+		t.Fatalf("resume duplicated or omitted items: %+v err=%v", report, err)
+	}
+}

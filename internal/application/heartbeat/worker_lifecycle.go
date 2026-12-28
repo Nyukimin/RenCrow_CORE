@@ -61,6 +61,22 @@ type nonblockingActorAdmission interface {
 	TryAcquireBackground(context.Context, string) (func(), bool, error)
 }
 
+type checkpointedActorAdmission interface {
+	TryAcquireCheckpointedBackground(context.Context, string) (func(), <-chan struct{}, bool, error)
+}
+
+// Only an actual collection owner implementing the durable yield contract
+// may request a cooperative scheduler reservation. Opaque workers remain
+// non-preemptible until their existing owner returns.
+type checkpointYieldOwner interface {
+	SupportsCheckpointYield() bool
+}
+
+func supportsCheckpointYield(owner any) bool {
+	reviewed, ok := owner.(checkpointYieldOwner)
+	return ok && reviewed.SupportsCheckpointYield()
+}
+
 // heartbeatTaskFinalizeTimeout は終端書き込み (Succeed/Fail/Cancel) 1回に渡す予算。
 // task store の1トランザクションは store 全体を走査するため履歴量に比例して遅くなる
 // (本番2026-10で約11秒、日々増加。非公平なグローバルロックの待ちも含む)。旧値の10秒は
@@ -95,6 +111,16 @@ func (s *HeartbeatService) beginWorker(
 	message string,
 	channel string,
 	externalConversationID string,
+) (context.Context, conversation.TurnInput, func(error) error, error) {
+	return s.beginWorkerWithCheckpoint(ctx, message, channel, externalConversationID, false)
+}
+
+func (s *HeartbeatService) beginWorkerWithCheckpoint(
+	ctx context.Context,
+	message string,
+	channel string,
+	externalConversationID string,
+	checkpointed bool,
 ) (context.Context, conversation.TurnInput, func(error) error, error) {
 	var zero conversation.TurnInput
 	if s == nil || s.taskOwner == nil || strings.TrimSpace(s.workerActor) == "" {
@@ -155,7 +181,21 @@ func (s *HeartbeatService) beginWorker(
 			return nil, zero, nil, fmt.Errorf("heartbeat actor admission does not support BOARD-aware background acquisition")
 		}
 		var acquired bool
-		releaseActorAdmission, acquired, err = tryAdmission.TryAcquireBackground(baseCtx, strings.TrimSpace(s.workerActor))
+		if checkpointed {
+			safeAdmission, ok := s.actorAdmission.(checkpointedActorAdmission)
+			if !ok {
+				return nil, zero, nil, fmt.Errorf("heartbeat actor admission does not support durable checkpoint handoff")
+			}
+			var stop <-chan struct{}
+			releaseActorAdmission, stop, acquired, err = safeAdmission.TryAcquireCheckpointedBackground(baseCtx, strings.TrimSpace(s.workerActor))
+			if acquired && err == nil && stop == nil {
+				releaseAdmission()
+				return nil, zero, nil, fmt.Errorf("checkpointed actor admission returned no handoff signal")
+			}
+			baseCtx = domainexecution.WithCheckpointYield(baseCtx, stop)
+		} else {
+			releaseActorAdmission, acquired, err = tryAdmission.TryAcquireBackground(baseCtx, strings.TrimSpace(s.workerActor))
+		}
 		if err != nil {
 			releaseAdmission()
 			return nil, zero, nil, fmt.Errorf("heartbeat actor admission failed: %w", err)
@@ -272,6 +312,9 @@ func heartbeatTaskTitle(channel string) string {
 // 失敗を握りつぶさずそのまま返し、呼び出し側が滞留台帳へ登録する。
 func (s *HeartbeatService) finalizeWorkerTask(ctx context.Context, taskID modulecore.TaskID, workerErr error) error {
 	switch {
+	case errors.Is(workerErr, domainexecution.ErrCheckpointYield):
+		_, err := s.taskOwner.Cancel(ctx, taskID, "heartbeat worker yielded at durable checkpoint")
+		return err
 	case ctx.Err() != nil || errors.Is(workerErr, context.Canceled) || errors.Is(workerErr, context.DeadlineExceeded):
 		_, err := s.taskOwner.Cancel(ctx, taskID, "heartbeat worker cancelled")
 		return err

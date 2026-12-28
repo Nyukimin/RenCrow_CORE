@@ -8,6 +8,7 @@ import (
 	"time"
 
 	gmailapp "github.com/Nyukimin/RenCrow_CORE/internal/application/gmailintake"
+	domainexecution "github.com/Nyukimin/RenCrow_CORE/internal/domain/execution"
 	domaintool "github.com/Nyukimin/RenCrow_CORE/internal/domain/tool"
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
 )
@@ -34,6 +35,7 @@ type gmailCollection struct {
 	cancel                             context.CancelFunc
 	wg                                 sync.WaitGroup
 	lastSuccessfulDiaryBackfillJSTDate string
+	retryScheduled, retryOwnerDiary    bool
 }
 
 func (s *HeartbeatService) WithGmailIntake(intake GmailIntake, userID string, interval, timeout time.Duration, runOnStart bool) *HeartbeatService {
@@ -51,6 +53,14 @@ func (s *HeartbeatService) startGmailIntake() bool {
 // single-flight slot. A supported diary intake gets a daily scan before normal
 // polling; both scheduled runs share this collection context and slot.
 func (s *HeartbeatService) startGmailCollection(ownerDiaryBackfill bool) bool {
+	return s.startGmailCollectionMode(ownerDiaryBackfill, false)
+}
+
+func (s *HeartbeatService) retryDeferredGmailCollection() bool {
+	return s.startGmailCollectionMode(false, true)
+}
+
+func (s *HeartbeatService) startGmailCollectionMode(ownerDiaryBackfill, retryOnly bool) bool {
 	g := s.gmail
 	if g == nil {
 		return false
@@ -62,6 +72,17 @@ func (s *HeartbeatService) startGmailCollection(ownerDiaryBackfill bool) bool {
 	}
 	if g.cancel != nil {
 		return false
+	}
+	if retryOnly {
+		if !g.retryOwnerDiary && !g.retryScheduled {
+			return false
+		}
+		ownerDiaryBackfill = g.retryOwnerDiary
+	}
+	if ownerDiaryBackfill {
+		g.retryOwnerDiary = false
+	} else {
+		g.retryScheduled = false
 	}
 	diaryBackfillDate := ""
 	if !ownerDiaryBackfill {
@@ -86,21 +107,40 @@ func (s *HeartbeatService) startGmailCollection(ownerDiaryBackfill bool) bool {
 				trigger = "scheduled"
 			}
 			report, err := s.runGmailDiaryBackfill(ctx, trigger)
+			s.deferGmailCollectionIfNeeded(ownerDiaryBackfill, err)
 			s.emitGmailDiaryBackfillResult(report, err, diaryBackfillDate)
-			if trigger == "owner" || errors.Is(err, ErrHeartbeatAdmissionDeferred) || ctx.Err() != nil {
+			if trigger == "owner" || errors.Is(err, ErrHeartbeatAdmissionDeferred) || errors.Is(err, domainexecution.ErrCheckpointYield) || ctx.Err() != nil {
 				return
 			}
 		}
 		s.emitEvent("heartbeat.gmail.started", "Gmail intake started")
 		report, err := s.runGmailIntake(ctx)
+		s.deferGmailCollectionIfNeeded(false, err)
 		s.emitGmailIntakeResult(report, err)
 	}()
 	return true
 }
 
+func (s *HeartbeatService) deferGmailCollectionIfNeeded(ownerDiaryBackfill bool, err error) {
+	if !collectionCheckpointRetry(err) || s.stopRequested() {
+		return
+	}
+	s.gmail.mu.Lock()
+	if ownerDiaryBackfill {
+		s.gmail.retryOwnerDiary = true
+	} else {
+		s.gmail.retryScheduled = true
+	}
+	s.gmail.mu.Unlock()
+}
+
 func (s *HeartbeatService) emitGmailDiaryBackfillResult(report gmailapp.GmailRunReport, err error, scheduledDate string) {
+	if errors.Is(err, domainexecution.ErrCheckpointYield) {
+		s.emitEvent("heartbeat.gmail.diary_backfill.deferred", "Gmail diary backfill yielded at durable checkpoint; remaining sources retain their receipts")
+		return
+	}
 	if errors.Is(err, ErrHeartbeatAdmissionDeferred) {
-		s.emitEvent("heartbeat.gmail.diary_backfill.deferred", "Gmail diary backfill deferred: execution capacity unavailable; retry at the next interval")
+		s.emitEvent("heartbeat.gmail.diary_backfill.deferred", "Gmail diary backfill deferred: execution capacity unavailable; retry on a later heartbeat tick")
 		return
 	}
 	if errors.Is(err, errScheduledGmailDiaryBackfillBlocked) {
@@ -122,8 +162,12 @@ func (s *HeartbeatService) emitGmailDiaryBackfillResult(report gmailapp.GmailRun
 }
 
 func (s *HeartbeatService) emitGmailIntakeResult(report gmailapp.GmailRunReport, err error) {
+	if errors.Is(err, domainexecution.ErrCheckpointYield) {
+		s.emitEvent("heartbeat.gmail.deferred", "Gmail intake yielded at durable checkpoint; remaining sources retain their receipts")
+		return
+	}
 	if errors.Is(err, ErrHeartbeatAdmissionDeferred) {
-		s.emitEvent("heartbeat.gmail.deferred", "Gmail intake deferred: execution capacity unavailable; retry at the next interval")
+		s.emitEvent("heartbeat.gmail.deferred", "Gmail intake deferred: execution capacity unavailable; retry on a later heartbeat tick")
 		return
 	}
 	if err != nil {
@@ -156,12 +200,12 @@ func (s *HeartbeatService) runGmailIntake(ctx context.Context) (gmailapp.GmailRu
 		return report, err
 	}
 	ctx = domaintool.WithToolExecutionScope(ctx, scope)
-	workerCtx, _, finish, err := s.beginWorker(ctx, "Gmailの設定済み対象を検証しAtlas候補と知識へ取り込む", "gmail-intake", "scheduled")
+	workerCtx, _, finish, err := s.beginWorkerWithCheckpoint(ctx, "Gmailの設定済み対象を検証しAtlas候補と知識へ取り込む", "gmail-intake", "scheduled", supportsCheckpointYield(s.gmail.intake))
 	if err != nil {
 		return report, err
 	}
 	report, err = s.gmail.intake.Run(workerCtx)
-	return report, errors.Join(err, finish(err))
+	return report, collectionWorkerResult(err, finish(err))
 }
 
 func (s *HeartbeatService) runGmailDiaryBackfill(ctx context.Context, trigger string) (gmailapp.GmailRunReport, error) {
@@ -183,7 +227,7 @@ func (s *HeartbeatService) runGmailDiaryBackfill(ctx context.Context, trigger st
 		return report, err
 	}
 	ctx = domaintool.WithToolExecutionScope(ctx, scope)
-	workerCtx, _, finish, err := s.beginWorker(ctx, "Gmailのルミナ日記を全期間取り込む", "gmail-diary-backfill", trigger)
+	workerCtx, _, finish, err := s.beginWorkerWithCheckpoint(ctx, "Gmailのルミナ日記を全期間取り込む", "gmail-diary-backfill", trigger, supportsCheckpointYield(intake))
 	if err != nil {
 		return report, err
 	}
@@ -191,7 +235,7 @@ func (s *HeartbeatService) runGmailDiaryBackfill(ctx context.Context, trigger st
 	if err == nil && trigger == "scheduled" && report.Blocked > 0 {
 		err = errScheduledGmailDiaryBackfillBlocked
 	}
-	return report, errors.Join(err, finish(err))
+	return report, collectionWorkerResult(err, finish(err))
 }
 
 func (s *HeartbeatService) cancelGmailIntake() {

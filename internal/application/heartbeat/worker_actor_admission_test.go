@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Nyukimin/RenCrow_CORE/internal/application/taskmanager"
+	domainexecution "github.com/Nyukimin/RenCrow_CORE/internal/domain/execution"
 	domaintask "github.com/Nyukimin/RenCrow_CORE/internal/domain/task"
 	taskpersistence "github.com/Nyukimin/RenCrow_CORE/internal/infrastructure/persistence/task"
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
@@ -125,5 +126,46 @@ func TestBeginWorkerReleasesActorAdmissionWhenTaskSetupFails(t *testing.T) {
 	}
 	if admission.calls != 1 || admission.releases != 1 {
 		t.Fatalf("actor admission calls=%+v, want one acquired lease released on setup failure", admission)
+	}
+}
+
+type checkpointedAdmissionFixture struct {
+	heartbeatActorAdmissionFake
+	stop chan struct{}
+}
+
+func (a *checkpointedAdmissionFixture) TryAcquireCheckpointedBackground(ctx context.Context, actor string) (func(), <-chan struct{}, bool, error) {
+	r, ok, err := a.TryAcquireBackground(ctx, actor)
+	return r, a.stop, ok, err
+}
+
+func TestCheckpointedHeartbeatFinalizesYieldBeforeReleasingActor(t *testing.T) {
+	owner := newHeartbeatAdmissionTestOwner(t)
+	admission := &checkpointedAdmissionFixture{heartbeatActorAdmissionFake: heartbeatActorAdmissionFake{available: true}, stop: make(chan struct{})}
+	var id modulecore.TaskID
+	admission.onRelease = func() {
+		task, err := owner.Get(context.Background(), id)
+		if err != nil || task.Status != domaintask.StatusCancelled {
+			t.Errorf("actor lease released before truthful yielded terminal record: status=%v err=%v", task.Status, err)
+		}
+	}
+	svc := NewHeartbeatService(nil, nil, t.TempDir(), 30).WithTaskOwner(owner, "shiro").WithActorAdmission(admission)
+	ctx, input, finish, err := svc.beginWorkerWithCheckpoint(context.Background(), "synthetic checkpoint owner", "heartbeat", "scheduled", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id = input.RootTaskID()
+	close(admission.stop)
+	if ctx.Err() != nil || !errors.Is(domainexecution.CheckpointYield(ctx), domainexecution.ErrCheckpointYield) {
+		t.Fatal("handoff must be a requested checkpoint, not context cancellation")
+	}
+	if admission.releases != 0 {
+		t.Fatal("owner released before its terminal checkpoint")
+	}
+	if err = finish(domainexecution.ErrCheckpointYield); err != nil {
+		t.Fatal(err)
+	}
+	if admission.releases != 1 {
+		t.Fatal("owner not released exactly once")
 	}
 }

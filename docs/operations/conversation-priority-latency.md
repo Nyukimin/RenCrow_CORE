@@ -134,3 +134,70 @@ not establish a hard production response-time SLO. Actual production
 deployment and a post-update BOARD latency remeasurement are separate
 acceptance steps; a successful isolated test is not evidence that the
 running service already uses the fix.
+
+
+## Post-update observation: legacy heartbeat admission
+
+The explicit-order version was deployed and a single, new authenticated
+BOARD request completed without resend. Stored to reply was 7 min
+6.761 s (from the prior 118 min 54.843 s, about 16.7 times faster).
+Stored to body read was 414.756 s, read to claim 22 ms, and claim to
+reply 11.983 s. The matching Gateway event recorded queue 0 ms,
+10.477 s generation, 1,716 input and 42 generated tokens; the engine
+reported approximately 20.20 tok/s decode. Scheduler delay, not
+physical token generation, remained the dominant interval.
+
+At the service startup, the configured legacy Gmail intake and X
+bookmark heartbeat requested the existing shared collection worker.
+The Gmail task started before the normal scheduler discovery and held
+the actor's reservation until its successful completion. X was then
+deferred by capacity. The normal BOARD user request was discovered
+immediately afterward. The generic legacy Heartbeat worker used the
+manual `TryAcquire(Low)` path, not the normal scheduler's admission
+ordering. Merely assigning it a low priority did not ensure that the
+canonical BOARD inbox was empty, or make an already running owner safe
+to interrupt.
+
+The additional isolated correction treats normal heartbeat collection
+and information gathering as ordinary background work:
+
+- Legacy admission must first perform a fresh, scoped read-only BOARD
+  discovery using the existing scheduler scan ownership. Ready or
+  bounded pending BOARD work, unknown discovery results, a foreground
+  waiter, scan invalidation, or ordinary actor-capacity refusal all
+  defer the legacy worker before Task creation. Discovering work does
+  not claim or acknowledge a message. The normal scheduler retains
+  ownership and existing explicit critical-safety admission is unchanged.
+- Only a collection owner explicitly supporting durable handoff is
+  eligible for a cooperative stop notification. Gmail checks before
+  the next independent message or provider page, after the prior
+  message's existing durable receipt and publication reconciliation.
+  X bookmarks check before a new export, after a completed pending
+  export, and between imported records. Every completed staged record
+  must pass exact readback before yielding. Neither a partial Gmail
+  page nor a partial X import advances its source cursor. The owner
+  finishes the current atomic unit, records the existing Task's
+  truthful terminal status, and releases the reservation; the next
+  higher-class runner does not overlap it.
+- A deferred or safely yielded scheduled collection retries on the
+  existing heartbeat tick, subject to the same fresh admission and
+  existing single-flight collection slot. An explicit diary backfill
+  preserves its original trigger. Ordinary provider or finalization
+  failures are not mislabeled as a cooperative yield, and an unresolved
+  terminal write continues down the existing reconciliation path.
+  No new retry timer, provider replay, forced cancellation, or resource
+  capacity change is introduced. Continuous higher-class work may
+  legitimately defer ordinary collection.
+
+Isolated tests cover startup BOARD discovery, foreground/scan races,
+short BOARD retry hints, unknown discovery, ready work arriving during a
+checkpointable owner, truthful terminal records, refusal before Task
+creation, preserved Gmail message/diary publication receipts and cursor,
+readback-verified X SQLite staged record identity and pending export
+reuse, and successful once-only deferred continuation. The provider call
+or indivisible external work already in progress is not canceled;
+unsupported owners retain their existing safe completion behavior.
+The new correction has not yet been deployed. Its production latency,
+provider checkpoints and scheduler contention require an explicit new
+live acceptance; the existing post-update measurement above applies
+only to the explicit-order version that actually ran.
