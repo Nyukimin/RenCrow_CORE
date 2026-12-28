@@ -29,7 +29,7 @@ var ErrHeartbeatTaskOwnerUnavailable = errors.New("heartbeat task owner unavaila
 var ErrHeartbeatAdmissionDeferred = errors.New("heartbeat worker admission deferred")
 
 // WithActorAdmission configures the same per-actor reservation owner used by
-// interactive CORE work. Heartbeat uses its nonblocking extension and holds
+// interactive CORE work. Heartbeat uses its bounded BOARD-aware background admission and holds
 // the lease through worker side effects and Task finalization.
 func (s *HeartbeatService) WithActorAdmission(admission conversationruntime.ActorAdmission) *HeartbeatService {
 	if s != nil {
@@ -55,9 +55,10 @@ type TaskOwner interface {
 }
 
 type nonblockingActorAdmission interface {
-	// TryAcquire may reserve only an immediately free slot; it must not queue or
-	// ask the current owner to stop, because legacy Heartbeat work is not replay-safe.
-	TryAcquire(context.Context, string, domaintask.Priority) (func(), bool, error)
+	// TryAcquireBackground must first establish that the scoped BOARD queue
+	// is clear, even before the normal scheduler starts. It never stops an
+	// existing owner; legacy Heartbeat work is not generally replay-safe.
+	TryAcquireBackground(context.Context, string) (func(), bool, error)
 }
 
 // heartbeatTaskFinalizeTimeout は終端書き込み (Succeed/Fail/Cancel) 1回に渡す予算。
@@ -151,10 +152,10 @@ func (s *HeartbeatService) beginWorker(
 	if s.actorAdmission != nil {
 		tryAdmission, ok := s.actorAdmission.(nonblockingActorAdmission)
 		if !ok {
-			return nil, zero, nil, fmt.Errorf("heartbeat actor admission does not support nonblocking acquisition")
+			return nil, zero, nil, fmt.Errorf("heartbeat actor admission does not support BOARD-aware background acquisition")
 		}
 		var acquired bool
-		releaseActorAdmission, acquired, err = tryAdmission.TryAcquire(baseCtx, strings.TrimSpace(s.workerActor), domaintask.PriorityLow)
+		releaseActorAdmission, acquired, err = tryAdmission.TryAcquireBackground(baseCtx, strings.TrimSpace(s.workerActor))
 		if err != nil {
 			releaseAdmission()
 			return nil, zero, nil, fmt.Errorf("heartbeat actor admission failed: %w", err)

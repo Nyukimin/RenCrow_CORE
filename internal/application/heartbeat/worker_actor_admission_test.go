@@ -26,10 +26,10 @@ func (a *heartbeatActorAdmissionFake) Acquire(context.Context, string, domaintas
 	return nil, errors.New("heartbeat worker used blocking actor admission")
 }
 
-func (a *heartbeatActorAdmissionFake) TryAcquire(_ context.Context, actor string, priority domaintask.Priority) (func(), bool, error) {
+func (a *heartbeatActorAdmissionFake) TryAcquireBackground(_ context.Context, actor string) (func(), bool, error) {
 	a.calls++
 	a.actor = actor
-	a.priority = priority
+	a.priority = domaintask.PriorityLow
 	if a.err != nil {
 		return nil, false, a.err
 	}
