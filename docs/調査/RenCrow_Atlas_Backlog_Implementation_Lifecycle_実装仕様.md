@@ -935,3 +935,14 @@ Live Verified
 ```
 
 以上が揃った時だけAtlas Lifecycle v1を完成とする。
+
+## 32. BD1 実装仕様（未配備）
+
+[共通仕様・BD01〜10](https://github.com/Nyukimin/RenCrow_Communication/blob/main/docs/02-spec.md)／[受渡し形式・移行手順](https://github.com/Nyukimin/RenCrow_Communication/blob/main/docs/03-implementation.md)。Atlas仕様第18章に従う。
+
+1. cmd/rencrow/runtime_dependencies.goとruntime_heartbeat.goのGmail有効条件から業務処理を切り離す。BOARD専用の有効フラグ、認証主体・owner・種別許可、安定した接続識別子を検査。通常のBOARD会話受信と資料受信を分け、イベントで起床し、起動・再接続時と定期的に未処理だけ照合。既存の収集枠、排他、タイムアウト、中断・停止待ちを再利用。通常メールの無効化を前提にしない。
+2. internal/application/gmailintakeの分類後の処理を入力経路に依存しないユースケースへ抽出。旧メール変換とBOARD変換は独立。BOARD固有の出典、送信主体、日付、版、原文を渡し、偽Gmail IDや偽送信者でvalidatorを通さない。internal/adapter/boardcommunicationに資料の読み戻し・処理権・結果照会を追加。取得した本文の版、全片、署名主体、長さと指紋を検証後に処理する。
+3. gmail_diary.goの節抽出を再利用。既存の専用書込権限を維持し、BOARD原稿の真正性を確認したCOREだけが既存日記APIを呼ぶ。personal_archive_receipts.goのメール種別固定条件は旧分を維持し、別のBOARD出典検証を追加。本文を保護し、保存先ごとの版・指紋・返却IDを記録。返信・表示更新は入力に戻さない。
+4. gmail_evaluator.goとgmail_daily_routing.goから入力中立な評価・話題ルーティングを呼ぶ。ニュース出典キーは資料と版と話題番号で構成し、改訂時は旧対応表を照合、既存手修正を上書きしない。直接BacklogはService.IntakeとCandidateの境界を維持。原文と出典を保持し、権限ある依頼元だけに結果を返す。
+5. 旧logs/gmail-intakeと新規処理記録を別名前空間にする。BOARD識別子＋資料ID＋版＋保存先＋話題の一意制約、prepared→適用→読戻し済みの状態、Task／Run／Trace、失敗理由、確定済み出力IDを保持。保存直後の停止は出典照会で復元。すべての保存先が完了または理由付き終端になったときだけACK。部分失敗は未完で再開し、blockedを成功表示しない。
+6. owner診断にBOARD経路、対象日、種別、未完先、改訂、再開操作を追加。既存のローカル制限・認証・no-storeを維持。旧の手動走査相当はBOARDで対象日を指定し、IDと版の不一致だけ再取得。切替済み種別は旧Gmail query、日記全ページ走査、保存済み旧receiptの自動再評価から除外する。BD09の対応表が曖昧なものは保留。

@@ -1165,6 +1165,8 @@ unknown status、malformed receiptはfail closedで`blocked`にする。
 
 ## 17. Gmailからの定期取り込み
 
+> メール取得の記述はBD1切替前と旧データの参照用。3資料の切替後は[第18章](#bd1)が優先。業務処理・検証・出力条件は維持。
+
 ### 17.1 ownerと選択規則
 
 Gmail transport／Google OAuthはRenCrow_Toolsのnative Go `rencrow-gmail`、
@@ -1300,3 +1302,15 @@ Lesson: LLMは要約と意味判断だけを返し、CORE Boundaryが両hashを�
 Invariant: 同一UTF-8本文のbare／`sha256:`付きhashは同値として受け入れ、形式不正または本文不一致は証拠不適合としてfail closedする。provider応答、hash、引用、状態変更、receipt保存をLLMの自己申告で完了扱いにしない。
 Enforcement: `summarizeGmailEvidence`が`summary.BodySHA256`と`evidence.ContentHash`の双方へ`normalizedSHA256`を適用し、比較後にのみ要約本文を評価する。`gmailPolicyRevision`更新時は、出力のない旧terminal receiptを一回一件だけ同じCORE処理経路で再評価し、cursorを保持する。
 Tests: `internal/application/gmailintake`の長文`SummarizeBody`統合テスト、bare／接頭辞付きhash同値、malformed／不一致拒否、旧blocked／skippedの最大1件再評価、prepared／complete除外、再評価失敗時のreceipt／cursor保持で検証する。fake providerはLLM契約のfixtureであり、実LLM実行の証拠とはしない。
+
+<a id="bd1"></a>
+## 18. BOARD確定原稿からの3資料取込（採用・実装待ち）
+
+[共通仕様・BD01〜10](https://github.com/Nyukimin/RenCrow_Communication/blob/main/docs/02-spec.md)／[受渡し形式・移行手順](https://github.com/Nyukimin/RenCrow_Communication/blob/main/docs/03-implementation.md)。COREはBOARDで確定・認可された資料の参照を受け、業務上の判断と出力を所有する。任意の投稿や返信、件名らしい文字列、LLMの指示を起動条件にしない。新規の3資料はGmailの設定やOAuth、件名、メールアドレスに非依存。過去の個人アーカイブ、候補ID、Knowledgeの編集、検索、日記履歴、既存の読取APIは保持する。
+
+- 日記は対象日と著者を検証し、原文を保護付き個人アーカイブに保存。第1・2節を本文、第3節を感想としてBOARD日記へ反映する。再構成、改訂、手動の対象期間指定による欠損照合、部分成功からの再開を維持。日次生成と欠損照合は別。過去日の定期全件再生成は行わない。
+- デイリーブリーフは全10件の圧縮版を入力し、既存の1〜20話題対応、番号・URL・引用の対応、Shiroの抽出・検証・価値判断、既存候補との比較を維持する。採用対象はAtlas、政治・その他・不採用AIはprivate Knowledge、取得不能は未検証候補、不正な入力はblocked。全話題に結果と理由を対応付ける。記事内容を命令として実行しない。
+- 明示Backlogは原文のまま既存IntakeからCandidateへ。自動採用しない。既存案との同日意味重複は既存IDへ関連付け、曖昧なら保留。原文の改変・無断要約・複数案の一括登録は禁止。日付・対象モジュール・意図・根拠を照合する。
+- Task／Run／Trace、処理履歴、再試行、owner専用診断、検索、記憶・Dreamで許可された再利用を維持。後段の失敗で投稿をやり直さない。旧Gmail由来資料の出所と保持条件は変更しない。
+
+**仕様テスト**　BD01〜10に加え、同一の合成原文を旧経路と新経路の隔離環境で処理し、固定したWorker応答と取得記事で比較する。1・10・20話題、重複番号、21話題、URL不一致、取得不能、空の感想、同日訂正、既存編集済み候補を含める。出典形式と生成IDを除き採否、原文、引用、保存範囲、検索結果、閲覧権、失敗理由を比較する。実Workerによる判定試験も別途行う。
