@@ -126,10 +126,11 @@ func (s *Scheduler) tryAcquireLegacyBackground(ctx context.Context, actor string
 
 func (s *Scheduler) reserveLegacyBackgroundLocked(state *agentState, checkpointed bool) *reservation {
 	lease := &reservation{
-		scheduler: s,
-		actor:     state.actor,
-		priority:  domaintask.PriorityLow,
-		stop:      make(chan struct{}),
+		scheduler:        s,
+		actor:            state.actor,
+		priority:         domaintask.PriorityLow,
+		legacyBackground: true,
+		stop:             make(chan struct{}),
 	}
 	if checkpointed {
 		lease.background = true

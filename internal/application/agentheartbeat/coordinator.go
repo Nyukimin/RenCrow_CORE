@@ -167,6 +167,7 @@ type agentState struct {
 }
 
 type reservation struct {
+	legacyBackground bool // opaque autonomous owner: observe debt without preempting
 	scheduler        *Scheduler
 	actor            string
 	actors           []string

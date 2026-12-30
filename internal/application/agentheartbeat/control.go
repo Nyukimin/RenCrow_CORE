@@ -184,7 +184,7 @@ func (s *Scheduler) liveSnapshotLocked() LiveControlSnapshot {
 		if st.active != nil {
 			y.ActivityKind = string(st.active.activityKind)
 			y.CooperativeStopRequested = st.active.stopClosed
-			if st.active.background {
+			if st.active.background || st.active.legacyBackground {
 				x.AutonomousDrained = false
 			}
 		}
