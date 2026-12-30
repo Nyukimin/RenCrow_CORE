@@ -114,6 +114,7 @@ func (s *SQLiteStore) migrate() error {
 			created_at TEXT,
 			payload TEXT NOT NULL
 		)`,
+		activeMeetIndex,
 		`CREATE TABLE IF NOT EXISTS artifact_annotation (
 			annotation_id TEXT PRIMARY KEY,
 			artifact_id TEXT,

@@ -334,3 +334,14 @@ func lastNewlineBefore(buf []byte, end int) int {
 	}
 	return -1
 }
+
+// WithPathAppendFence serializes a bounded owner operation with existing native
+// appends to the same canonical pathname. It is a process-local primitive,
+// not authority to edit a file or exclusion against an unrelated process.
+// The operation must not enqueue another request for that same path.
+func WithPathAppendFence(path string, op func(string) error) error {
+	if op == nil {
+		return errors.New("path append fence requires operation")
+	}
+	return appendBatches.submitOperation(path, 0, op)
+}

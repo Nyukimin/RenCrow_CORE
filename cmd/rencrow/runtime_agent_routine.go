@@ -820,24 +820,13 @@ func (r *agentRoutineRuntime) activeTaskMeetingAudience(ctx context.Context) (ma
 		return nil, true, fmt.Errorf("%w: create meeting read scope: %v", errRoutineTaskMeetingAdmission, err)
 	}
 	ctx = domaintool.WithToolExecutionScope(ctx, scope)
-	snapshot := readTaskMeetingOccurrenceSummaries(ctx, r.deps, scope, ownerID, r.deps.taskMeetingScheduleID, registeredActors, true)
-	if snapshot.err != nil {
-		return nil, true, fmt.Errorf("%w: read meeting progress: %v", errRoutineTaskMeetingAdmission, snapshot.err)
-	}
-	if snapshot.hasMore {
-		return nil, true, fmt.Errorf("%w: bounded meeting history is incomplete", errRoutineTaskMeetingAdmission)
-	}
-	audience := make(map[string]struct{}, len(registeredActors))
 	now := time.Now().UTC()
 	if r.now != nil {
 		now = r.now().UTC()
 	}
-	for _, occurrence := range snapshot.occurrences {
-		if taskMeetingOccurrenceIsActiveAt(occurrence, now) {
-			for _, actorID := range occurrence.Audience {
-				audience[actorID] = struct{}{}
-			}
-		}
+	audience, err := readCurrentTaskMeetingAudience(ctx, r.deps, scope, ownerID, r.deps.taskMeetingScheduleID, registeredActors, now)
+	if err != nil {
+		return nil, true, fmt.Errorf("%w: read active meeting progress: %v", errRoutineTaskMeetingAdmission, err)
 	}
 	return audience, len(audience) > 0, nil
 }

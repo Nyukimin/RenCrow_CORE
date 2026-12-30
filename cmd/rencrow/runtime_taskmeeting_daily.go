@@ -206,31 +206,25 @@ func taskMeetingOccurrenceIsActiveAt(occurrence workstreampersistence.TaskMeetin
 	}
 }
 
-func readTaskMeetingOccurrenceSummaries(
-	ctx context.Context,
-	deps *Dependencies,
-	scope tool.ToolExecutionScope,
-	ownerUserID string,
-	scheduleID modulecore.ScheduleID,
-	registeredActors map[string]struct{},
-	includeManual bool,
-) taskMeetingOccurrenceSummarySnapshot {
+// Both the bounded viewer/history page and live meeting admission share this
+// owner-scoped access and the same per-occurrence authorization.
+func authorizedTaskMeetingSummaryRead(ctx context.Context, deps *Dependencies, scope tool.ToolExecutionScope, ownerUserID string, scheduleID modulecore.ScheduleID, registeredActors map[string]struct{}) (taskMeetingOccurrenceSummaryReader, modulecore.WorkstreamID, workstreampersistence.TaskMeetingOccurrenceListAuthorizationCheck, error) {
 	if err := validateTaskMeetingDailyReadScope(ctx, scope, ownerUserID, registeredActors, deps != nil && deps.taskMeetingBindingsReady); err != nil {
-		return taskMeetingOccurrenceSummarySnapshot{err: err}
+		return nil, "", nil, err
 	}
 	if deps == nil || scheduleID == "" || scheduleID.Validate() != nil {
-		return taskMeetingOccurrenceSummarySnapshot{err: errors.New("TaskMeeting occurrence identity is unavailable")}
+		return nil, "", nil, errors.New("TaskMeeting occurrence identity is unavailable")
 	}
 	reader, ok := deps.workstreamStore.(taskMeetingOccurrenceSummaryReader)
 	if !ok || reader == nil {
-		return taskMeetingOccurrenceSummarySnapshot{err: errors.New("TaskMeeting Workstream reader is unavailable")}
+		return nil, "", nil, errors.New("TaskMeeting Workstream reader is unavailable")
 	}
 	workstreamID, err := reader.FindTaskCenterWorkstreamID(ctx, scope)
 	if errors.Is(err, domainworkstream.ErrTaskPlanNotFound) {
-		return taskMeetingOccurrenceSummarySnapshot{noWorkstream: true}
+		return nil, "", nil, domainworkstream.ErrTaskPlanNotFound
 	}
 	if err != nil {
-		return taskMeetingOccurrenceSummarySnapshot{err: err}
+		return nil, "", nil, err
 	}
 	authorize := func(readCtx context.Context, gotWorkstreamID modulecore.WorkstreamID, gotOwnerUserID string, gotScheduleID modulecore.ScheduleID, summary *workstreampersistence.TaskMeetingOccurrenceSummary) error {
 		if err := validateTaskMeetingDailyReadScope(readCtx, scope, ownerUserID, registeredActors, deps.taskMeetingBindingsReady); err != nil {
@@ -246,6 +240,53 @@ func readTaskMeetingOccurrenceSummaries(
 			return err
 		}
 		return authorizeTaskMeetingDailyActor(scope, *summary)
+	}
+	return reader, workstreamID, authorize, nil
+}
+
+type taskMeetingActiveAudienceReader interface {
+	ActiveTaskMeetingAudience(context.Context, modulecore.WorkstreamID, string, modulecore.ScheduleID, time.Time, workstreampersistence.TaskMeetingOccurrenceListAuthorizationCheck) (map[string]struct{}, error)
+}
+
+func readCurrentTaskMeetingAudience(ctx context.Context, deps *Dependencies, scope tool.ToolExecutionScope, owner string, schedule modulecore.ScheduleID, actors map[string]struct{}, at time.Time) (map[string]struct{}, error) {
+	reader, ws, check, err := authorizedTaskMeetingSummaryRead(ctx, deps, scope, owner, schedule, actors)
+	if errors.Is(err, domainworkstream.ErrTaskPlanNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	live, ok := reader.(taskMeetingActiveAudienceReader)
+	if !ok {
+		return nil, errors.New("live meeting audience reader unavailable")
+	}
+	people, err := live.ActiveTaskMeetingAudience(ctx, ws, owner, schedule, at, check)
+	if err != nil {
+		return nil, err
+	}
+	for person := range people {
+		if _, ok := actors[person]; !ok {
+			return nil, domainworkstream.ErrTaskPlanForbidden
+		}
+	}
+	return people, nil
+}
+
+func readTaskMeetingOccurrenceSummaries(
+	ctx context.Context,
+	deps *Dependencies,
+	scope tool.ToolExecutionScope,
+	ownerUserID string,
+	scheduleID modulecore.ScheduleID,
+	registeredActors map[string]struct{},
+	includeManual bool,
+) taskMeetingOccurrenceSummarySnapshot {
+	reader, workstreamID, authorize, err := authorizedTaskMeetingSummaryRead(ctx, deps, scope, ownerUserID, scheduleID, registeredActors)
+	if errors.Is(err, domainworkstream.ErrTaskPlanNotFound) {
+		return taskMeetingOccurrenceSummarySnapshot{noWorkstream: true}
+	}
+	if err != nil {
+		return taskMeetingOccurrenceSummarySnapshot{err: err}
 	}
 	list, err := reader.ListTaskMeetingOccurrenceSummaries(ctx, workstreamID, ownerUserID, scheduleID, taskcenter.DailyMaxOccurrences, includeManual, authorize)
 	if err != nil {

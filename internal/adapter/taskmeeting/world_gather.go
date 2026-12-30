@@ -112,7 +112,15 @@ func ensureTaskMeetingGather(ctx context.Context, owner *WorldPresenceOwner, req
 	}
 	snapshot, err := client.Snapshot(ctx)
 	if err != nil {
-		return fmt.Errorf("%w: TaskMeeting WORLD gather snapshot unavailable", appmeeting.ErrUnavailable)
+		// Classify the typed World read result before discarding transport details.
+		reason := appmeeting.ErrWorldSnapshotUnavailable
+		switch {
+		case errors.Is(err, worldread.ErrUnauthorized), errors.Is(err, worldread.ErrForbidden):
+			reason = appmeeting.ErrWorldSnapshotDenied
+		case errors.Is(err, worldread.ErrContract), errors.Is(err, worldread.ErrNotFound), errors.Is(err, worldread.ErrInvalidConfig), errors.Is(err, worldread.ErrResyncRequired):
+			reason = appmeeting.ErrWorldSnapshotInvalid
+		}
+		return errors.Join(appmeeting.ErrUnavailable, reason)
 	}
 	if snapshot.WorldID != declaration.WorldID || snapshot.TimelineID != declaration.TimelineID || snapshot.TimelineEpoch != declaration.TimelineEpoch ||
 		len(snapshot.Actors) != len(declaration.WorldActorBindings) {
@@ -183,23 +191,30 @@ func ensureTaskMeetingGather(ctx context.Context, owner *WorldPresenceOwner, req
 	if pending {
 		return domainmeeting.ErrNotReady
 	}
+	var firstWait error
+	noteWait := func(kind appmeeting.GatherWaitKind, i int) {
+		pending = true
+		if firstWait == nil {
+			firstWait = appmeeting.GatherWait{Kind: kind, Member: i + 1}
+		}
+	}
 	seatOwners := meetingSeatOwnersByPhysicalSlot(request.SeatAssignments)
-	for _, member := range members {
+	for i, member := range members {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if !member.actor.Present {
-			pending = true
+			noteWait(appmeeting.GatherPresenceUnproven, i)
 			continue
 		}
 		if isRegularMeetingDepartureSlot(member.actor.SlotID) ||
 			(member.actor.ActivityKind == "move" && isRegularMeetingDepartureSlot(member.actor.TargetSlotID)) {
-			pending = true // The normal home owner releases desk/sofa/dining positions.
+			noteWait(appmeeting.GatherOrdinarySeat, i) // The normal home owner owns the slot release.
 			continue
 		}
 		if ownerID, occupiedTarget := seatOwners[meetingPhysicalSeatID(member.actor.SlotID)]; member.actor.SlotID != "" && occupiedTarget && ownerID != member.coreID {
 			if member.actor.ActivityKind != "" && member.actor.ActivityKind != "move" {
-				pending = true
+				noteWait(appmeeting.GatherActivity, i)
 				continue
 			}
 			vacateIntent, intentErr := gatherIntentWithSlot(request, member, domainmeeting.WorldGatherPhaseStart, domainmeeting.WorldGatherCommandReceipt{}, "")
@@ -208,7 +223,7 @@ func ensureTaskMeetingGather(ctx context.Context, owner *WorldPresenceOwner, req
 			}
 			if err := reconcileGatherActor(ctx, owner, client, vacateIntent, member.actor, snapshot.StateSeq, ownerWorldNow(owner).Before(request.ValidUntil)); err != nil {
 				if errors.Is(err, domainmeeting.ErrNotReady) {
-					pending = true
+					noteWait(appmeeting.GatherMovePending, i)
 					continue
 				}
 				return err
@@ -222,21 +237,21 @@ func ensureTaskMeetingGather(ctx context.Context, owner *WorldPresenceOwner, req
 		}
 	}
 	if pending {
-		return domainmeeting.ErrNotReady
+		return firstWait
 	}
-	for _, member := range members {
+	for i, member := range members {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if !member.actor.Present {
-			return domainmeeting.ErrNotReady
+			return appmeeting.GatherWait{Kind: appmeeting.GatherPresenceUnproven, Member: i + 1}
 		}
 		if isRegularMeetingDepartureSlot(member.actor.SlotID) ||
 			(member.actor.ActivityKind == "move" && isRegularMeetingDepartureSlot(member.actor.TargetSlotID)) {
-			return domainmeeting.ErrNotReady
+			return appmeeting.GatherWait{Kind: appmeeting.GatherOrdinarySeat, Member: i + 1}
 		}
 		if member.actor.ActivityKind != "" && member.actor.ActivityKind != "move" {
-			return domainmeeting.ErrNotReady
+			return appmeeting.GatherWait{Kind: appmeeting.GatherActivity, Member: i + 1}
 		}
 		startIntent, intentErr := gatherIntent(request, member, domainmeeting.WorldGatherPhaseStart, domainmeeting.WorldGatherCommandReceipt{})
 		if intentErr != nil {
@@ -244,14 +259,14 @@ func ensureTaskMeetingGather(ctx context.Context, owner *WorldPresenceOwner, req
 		}
 		if err := reconcileGatherActor(ctx, owner, client, startIntent, member.actor, snapshot.StateSeq, ownerWorldNow(owner).Before(request.ValidUntil)); err != nil {
 			if errors.Is(err, domainmeeting.ErrNotReady) {
-				pending = true
+				noteWait(appmeeting.GatherMovePending, i)
 				continue
 			}
 			return err
 		}
 	}
 	if pending {
-		return domainmeeting.ErrNotReady
+		return firstWait
 	}
 	if len(request.SeatAssignments) > 0 {
 		refreshed, refreshErr := client.Snapshot(ctx)

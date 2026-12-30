@@ -235,7 +235,7 @@ func (e *runtimeTaskMeetingOccurrenceExecutor) executePinnedOccurrence(ctx conte
 			// The coordinator first commits the terminal classification, then
 			// persists and attaches the canonical partial/minutes artifact on a
 			// later checkpoint. Keep draining until that proof is attached before
-			// closing native controls or returning scheduler success.
+			// closing native controls and recording the non-success outcome.
 			if opened.Meeting.PartialMinutes == nil {
 				continue
 			}
@@ -245,7 +245,13 @@ func (e *runtimeTaskMeetingOccurrenceExecutor) executePinnedOccurrence(ctx conte
 			if err := e.closeTaskMeetingControls(ctx, snapshot, opened.Meeting, proof, authorizeReceipt, authorizeState); err != nil {
 				return "", err
 			}
-			return taskMeetingSchedulerSafeSummary, nil
+			if schedule.TaskMeetingManual != nil {
+				return taskMeetingSchedulerSafeSummary, nil // Preserve the manual/book-club one-shot contract.
+			}
+			if opened.Meeting.Status == domainmeeting.StatusMissed {
+				return "", errTaskMeetingClosedMissed
+			}
+			return "", errTaskMeetingClosedPartial
 		}
 	}
 	return "", errTaskMeetingCheckpointPending

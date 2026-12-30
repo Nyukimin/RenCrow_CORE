@@ -656,6 +656,12 @@ func (h *memoryOwnerHandler) bearerAuthorized(r *http.Request) bool {
 	return memoryOwnerBearerAuthorized(r, h.token)
 }
 
+// OwnerBearerAuthorized reuses the established local owner credential
+// comparison for a narrowly scoped owner action on another existing ingress.
+func OwnerBearerAuthorized(r *http.Request, token []byte) bool {
+	return r != nil && len(token) != 0 && memoryOwnerBearerAuthorized(r, token)
+}
+
 func memoryOwnerBearerAuthorized(r *http.Request, token []byte) bool {
 	values := r.Header.Values("Authorization")
 	if len(values) != 1 {

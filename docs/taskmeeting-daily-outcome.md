@@ -1,0 +1,20 @@
+# Scheduled daily meeting: outcome and retry evidence
+
+## Existing behavior and required result
+A canonical partial or missed minutes artifact is evidence that settlement finished, not that the meeting succeeded. The scheduler must distinguish these cases from a completed meeting. A failed WORLD observation must not create attendance. Eight attendance receipts alone do not substitute for eight attributed reports. Book-club seating acknowledgement is a separate contract.
+
+## Implementation contract
+Keep the original due slot while any checkpoint remains open, including a BOARD delivery with uncertain outcome. AFTER canonical minutes publication and native control closure, propagate partial/missed as terminal failures, do not resend, and advance the schedule as before. For regular scheduled meetings, store a fixed reason for a WORLD snapshot transport/auth/scope failure, regular seat release, unproven member presence, conflicting activity, or movement still in progress. For the four member-specific classifications expose only the 1-based index in the frozen roster (not a name, declaration or an inference of absence); preserve the old one-shot contract for manual and book-club meetings; never forward a URL, credential, response body or underlying failure text. Share the same priorities, owner authorization and parallel quotas as before.
+
+## Specification tests
+1. WORLD unavailable at the valid daily gathering checkpoint: scheduler defers the same occurrence and reports its blocked stage; no report, no BOARD post before recovery. With connectivity restored, resume the same occurrence/participants under the normal scheduler/owner and verify all receipt checks.
+2. Durable partial and missed settlements: final run is not completed; no retry of the closed occurrence. Full completion remains unchanged.
+3. A generic private error still yields only a generic scheduled diagnostic. Partial closure retains original minutes, original disclosure boundaries, and actor-specific evidence.
+4. Maintain normal direct and BOARD priority, no synthetic presence, no resubmission of past slots. Production acceptance requires a different, real scheduled slot with eight authenticated attendance records, eight actual reports, required discussion, an in-deadline completion and uniquely matching BOARD minutes; fixture qualification is not production acceptance.
+
+## Seat owner: active occurrence is not a history page
+The HOME ordinary-seat owner requires the current meeting audience to yield desk/sofa/dining slots. The historical list is limited to 50 and **must remain limited** for display. Truncation is not evidence that there is an active meeting. Replaced the truncated-history dependency with the authenticated, indexed, current-occurrence lookup, including same-time manual meetings. Use the union of all live authorized rosters, at most the eight registered identities; do not give access to private transcripts or make up an attendance record. The regular seat owner continues to reconcile real movement.
+
+Implementation: SQLite partial expression index, keyed by workstream/owner/schedule/deadline for just collecting/reporting/answering/finishing rows. Strict half-open time windows in Go, conservative SQL prefilter to avoid rounding or offset errors. Query memory is one current row and the fixed roster, not a list of historical meetings; no archive COUNT, order-by/sort, or arbitrary latest-50 assumption. One-time index construction during store opening is a migration: evaluate time and free space before installation; the old version can still read the same original data. The public history page and manual/book-club contracts are not redefined.
+
+Tests: 56 terminal historical records plus an expired-but-unsettled one and two concurrently open records. Check the ordinary history remains truncated, the active roster is the eight real names, each current row is individually authorized, before-start/start/just-before-deadline/exact-deadline behavior, wrong owner, per-row rejection with no partial data, and the actual SQLite query plan uses a SEARCH on the partial index.

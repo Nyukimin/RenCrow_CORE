@@ -99,14 +99,35 @@ type RunLog struct {
 	ScheduleID modulecore.ScheduleID `json:"schedule_id"`
 	// TaskID is retained only for reading historical scheduler logs. New
 	// scheduler executions do not create or claim TaskManager tasks.
-	TaskID        modulecore.TaskID `json:"task_id"`
-	Trigger       string            `json:"trigger"`
-	OccurrenceKey string            `json:"occurrence_key,omitempty"`
-	Status        string            `json:"status"`
-	StartedAt     time.Time         `json:"started_at"`
-	CompletedAt   time.Time         `json:"completed_at,omitempty"`
-	Summary       string            `json:"summary,omitempty"`
-	Error         string            `json:"error,omitempty"`
+	TaskID               modulecore.TaskID        `json:"task_id"`
+	Trigger              string                   `json:"trigger"`
+	OccurrenceKey        string                   `json:"occurrence_key,omitempty"`
+	Status               string                   `json:"status"`
+	StartedAt            time.Time                `json:"started_at"`
+	CompletedAt          time.Time                `json:"completed_at,omitempty"`
+	Summary              string                   `json:"summary,omitempty"`
+	Error                string                   `json:"error,omitempty"`
+	HistoricalCorrection *HistoricalRunCorrection `json:"historical_correction,omitempty"`
+}
+
+// HistoricalRunCorrection is an immutable effective-outcome receipt for an
+// original legacy daily report. The canonical source row remains untouched.
+type HistoricalRunCorrection struct {
+	RunID                    modulecore.RunID      `json:"run_id"`
+	ScheduleID               modulecore.ScheduleID `json:"schedule_id"`
+	OccurrenceKey            string                `json:"occurrence_key"`
+	OriginalSHA256           string                `json:"original_sha256"`
+	OriginalStatus           string                `json:"original_status"`
+	EffectiveStatus          string                `json:"effective_status"`
+	Reason                   string                `json:"reason"`
+	MinutesArtifactID        modulecore.ArtifactID `json:"minutes_artifact_id"`
+	MinutesTranscriptSHA256  string                `json:"minutes_transcript_sha256"`
+	PartialEvidenceID        modulecore.EvidenceID `json:"partial_evidence_id"`
+	PartialMinutesEvidenceID modulecore.EvidenceID `json:"partial_minutes_evidence_id"`
+	OwnerUserID              string                `json:"owner_user_id"`
+	DeadlineAt               time.Time             `json:"deadline_at"`
+	TerminalAt               time.Time             `json:"terminal_at"`
+	RecordedAt               time.Time             `json:"recorded_at"`
 }
 
 type DueSchedule struct {

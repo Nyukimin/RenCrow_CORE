@@ -109,14 +109,21 @@ func (s *JSONLStore) FindScheduleByID(ctx context.Context, scheduleID string) (d
 }
 
 func (s *JSONLStore) SaveRunLog(_ context.Context, log domainscheduler.RunLog) error {
+	if log.HistoricalCorrection != nil {
+		return ErrHistoricalCorrectionConflict
+	}
 	if err := domainscheduler.ValidateRunLog(log); err != nil {
 		return err
 	}
 	return jsonlutil.Append(s.runPath, log)
 }
 
-func (s *JSONLStore) ListRunLogs(_ context.Context, limit int) ([]domainscheduler.RunLog, error) {
-	return jsonlutil.ListLatest[domainscheduler.RunLog](s.runPath, limit)
+func (s *JSONLStore) ListRunLogs(ctx context.Context, limit int) ([]domainscheduler.RunLog, error) {
+	logs, err := jsonlutil.ListLatest[domainscheduler.RunLog](s.runPath, limit)
+	if err != nil {
+		return nil, err
+	}
+	return s.projectHistoricalCorrections(ctx, logs)
 }
 
 func listLatestByKey[T any](path string, limit int, keyFn func(T) string) ([]T, error) {

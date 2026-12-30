@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -99,7 +101,14 @@ func runNativeMeetingFixture(t *testing.T, topic string) {
 	runNativeMeetingFixtureMode(t, topic, false, false)
 }
 
+func TestRuntimeLivingMeetingHistoricalCorrectionNativeOwners(t *testing.T) {
+	runNativeMeetingFixtureExtended(t, "", false, false, true)
+}
 func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode, recoverKuro bool) {
+	t.Helper()
+	runNativeMeetingFixtureExtended(t, topic, bookMode, recoverKuro, false)
+}
+func runNativeMeetingFixtureExtended(t *testing.T, topic string, bookMode, recoverKuro, historicalCorrection bool) {
 	t.Helper()
 	setTaskMeetingWorldReadCredential(t)
 	ctx := context.Background()
@@ -471,6 +480,164 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode, recoverKu
 			t.Fatalf("duplicate living seating acknowledgement after reporting returned %d: %s", ackResponse.Code, ackResponse.Body.String())
 		}
 	}
+	if !bookMode && topic == "" {
+		outage := fakeWorld
+		outage.snapshotError = errors.Join(worldread.ErrUnavailable, errors.New("private endpoint test detail"))
+		setRuntimeTaskMeetingFakeGather(executor, outage)
+		router := schedulerTargetRouter{taskMeeting: executor}
+		summary, err := router.ExecuteScheduledOccurrence(ctx, schedule, due)
+		var def *schedulerapp.DeferredError
+		if !errors.As(err, &def) || summary != "task meeting checkpoint pending: world_snapshot_unavailable" || provider.reportCalls != 0 || len(boardClient.rows) != 0 {
+			t.Errorf("WORLD outage not separately qualified before retry: safeSummary=%q deferred=%t", summary, errors.As(err, &def))
+		}
+
+		if historicalCorrection {
+			store := schedulerpersistence.NewJSONLStore(filepath.Join(dir, "scheduler"))
+			if err := store.SaveSchedule(ctx, schedule); err != nil {
+				t.Fatal(err)
+			}
+			deps.schedulerStore = store
+			deps.taskMeetingScheduleID = scheduleID
+			deps.taskMeetingBindingsReady = true
+			deps.taskMeetingOccurrenceExecutor = executor
+			waiting, found, err := workstreamStore.FindMeetingOccurrence(ownerCtx, access, resolved.Key)
+			if err != nil || !found || waiting.Status != domainmeeting.StatusGathering {
+				t.Fatalf("expected active gathering %v", err)
+			}
+			now = waiting.DeadlineAt.Add(time.Second)
+			boardClient.lostAt = 0
+			if _, err := router.ExecuteScheduledOccurrence(ctx, schedule, due); err == nil || errors.As(err, &def) {
+				t.Fatalf("bad terminal not failure %v", err)
+			}
+			terminal, found, err := workstreamStore.FindMeetingOccurrence(ownerCtx, access, resolved.Key)
+			if err != nil || !found || terminal.Status != domainmeeting.StatusPartial || terminal.PartialMinutes == nil {
+				t.Fatalf("terminal not proven %v status=%s", err, terminal.Status)
+			}
+			old := domainscheduler.RunLog{RunID: modulecore.NewRunID(), ScheduleID: scheduleID, OccurrenceKey: due.OccurrenceKey, Trigger: "due", Status: "completed", StartedAt: now, CompletedAt: now.Add(time.Second), Summary: "task meeting checkpoint processed"}
+			if err = store.SaveRunLog(ctx, old); err != nil {
+				t.Fatal(err)
+			}
+			original, _ := json.Marshal(old)
+			digest := sha256.Sum256(original)
+			expectedArtifact := string(terminal.PartialMinutes.Reference.ArtifactID)
+			request := runtimeLivingMeetingManualRequest{Action: runtimeLivingMeetingCorrectHistoricalDailyRunAction, OccurrenceKey: key.String(), ExpectedRunID: string(old.RunID), ExpectedOriginalSHA256: hex.EncodeToString(digest[:]), ExpectedMinutesArtifactID: expectedArtifact}
+			readRaw := func() []byte {
+				b, e := os.ReadFile(filepath.Join(dir, "scheduler", "scheduler_run.jsonl"))
+				if e != nil {
+					t.Fatal(e)
+				}
+				return b
+			}
+			before := readRaw()
+			boardRows := len(boardClient.rows)
+			calls := provider.calls
+			invoke := func(request runtimeLivingMeetingManualRequest, authenticated bool) int {
+				body, _ := json.Marshal(request)
+				r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1"+runtimeLivingMeetingViewPath, strings.NewReader(string(body)))
+				r.RemoteAddr = "127.0.0.1:1234"
+				r.Header.Set("Content-Type", "application/json")
+				if authenticated {
+					r.Header.Set("X-RenCrow-Client", "RenCrow_PORTAL")
+					r.Header.Set(interactionProfileHeader, "portal-living")
+					r.Header.Set("Authorization", "Bearer fixture-owner-token")
+				}
+				response := httptest.NewRecorder()
+				withInteractionProfileGuard(runtimeLivingMeetingViewHandler(cfg, deps)).ServeHTTP(response, r)
+				return response.Code
+			}
+			if status := invoke(request, false); status == http.StatusOK {
+				t.Fatal("untrusted owner route accepted")
+			}
+			for _, token := range []string{"", "Bearer wrong-fixture-owner"} {
+				body, _ := json.Marshal(request)
+				r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1"+runtimeLivingMeetingViewPath, strings.NewReader(string(body)))
+				r.RemoteAddr = "127.0.0.1:1234"
+				r.Header.Set("Content-Type", "application/json")
+				r.Header.Set("X-RenCrow-Client", "RenCrow_PORTAL")
+				r.Header.Set(interactionProfileHeader, "portal-living")
+				if token != "" {
+					r.Header.Set("Authorization", token)
+				}
+				response := httptest.NewRecorder()
+				withInteractionProfileGuard(runtimeLivingMeetingViewHandler(cfg, deps)).ServeHTTP(response, r)
+				if response.Code != http.StatusUnauthorized {
+					t.Fatalf("existing owner bearer not required status=%d", response.Code)
+				}
+			}
+
+			bad := request
+			bad.ExpectedOriginalSHA256 = strings.Repeat("0", 64)
+			if status := invoke(bad, true); status != http.StatusConflict {
+				t.Fatalf("wrong original hash status=%d", status)
+			}
+			bad = request
+			bad.ExpectedMinutesArtifactID = string(modulecore.NewArtifactID())
+			if status := invoke(bad, true); status != http.StatusConflict {
+				t.Fatalf("wrong artifact status=%d", status)
+			}
+			bad = request
+			bad.ExpectedRunID = string(modulecore.NewRunID())
+			if status := invoke(bad, true); status != http.StatusConflict {
+				t.Fatalf("different run status=%d", status)
+			}
+			bad = request
+			bad.OccurrenceKey = key.String() + "|78010e13-d2be-49d3-b4fc-ec614c1d8893"
+			if status := invoke(bad, true); status != http.StatusBadRequest {
+				t.Fatalf("manual occurrence status=%d", status)
+			}
+			bad = request
+			bad.Topic = "unrelated operation"
+			if status := invoke(bad, true); status != http.StatusBadRequest {
+				t.Fatalf("mixed action status=%d", status)
+			}
+			for i := 0; i < 2; i++ {
+				if status := invoke(request, true); status != http.StatusOK {
+					t.Fatalf("valid correction response=%d", status)
+				}
+			}
+			rows, err := store.ListRunLogs(ctx, 10)
+			if err != nil || len(rows) != 1 || rows[0].Status != "failed" || rows[0].HistoricalCorrection == nil {
+				t.Fatalf("corrected native scheduler projection absent: %v rows=%d", err, len(rows))
+			}
+			if !bytes.Equal(before, readRaw()) || provider.calls != calls || len(boardClient.rows) != boardRows {
+				t.Fatal("unexpected mutation or regeneration")
+			}
+			after, found, err := workstreamStore.FindMeetingOccurrence(ownerCtx, access, resolved.Key)
+			if err != nil || !found || !reflect.DeepEqual(terminal, after) {
+				t.Fatal("original meeting changed")
+			}
+			return
+		}
+		for _, tc := range []struct {
+			cause error
+			label string
+		}{
+			{worldread.ErrForbidden, "world_snapshot_access_denied"},
+			{worldread.ErrContract, "world_snapshot_contract"},
+		} {
+			outage.snapshotError = errors.Join(tc.cause, errors.New("private text to redact"))
+			setRuntimeTaskMeetingFakeGather(executor, outage)
+			safe, err := router.ExecuteScheduledOccurrence(ctx, schedule, due)
+			if !errors.As(err, &def) || safe != "task meeting checkpoint pending: "+tc.label || provider.reportCalls != 0 || len(boardClient.rows) != 0 {
+				t.Errorf("non-sensitive failure label missing: %q", safe)
+			}
+		}
+		// Seat release uses the actual owner-scoped hook while the same
+		// scheduled meeting is still waiting for WORLD. No synthetic ACK.
+		seatRuntime := &agentRoutineRuntime{cfg: cfg, deps: &Dependencies{taskMeetingBindingsReady: true, taskMeetingScheduleID: schedule.ScheduleID, workstreamStore: workstreamStore}, now: clock}
+		people, active, readErr := seatRuntime.activeTaskMeetingAudience(ctx)
+		if readErr != nil || !active || len(people) != 8 {
+			t.Fatalf("regular seat owner did not recognize all eight authorized current participants: n=%d active=%t err=%v", len(people), active, readErr)
+		}
+		unavailableMember := fakeWorld
+		unavailableMember.firstRosterAbsent = true
+		setRuntimeTaskMeetingFakeGather(executor, unavailableMember)
+		summary, err = router.ExecuteScheduledOccurrence(ctx, schedule, due)
+		if !errors.As(err, &def) || !strings.HasPrefix(summary, "task meeting checkpoint pending: gather_presence_unproven participant=") || provider.reportCalls != 0 || len(boardClient.rows) != 0 {
+			t.Errorf("unproven WORLD presence not identified without side effects: safeSummary=%q", summary)
+		}
+		setRuntimeTaskMeetingFakeGather(executor, fakeWorld)
+	}
 	if !bookMode {
 		if _, err := executor.ExecuteScheduledOccurrence(ctx, schedule, due); !errors.Is(err, boardcommunication.ErrUnknownOutcome) {
 			t.Fatalf("lost BOARD publication response must remain pending: calls=%d reports=%d answers=%d err=%v", provider.calls, provider.reportCalls, provider.answerCalls, err)
@@ -771,7 +938,7 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode, recoverKu
 	t.Setenv("WORLD_READ_TOKEN", "")
 	executor.worldSnapshotReader = nil
 	now = missedDueAt.Add(time.Hour + time.Second)
-	if result, err := executor.ExecuteScheduledOccurrence(ctx, missedSchedule, missedOccurrence); err != nil || result != taskMeetingSchedulerSafeSummary {
+	if result, err := (schedulerTargetRouter{taskMeeting: executor}).ExecuteScheduledOccurrence(ctx, missedSchedule, missedOccurrence); err == nil || err.Error() != "task meeting closed: missed" || result != "" {
 		t.Fatalf("execute missed occurrence through minutes/control closure: result=%q err=%v", result, err)
 	}
 	missedOwnerCtx, err := executor.withOwnerScope(ctx, missedResolved.Declaration.CoordinatorActorID, missedResolved.Key.String()+"|verify")
@@ -824,7 +991,7 @@ func runNativeMeetingFixtureMode(t *testing.T, topic string, bookMode, recoverKu
 	}
 	callsWithUnknown := provider.calls
 	now = unknownDueAt.Add(time.Hour + time.Second)
-	if result, err := executor.ExecuteScheduledOccurrence(ctx, unknownSchedule, unknownOccurrence); err != nil || result != taskMeetingSchedulerSafeSummary {
+	if result, err := (schedulerTargetRouter{taskMeeting: executor}).ExecuteScheduledOccurrence(ctx, unknownSchedule, unknownOccurrence); err == nil || err.Error() != "task meeting closed: partial" || result != "" {
 		t.Fatalf("reconcile unknown occurrence through partial minutes/control closure: result=%q err=%v", result, err)
 	}
 	unknownOwnerCtx, err := executor.withOwnerScope(ctx, unknownResolved.Declaration.CoordinatorActorID, unknownResolved.Key.String()+"|verify")
@@ -1119,8 +1286,10 @@ func (p *runtimeTaskMeetingFakeProvider) Generate(ctx context.Context, request l
 }
 
 type runtimeTaskMeetingFakeWorld struct {
-	declaration domainmeeting.TaskMeetingDeclaration
-	seats       []domainmeeting.WorldSeatAssignment
+	snapshotError     error
+	firstRosterAbsent bool
+	declaration       domainmeeting.TaskMeetingDeclaration
+	seats             []domainmeeting.WorldSeatAssignment
 }
 
 type runtimeTaskMeetingFakeGatherClient struct{ world runtimeTaskMeetingFakeWorld }
@@ -1157,6 +1326,9 @@ func (w runtimeTaskMeetingFakeWorld) ReadScope() worldread.ReadScope {
 }
 
 func (w runtimeTaskMeetingFakeWorld) Snapshot(context.Context) (worldread.Snapshot, error) {
+	if w.snapshotError != nil {
+		return worldread.Snapshot{}, w.snapshotError
+	}
 	actors := make([]worldread.Actor, 0, len(w.declaration.WorldActorBindings))
 	for _, binding := range w.declaration.WorldActorBindings {
 		slot := "meeting-" + binding.CoreActorID
@@ -1166,7 +1338,7 @@ func (w runtimeTaskMeetingFakeWorld) Snapshot(context.Context) (worldread.Snapsh
 				break
 			}
 		}
-		actors = append(actors, worldread.Actor{ActorID: binding.WorldActorID, Present: true, RoomID: w.declaration.Rooms.Living, SlotID: slot})
+		actors = append(actors, worldread.Actor{ActorID: binding.WorldActorID, Present: !w.firstRosterAbsent || len(actors) > 0, RoomID: w.declaration.Rooms.Living, SlotID: slot})
 	}
 	state := sha256.Sum256([]byte("stable local test snapshot"))
 	return worldread.Snapshot{SchemaVersion: 1, WorldID: w.declaration.WorldID, TimelineID: w.declaration.TimelineID, TimelineEpoch: w.declaration.TimelineEpoch, StateSeq: 1, StateHash: hex.EncodeToString(state[:]), Actors: actors}, nil

@@ -24,19 +24,22 @@ const runtimeLivingMeetingManualIdentityScanLimit = 1000
 var runtimeLivingMeetingManualAdmissionMu sync.Mutex
 
 type runtimeLivingMeetingManualRequest struct {
-	Action            string            `json:"action,omitempty"`
-	RequestID         string            `json:"request_id"`
-	OccurrenceID      string            `json:"occurrence_id,omitempty"`
-	OccurrenceKey     string            `json:"occurrence_key,omitempty"`
-	Seats             map[string]string `json:"seats,omitempty"`
-	ActorID           string            `json:"actor_id,omitempty"`
-	ExpectedRequestID string            `json:"expected_request_id,omitempty"`
-	Topic             string            `json:"topic,omitempty"`
-	RosterID          string            `json:"roster_id,omitempty"`
-	BookTitle         string            `json:"book_title,omitempty"`
-	BoardThreadID     string            `json:"board_thread_id,omitempty"`
-	BoardChannelID    string            `json:"board_channel_id,omitempty"`
-	FacilitatorID     string            `json:"facilitator_id,omitempty"`
+	Action                    string            `json:"action,omitempty"`
+	RequestID                 string            `json:"request_id"`
+	OccurrenceID              string            `json:"occurrence_id,omitempty"`
+	OccurrenceKey             string            `json:"occurrence_key,omitempty"`
+	Seats                     map[string]string `json:"seats,omitempty"`
+	ActorID                   string            `json:"actor_id,omitempty"`
+	ExpectedRequestID         string            `json:"expected_request_id,omitempty"`
+	ExpectedRunID             string            `json:"expected_run_id,omitempty"`
+	ExpectedOriginalSHA256    string            `json:"expected_original_sha256,omitempty"`
+	ExpectedMinutesArtifactID string            `json:"expected_minutes_artifact_id,omitempty"`
+	Topic                     string            `json:"topic,omitempty"`
+	RosterID                  string            `json:"roster_id,omitempty"`
+	BookTitle                 string            `json:"book_title,omitempty"`
+	BoardThreadID             string            `json:"board_thread_id,omitempty"`
+	BoardChannelID            string            `json:"board_channel_id,omitempty"`
+	FacilitatorID             string            `json:"facilitator_id,omitempty"`
 }
 
 func runtimeLivingMeetingManualScheduleIDs(ctx context.Context, store interface {
@@ -114,6 +117,14 @@ func runtimeLivingMeetingManualAdmissionHandler(cfg *config.Config, deps *Depend
 		}
 		request, err := decodeRuntimeLivingMeetingManualRequest(w, r)
 		if err != nil {
+			http.Error(w, "invalid meeting request", http.StatusBadRequest)
+			return
+		}
+		if request.Action == runtimeLivingMeetingCorrectHistoricalDailyRunAction {
+			runtimeLivingMeetingCorrectHistoricalDailyRun(w, r, cfg, deps, executor, request)
+			return
+		}
+		if request.ExpectedRunID != "" || request.ExpectedOriginalSHA256 != "" || request.ExpectedMinutesArtifactID != "" {
 			http.Error(w, "invalid meeting request", http.StatusBadRequest)
 			return
 		}

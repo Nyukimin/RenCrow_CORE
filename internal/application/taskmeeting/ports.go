@@ -48,6 +48,52 @@ type ParticipantExecutor interface {
 	EnsureAnswer(context.Context, domainmeeting.Meeting, string, string, []byte, string, domainmeeting.ConcernID) (domainmeeting.Answer, domainmeeting.SpeakerEvidence, error)
 }
 
+// These fixed classifications are safe to persist in the scheduler. They never
+// contain the endpoint, provider text, identity, credential, or meeting body.
+var (
+	ErrWorldSnapshotUnavailable = errors.New("meeting WORLD snapshot unavailable")
+	ErrWorldSnapshotDenied      = errors.New("meeting WORLD snapshot access rejected")
+	ErrWorldSnapshotInvalid     = errors.New("meeting WORLD snapshot contract mismatch")
+)
+
+// GatherWait identifies the first still-blocked member in frozen declaration
+// order (not an assertion of absence). No resource IDs, names or private text
+// are copied to the scheduler. Unknown enum/index never become a diagnostic.
+type GatherWait struct {
+	Kind   GatherWaitKind
+	Member int
+}
+type GatherWaitKind uint8
+
+const (
+	GatherPresenceUnproven GatherWaitKind = iota + 1
+	GatherOrdinarySeat
+	GatherActivity
+	GatherMovePending
+)
+
+func (e GatherWait) Error() string { return "meeting WORLD gather still pending" }
+func (e GatherWait) Unwrap() error { return domainmeeting.ErrNotReady }
+func (e GatherWait) PublicCode() string {
+	if e.Member < 1 || e.Member > 8 {
+		return ""
+	}
+	var kind string
+	switch e.Kind {
+	case GatherPresenceUnproven:
+		kind = "gather_presence_unproven"
+	case GatherOrdinarySeat:
+		kind = "gather_ordinary_seat_release"
+	case GatherActivity:
+		kind = "gather_activity_in_progress"
+	case GatherMovePending:
+		kind = "gather_move_pending"
+	default:
+		return ""
+	}
+	return fmt.Sprintf("%s participant=%d", kind, e.Member)
+}
+
 var ErrTerminalAnswerAttempt = errors.New("participant answer generation ended without a known answer")
 
 // TerminalAnswerAttemptError carries only the native owner receipt needed to

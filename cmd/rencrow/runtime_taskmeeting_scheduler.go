@@ -13,7 +13,9 @@ import (
 	"github.com/Nyukimin/RenCrow_CORE/internal/adapter/viewer"
 	pronunciationapp "github.com/Nyukimin/RenCrow_CORE/internal/application/pronunciationcheck"
 	schedulerapp "github.com/Nyukimin/RenCrow_CORE/internal/application/scheduler"
+	meetingapp "github.com/Nyukimin/RenCrow_CORE/internal/application/taskmeeting"
 	domainscheduler "github.com/Nyukimin/RenCrow_CORE/internal/domain/scheduler"
+	domaintask "github.com/Nyukimin/RenCrow_CORE/internal/domain/task"
 	domainmeeting "github.com/Nyukimin/RenCrow_CORE/internal/domain/taskmeeting"
 	modulecore "github.com/Nyukimin/RenCrow_CORE/modules/core"
 )
@@ -25,6 +27,8 @@ const taskMeetingScheduledTarget = "taskmeeting.daily_report"
 const taskMeetingScheduleReadLimit = 1000
 
 var errTaskMeetingRequiresScheduledOccurrence = errors.New("task meeting requires a scheduler due occurrence")
+var errTaskMeetingClosedPartial = errors.New("task meeting closed: partial")
+var errTaskMeetingClosedMissed = errors.New("task meeting closed: missed")
 var errTaskMeetingCheckpointPending = errors.New("task meeting checkpoint remains pending")
 
 const taskMeetingSchedulerRetryAfter = 30 * time.Second
@@ -88,6 +92,19 @@ func (r schedulerTargetRouter) ExecuteScheduledOccurrence(
 		if ctx.Err() != nil {
 			err = errors.Join(err, ctx.Err())
 		}
+		if schedule.TaskMeetingManual != nil && err != nil {
+			return "", schedulerapp.NewDeferredError(taskMeetingSchedulerRetryAfter, errTaskMeetingCheckpointPending)
+		}
+		if ctx.Err() == nil {
+			// Only the native meeting owner issues either of these after durable
+			// minutes publication and control closure. Never persist an outer error.
+			switch {
+			case errors.Is(err, errTaskMeetingClosedPartial):
+				return "", errTaskMeetingClosedPartial
+			case errors.Is(err, errTaskMeetingClosedMissed):
+				return "", errTaskMeetingClosedMissed
+			}
+		}
 		if summary, deferErr := deferTaskMeetingCheckpoint("", err); deferErr != nil {
 			return summary, deferErr
 		}
@@ -104,6 +121,21 @@ func deferTaskMeetingCheckpoint(summary string, cause error) (string, error) {
 	// Meeting failures stay on the same original due slot until the owner
 	// reaches a durable terminal state. The generic scheduler log receives a
 	// safe summary instead of private provider or transcript error text.
+	// Only these fixed categories may enter the persisted summary. Unknown
+	// errors retain the old private-error-safe behavior.
+	var wait meetingapp.GatherWait
+	switch {
+	case errors.As(cause, &wait) && wait.PublicCode() != "":
+		summary = "task meeting checkpoint pending: " + wait.PublicCode()
+	case errors.Is(cause, meetingapp.ErrWorldSnapshotUnavailable):
+		summary = "task meeting checkpoint pending: world_snapshot_unavailable"
+	case errors.Is(cause, meetingapp.ErrWorldSnapshotDenied):
+		summary = "task meeting checkpoint pending: world_snapshot_access_denied"
+	case errors.Is(cause, meetingapp.ErrWorldSnapshotInvalid):
+		summary = "task meeting checkpoint pending: world_snapshot_contract"
+	case errors.Is(cause, domaintask.ErrTaskMeetingExecutionUnknown):
+		summary = "task meeting checkpoint pending: generation_outcome_unknown"
+	}
 	return summary, schedulerapp.NewDeferredError(taskMeetingSchedulerRetryAfter, errTaskMeetingCheckpointPending)
 }
 

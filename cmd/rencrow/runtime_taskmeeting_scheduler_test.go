@@ -231,6 +231,44 @@ func TestMeetingOwnerFailureDefersSameDueWithoutPersistingPrivateError(t *testin
 	}
 }
 
+// A terminal native result is not success, nor another pending retry. The
+// regular scheduler itself must durably close this slot and keep the next one.
+func TestMeetingTerminalClosesOriginalSlotWithoutReexecution(t *testing.T) {
+	for _, terminal := range []error{errTaskMeetingClosedMissed, errTaskMeetingClosedPartial} {
+		t.Run(terminal.Error(), func(t *testing.T) {
+			ctx := context.Background()
+			store := schedulerpersistence.NewJSONLStore(t.TempDir())
+			loc, err := time.LoadLocation(domainmeeting.TimezoneJST)
+			if err != nil {
+				t.Fatal(err)
+			}
+			due := time.Date(2026, 11, 18, 8, 0, 0, 0, loc).UTC()
+			now := due.Add(time.Hour)
+			timing := validRuntimeTaskMeetingTiming()
+			id := modulecore.NewScheduleID()
+			schedule := domainscheduler.Schedule{ScheduleID: id, Name: "meeting", Target: taskMeetingScheduledTarget, Timing: &timing, Enabled: true, CreatedAt: due.Add(-time.Hour), UpdatedAt: now, NextRunAt: now, PendingOccurrenceAt: &due}
+			if err := store.SaveSchedule(ctx, schedule); err != nil {
+				t.Fatal(err)
+			}
+			executor := &recordingTaskMeetingOccurrenceExecutor{errFirst: errors.Join(terminal, errors.New("private text must not leave owner"))}
+			svc := schedulerapp.NewService(store, schedulerTargetRouter{taskMeeting: executor}).WithNow(func() time.Time { return now })
+			row, ran, err := svc.RunDueSchedule(ctx, string(id))
+			if err != nil || !ran || row.Status != "failed" || row.Error != terminal.Error() {
+				t.Fatalf("wrong persisted terminal class: %+v, %v", row, err)
+			}
+			reg, err := store.ListSchedules(ctx, 10)
+			if err != nil || len(reg) != 1 || reg[0].PendingOccurrenceAt != nil || !reg[0].Enabled || !reg[0].NextRunAt.After(now) {
+				t.Fatal("terminal slot not retired; future regular scheduling lost")
+			}
+			_, ran, err = svc.RunDueSchedule(ctx, string(id))
+			logs, lerr := store.ListRunLogs(ctx, 10)
+			if err != nil || lerr != nil || ran || len(logs) != 1 || len(executor.occurrences) != 1 {
+				t.Fatal("duplicate native invocation or terminal run")
+			}
+		})
+	}
+}
+
 func TestSharedDueLoopDoesNotLetPronunciationBlockMeeting(t *testing.T) {
 	store := schedulerpersistence.NewJSONLStore(t.TempDir())
 	location, err := time.LoadLocation(domainmeeting.TimezoneJST)
