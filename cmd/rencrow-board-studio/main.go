@@ -106,6 +106,10 @@ func (s source) get(ctx context.Context, path string, dst any) error {
 }
 
 func handler(src source, key []byte) http.Handler {
+	return observationHandler(newObservationReader(src.snapshot), key)
+}
+
+func observationHandler(reader *observationReader, key []byte) http.Handler {
 	mux := http.NewServeMux()
 	secret := sha256.Sum256([]byte("Bearer " + string(key)))
 	authorize := func(w http.ResponseWriter, r *http.Request) bool {
@@ -140,10 +144,14 @@ func handler(src source, key []byte) http.Handler {
 		if !authorize(w, r) {
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
-		defer cancel()
-		snapshot, ok := src.snapshot(ctx)
-		if !ok {
+		snapshot, state := reader.observe(r.Context())
+		if state == observationPending {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "studio_observing"})
+			return
+		}
+		if state == observationUnavailable {
 			http.Error(w, "CORE Viewer unavailable", http.StatusServiceUnavailable)
 			return
 		}
