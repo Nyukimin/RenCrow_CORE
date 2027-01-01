@@ -19,6 +19,11 @@
 
 Development Methodology v1は別正本を持たず、上記Atlas仕様の第16章に統合します。
 
+### Task・Agent・Run・Action（2027-01-01 採用、実装移行前）
+
+[機能仕様と優先順位](02_機能仕様.md#agentとtaskの共通仕様) ／ [8人の業務分担](03_キャラクター・エージェント仕様.md#8人の業務分担) ／ [実装仕様・学習・仕様テスト](04_アーキテクチャ概要.md#agentとtaskの実装仕様)
+
+
 ## Owner integration notes
 
 - [Live agent/LLM runtime control](operations/live-agent-llm-control.md) records the isolated owner control candidate, persistence and rollout/acceptance boundaries.
