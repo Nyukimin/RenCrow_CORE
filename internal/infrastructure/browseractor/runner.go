@@ -64,7 +64,7 @@ func (r *Runner) Run(ctx context.Context, req modulebrowser.RunRequest) (moduleb
 	if err != nil {
 		return modulebrowser.RunResponse{}, err
 	}
-	stdout, stderr, exitCode, err := r.runCommand(ctx, cfg.NodeBinary, []string{cfg.RunnerPath, "run", "--json"}, payload)
+	stdout, stderr, exitCode, err := r.runCommand(ctx, cfg.NodeBinary, browserActorArgs(cfg.RunnerPath, "run", cfg.Browser), payload)
 	if err != nil && len(stdout) == 0 {
 		return modulebrowser.RunResponse{}, fmt.Errorf("browser actor sidecar failed: %w: %s", err, strings.TrimSpace(string(stderr)))
 	}
@@ -80,7 +80,7 @@ func (r *Runner) Run(ctx context.Context, req modulebrowser.RunRequest) (moduleb
 
 func (r *Runner) Doctor(ctx context.Context) (modulebrowser.DoctorResponse, error) {
 	cfg := r.cfg.withDefaults()
-	stdout, stderr, exitCode, err := r.runCommand(ctx, cfg.NodeBinary, []string{cfg.RunnerPath, "doctor", "--json"}, nil)
+	stdout, stderr, exitCode, err := r.runCommand(ctx, cfg.NodeBinary, browserActorArgs(cfg.RunnerPath, "doctor", cfg.Browser), nil)
 	if err != nil && len(stdout) == 0 {
 		return modulebrowser.DoctorResponse{}, fmt.Errorf("browser actor doctor failed: %w: %s", err, strings.TrimSpace(string(stderr)))
 	}
@@ -97,6 +97,14 @@ func (r *Runner) runCommand(ctx context.Context, command string, args []string, 
 		runner = execCommand
 	}
 	return runner(ctx, command, args, stdin)
+}
+
+func browserActorArgs(runnerPath, command, browser string) []string {
+	args := []string{runnerPath, command, "--json"}
+	if browser != "" && browser != "chromium" {
+		args = append(args, "--browser", browser)
+	}
+	return args
 }
 
 func (cfg Config) withDefaults() Config {

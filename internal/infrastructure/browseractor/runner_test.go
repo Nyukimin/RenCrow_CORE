@@ -136,6 +136,30 @@ func TestRunnerRunParsesTypedCaptureResult(t *testing.T) {
 	}
 }
 
+func TestRunnerRunPassesExplicitBrowserToSidecar(t *testing.T) {
+	runner := NewRunner(Config{
+		NodeBinary: "node",
+		RunnerPath: "tools/browser_actor/run_browser_actor.mjs",
+		Browser:    "firefox",
+	}).WithCommandRunner(
+		func(_ context.Context, _ string, args []string, _ []byte) ([]byte, []byte, int, error) {
+			if len(args) != 5 || args[1] != "run" || args[2] != "--json" || args[3] != "--browser" || args[4] != "firefox" {
+				t.Fatalf("args=%v", args)
+			}
+			resp := modulebrowser.RunResponse{SchemaVersion: modulebrowser.SchemaVersion, RunID: "run_1", Status: modulebrowser.StatusCompleted}
+			out, _ := json.Marshal(resp)
+			return out, nil, 0, nil
+		},
+	)
+	if _, err := runner.Run(context.Background(), modulebrowser.RunRequest{
+		RunID:    "run_1",
+		StartURL: "file:///tmp/example.html",
+		Actions:  []modulebrowser.Action{{Type: "open"}},
+	}); err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+}
+
 func TestRunnerRunAppliesProfileStoragePath(t *testing.T) {
 	var reqSeen modulebrowser.RunRequest
 	runner := NewRunner(Config{
@@ -169,7 +193,10 @@ func TestRunnerRunAppliesProfileStoragePath(t *testing.T) {
 
 func TestRunnerDoctorParsesSidecarJSON(t *testing.T) {
 	runner := NewRunner(Config{}).WithCommandRunner(
-		func(context.Context, string, []string, []byte) ([]byte, []byte, int, error) {
+		func(_ context.Context, _ string, args []string, _ []byte) ([]byte, []byte, int, error) {
+			if len(args) != 3 || args[1] != "doctor" || args[2] != "--json" {
+				t.Fatalf("args=%v", args)
+			}
 			return []byte(`{"schema_version":"1.0","ok":true,"checks":[{"name":"node","ok":true,"status":"ok"}]}`), nil, 0, nil
 		},
 	)
@@ -179,5 +206,19 @@ func TestRunnerDoctorParsesSidecarJSON(t *testing.T) {
 	}
 	if !resp.OK || len(resp.Checks) != 1 {
 		t.Fatalf("unexpected doctor response: %+v", resp)
+	}
+}
+
+func TestRunnerDoctorPassesExplicitBrowserToSidecar(t *testing.T) {
+	runner := NewRunner(Config{Browser: "firefox"}).WithCommandRunner(
+		func(_ context.Context, _ string, args []string, _ []byte) ([]byte, []byte, int, error) {
+			if len(args) != 5 || args[1] != "doctor" || args[2] != "--json" || args[3] != "--browser" || args[4] != "firefox" {
+				t.Fatalf("args=%v", args)
+			}
+			return []byte(`{"schema_version":"1.0","ok":true,"checks":[{"name":"node","ok":true,"status":"ok"}]}`), nil, 0, nil
+		},
+	)
+	if _, err := runner.Doctor(context.Background()); err != nil {
+		t.Fatalf("Doctor returned error: %v", err)
 	}
 }
